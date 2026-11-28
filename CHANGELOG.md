@@ -11,7 +11,7 @@ that heading into the version number.
 ## Unreleased
 
 - The update notice links to the latest release's notes
-  (`What's new: https://github.com/keenableai/keenable-cli/releases/latest`).
+  (`Latest release notes: https://github.com/keenableai/keenable-cli/releases/latest`).
 
 ## 0.7.1 - 2026-11-28
 

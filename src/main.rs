@@ -879,7 +879,12 @@ async fn run() {
             ui::one_line(&version)
         ));
         ui::hint(&format!("Run: {}", update::update_hint()));
-        ui::hint(&format!("What's new: {}", update::release_notes_url()));
+        // `latest`, not the version named above: the check is cached for an
+        // hour, so a newer release may be out by the time the link is opened.
+        ui::hint(&format!(
+            "Latest release notes: {}",
+            update::release_notes_url()
+        ));
     }
 }
 
