@@ -1425,3 +1425,354 @@ fn clean_codex_apps_cache() {
         ui::sub_done("No Codex Apps cached tools to remove");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// A fresh directory under the system temp dir, removed when dropped.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "keenable-mcp-common-{}-{}",
+                std::process::id(),
+                name
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write(path: &Path, content: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn ide_at(flag: &str, config_path: PathBuf) -> IDEDef {
+        let mut ide = all_ides().into_iter().find(|i| i.flag == flag).unwrap();
+        ide.config_path = config_path;
+        ide
+    }
+
+    // ── Claude Code deny list ───────────────────────────────────────
+
+    #[test]
+    fn deny_round_trip_keeps_user_denies_and_other_keys() {
+        let original = json!({
+            "theme": "dark",
+            "permissions": { "deny": ["Bash(rm:*)"], "allow": ["Read"] }
+        });
+        let mut config = original.clone();
+        let mut changed = false;
+
+        let (_, added) = add_deny_to_settings_quiet(&mut config, &mut changed).unwrap();
+        assert!(changed);
+        assert_eq!(added, vec!["WebSearch", "WebFetch"]);
+        assert_eq!(
+            config["permissions"]["deny"],
+            json!(["Bash(rm:*)", "WebSearch", "WebFetch"])
+        );
+
+        let added: Vec<&str> = added.iter().map(String::as_str).collect();
+        let mut changed = false;
+        remove_from_deny_list(&mut config, &mut changed, &added);
+        assert!(changed);
+        assert_eq!(config, original);
+    }
+
+    #[test]
+    fn deny_add_is_idempotent() {
+        let mut config = json!({});
+        let mut changed = false;
+        add_deny_to_settings_quiet(&mut config, &mut changed);
+        let once = config.clone();
+
+        let mut changed = false;
+        assert!(add_deny_to_settings_quiet(&mut config, &mut changed).is_none());
+        assert!(!changed);
+        assert_eq!(config, once);
+    }
+
+    #[test]
+    fn deny_add_records_only_the_tools_it_added() {
+        // A deny the user set must not be recorded as ours, or reset would
+        // remove it.
+        let mut config = json!({ "permissions": { "deny": ["WebSearch"] } });
+        let mut changed = false;
+        let (_, added) = add_deny_to_settings_quiet(&mut config, &mut changed).unwrap();
+        assert_eq!(added, vec!["WebFetch"]);
+        assert_eq!(
+            config["permissions"]["deny"],
+            json!(["WebSearch", "WebFetch"])
+        );
+    }
+
+    #[test]
+    fn deny_add_survives_hand_edited_permissions() {
+        let mut config = json!({ "permissions": "oops" });
+        let mut changed = false;
+        add_deny_to_settings_quiet(&mut config, &mut changed).unwrap();
+        assert_eq!(
+            config["permissions"]["deny"],
+            json!(["WebSearch", "WebFetch"])
+        );
+    }
+
+    #[test]
+    fn deny_remove_drops_only_the_given_tools() {
+        let mut config = json!({ "permissions": { "deny": ["WebSearch", "WebFetch"] } });
+        let mut changed = false;
+        remove_from_deny_list(&mut config, &mut changed, &["WebFetch"]);
+        assert!(changed);
+        assert_eq!(config, json!({ "permissions": { "deny": ["WebSearch"] } }));
+    }
+
+    #[test]
+    fn deny_remove_cleans_up_empty_containers_only() {
+        let mut config = json!({ "permissions": { "deny": ["WebSearch", "WebFetch"] } });
+        let mut changed = false;
+        remove_from_deny_list(&mut config, &mut changed, CLAUDE_CODE_STANDARD_TOOLS);
+        assert_eq!(config, json!({}));
+
+        let mut config = json!({ "permissions": { "deny": ["WebSearch"], "allow": ["Read"] } });
+        remove_from_deny_list(&mut config, &mut changed, CLAUDE_CODE_STANDARD_TOOLS);
+        assert_eq!(config, json!({ "permissions": { "allow": ["Read"] } }));
+    }
+
+    #[test]
+    fn deny_remove_leaves_unrelated_configs_alone() {
+        for original in [
+            json!({}),
+            json!({ "permissions": { "deny": ["Bash(rm:*)"] } }),
+            json!({ "permissions": { "deny": "WebSearch" } }),
+            json!({ "permissions": [] }),
+            json!(["not", "an", "object"]),
+        ] {
+            let mut config = original.clone();
+            let mut changed = false;
+            remove_from_deny_list(&mut config, &mut changed, CLAUDE_CODE_STANDARD_TOOLS);
+            assert!(!changed, "{original}");
+            assert_eq!(config, original);
+        }
+    }
+
+    // ── Claude Code allow list ──────────────────────────────────────
+
+    #[test]
+    fn allow_remove_keeps_the_users_own_entries() {
+        let mut config =
+            json!({ "permissions": { "allow": ["WebSearch", "Bash(ls)", "WebFetch"] } });
+        let mut changed = false;
+        let msg = remove_from_allow_list_quiet(&mut config, &mut changed).unwrap();
+        assert!(changed);
+        assert_eq!(msg, "Removed WebSearch, WebFetch from allow list");
+        assert_eq!(config, json!({ "permissions": { "allow": ["Bash(ls)"] } }));
+    }
+
+    #[test]
+    fn allow_remove_cleans_up_empty_containers_only() {
+        let mut config = json!({ "permissions": { "allow": ["WebFetch"] }, "model": "x" });
+        let mut changed = false;
+        remove_from_allow_list_quiet(&mut config, &mut changed);
+        assert_eq!(config, json!({ "model": "x" }));
+
+        let mut config = json!({ "permissions": { "allow": ["WebFetch"], "deny": ["Bash"] } });
+        remove_from_allow_list_quiet(&mut config, &mut changed);
+        assert_eq!(config, json!({ "permissions": { "deny": ["Bash"] } }));
+    }
+
+    #[test]
+    fn allow_remove_without_standard_tools_changes_nothing() {
+        for original in [
+            json!({}),
+            json!({ "permissions": { "allow": ["Read"] } }),
+            json!({ "permissions": { "allow": "WebSearch" } }),
+        ] {
+            let mut config = original.clone();
+            let mut changed = false;
+            assert!(remove_from_allow_list_quiet(&mut config, &mut changed).is_none());
+            assert!(!changed);
+            assert_eq!(config, original);
+        }
+    }
+
+    #[test]
+    fn allow_remove_printing_and_quiet_variants_agree() {
+        let original = json!({ "permissions": { "allow": ["WebSearch", "Read"] } });
+        let mut quiet = original.clone();
+        let mut printing = original.clone();
+        let (mut c1, mut c2) = (false, false);
+        remove_from_allow_list_quiet(&mut quiet, &mut c1);
+        remove_from_allow_list(&mut printing, &mut c2);
+        assert_eq!(quiet, printing);
+        assert_eq!(c1, c2);
+    }
+
+    // ── OpenCode ────────────────────────────────────────────────────
+
+    #[test]
+    fn opencode_round_trip_keeps_other_permissions() {
+        let original = json!({ "permission": { "bash": "ask" }, "model": "x" });
+        let mut config = original.clone();
+        let mut changed = false;
+        disable_opencode_standard_tools(&mut config, &mut changed);
+        assert!(changed);
+        assert_eq!(config["permission"]["websearch"], json!("deny"));
+        assert_eq!(config["permission"]["bash"], json!("ask"));
+
+        let mut changed = false;
+        restore_opencode_standard_tools(&mut config, &mut changed);
+        assert!(changed);
+        assert_eq!(config, original);
+    }
+
+    #[test]
+    fn opencode_round_trip_from_empty_leaves_no_permission_key() {
+        let mut config = json!({});
+        let mut changed = false;
+        disable_opencode_standard_tools(&mut config, &mut changed);
+        restore_opencode_standard_tools(&mut config, &mut changed);
+        assert_eq!(config, json!({}));
+    }
+
+    #[test]
+    fn opencode_disable_is_idempotent() {
+        let mut config = json!({});
+        let mut changed = false;
+        disable_opencode_standard_tools(&mut config, &mut changed);
+        let once = config.clone();
+
+        let mut changed = false;
+        disable_opencode_standard_tools(&mut config, &mut changed);
+        assert!(!changed);
+        assert_eq!(config, once);
+    }
+
+    #[test]
+    fn opencode_restore_without_denies_changes_nothing() {
+        let original = json!({ "permission": { "websearch": "ask" } });
+        let mut config = original.clone();
+        let mut changed = false;
+        restore_opencode_standard_tools(&mut config, &mut changed);
+        assert!(!changed);
+        assert_eq!(config, original);
+    }
+
+    // ── Config files ────────────────────────────────────────────────
+
+    #[test]
+    fn read_for_write_refuses_an_unparseable_file_and_leaves_it() {
+        let dir = TempDir::new("read-for-write");
+        let path = dir.0.join("settings.json");
+        write(&path, "{ not json");
+        assert!(read_config_for_write(&path, "test").is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn read_for_write_reads_a_valid_or_missing_file() {
+        let dir = TempDir::new("read-for-write-ok");
+        let path = dir.0.join("settings.json");
+        assert_eq!(read_config_for_write(&path, "test"), Some(json!({})));
+
+        write(&path, r#"{"theme":"dark"}"#);
+        assert_eq!(
+            read_config_for_write(&path, "test"),
+            Some(json!({ "theme": "dark" }))
+        );
+    }
+
+    #[test]
+    fn keenable_entries_finds_named_and_renamed_entries_only() {
+        let dir = TempDir::new("entries");
+        let path = dir.0.join("mcp.json");
+        let config = json!({
+            "mcpServers": {
+                "keenable": { "url": mcp_url() },
+                "my-search": { "url": mcp_url(), "headers": { "X-API-Key": "keen_x" } },
+                "other": { "url": "https://example.com/mcp" }
+            }
+        });
+        write(&path, &config.to_string());
+        let ide = ide_at("cursor", path);
+
+        let entries = keenable_entries(&ide);
+        assert_eq!(entries.len(), 2);
+        assert!(has_product_entry(&ide));
+        assert!(
+            entries
+                .iter()
+                .any(|e| extract_entry_api_key(e).as_deref() == Some("keen_x"))
+        );
+    }
+
+    #[test]
+    fn keenable_entries_is_empty_for_missing_foreign_or_broken_configs() {
+        let dir = TempDir::new("entries-none");
+        let path = dir.0.join("mcp.json");
+        assert!(!has_product_entry(&ide_at("cursor", path.clone())));
+
+        write(
+            &path,
+            r#"{"mcpServers":{"other":{"url":"https://example.com/mcp"}}}"#,
+        );
+        assert!(!has_product_entry(&ide_at("cursor", path.clone())));
+
+        write(&path, r#"{"mcpServers":"oops"}"#);
+        assert!(!has_product_entry(&ide_at("cursor", path.clone())));
+
+        write(&path, "{ not json");
+        assert!(!has_product_entry(&ide_at("cursor", path)));
+    }
+
+    #[test]
+    fn find_claude_settings_skips_noise_dirs_and_respects_depth() {
+        let dir = TempDir::new("find-settings");
+        let root = &dir.0;
+        let settings = ".claude/settings.local.json";
+        let found_paths = [
+            root.join(settings),
+            root.join("app").join(settings),
+            root.join("a/b/c").join(settings),
+        ];
+        let skipped_paths = [
+            root.join("node_modules/pkg").join(settings),
+            root.join("target/x").join(settings),
+            root.join("vendor/x").join(settings),
+            root.join(".hidden/x").join(settings),
+            root.join("a/b/c/d").join(settings),
+        ];
+        for p in found_paths.iter().chain(&skipped_paths) {
+            write(p, "{}");
+        }
+
+        let mut results = Vec::new();
+        find_claude_settings(root, &mut results, 0, 3);
+        results.sort();
+        let mut expected = found_paths.to_vec();
+        expected.sort();
+        assert_eq!(results, expected);
+    }
+
+    #[test]
+    fn ensure_object_replaces_only_non_objects() {
+        let mut config = json!({ "a": { "keep": 1 }, "b": "oops", "c": [1] });
+        for key in ["a", "b", "c", "d"] {
+            ensure_object(&mut config, key);
+        }
+        assert_eq!(
+            config,
+            json!({ "a": { "keep": 1 }, "b": {}, "c": {}, "d": {} })
+        );
+    }
+}
