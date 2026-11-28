@@ -51,7 +51,11 @@ jobs:
             https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh | sh
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: keenable --version
+      # No uv cache: a cached script environment would keep an older SDK and
+      # miss a regression in the newest release.
       - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: false
       - name: Run smoke checks
         id: run
         env:
@@ -65,9 +69,6 @@ jobs:
     if: always() && (github.event_name == 'schedule' || inputs.test_alert)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # A failed Slack post must not mark the run failed: the next run would
-    # read that as a smoke failure and announce a recovery that never was.
-    continue-on-error: true
     permissions:
       actions: read  # read the previous run's result
     steps:
@@ -87,13 +88,25 @@ jobs:
             echo "::warning::SLACK_WEBHOOK_URL not set — skipping"
             exit 0
           fi
-          # The last finished scheduled run before this one. Unknown (first run,
-          # API error) counts as passing, so a failure always alerts.
-          prev=$(gh api "repos/$REPO/actions/workflows/smoke.yml/runs?event=schedule&status=completed&per_page=10" \
-            --jq "[.workflow_runs[] | select(.id != $RUN_ID)][0].conclusion // \"success\"" || echo success)
+          # What Slack last heard: the smoke result of the latest earlier
+          # scheduled run whose notify job succeeded. A notify job that failed
+          # (Slack down) delivered nothing, so its transition is sent again
+          # by this run. Unknown (first run, API error) counts as passing, so
+          # a failure always alerts.
+          prev=""
+          ids=$(gh api "repos/$REPO/actions/workflows/smoke.yml/runs?event=schedule&status=completed&per_page=30" \
+            --jq ".workflow_runs[] | select(.id != $RUN_ID) | .id" || true)
+          for id in $ids; do
+            jobs=$(gh api "repos/$REPO/actions/runs/$id/jobs" --jq '[.jobs[] | {name, conclusion}]' || echo '[]')
+            if [ "$(jq -r '.[] | select(.name == "notify") | .conclusion' <<<"$jobs")" = success ]; then
+              prev=$(jq -r '.[] | select(.name == "smoke") | .conclusion' <<<"$jobs")
+              break
+            fi
+          done
+          prev=${prev:-success}
           now=success; [ "$NOW" = success ] || now=failure
           was=success; [ "$prev" = success ] || was=failure
-          echo "previous: $prev, now: $NOW"
+          echo "last delivered: $prev, now: $NOW"
           if [ "$now" = "$was" ] && [ "$FORCE" != true ]; then
             echo "No change; no message."
             exit 0

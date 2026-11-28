@@ -66,8 +66,10 @@ jobs:
   # (they measure the backend, not the change) and no installer download.
   # test_monitors.py is left to the nightly: it deletes leftover e2e monitors
   # before creating one, so two PRs running at once could delete each other's.
-  # Fork PRs get no secrets, so the job says so and passes rather than failing
-  # on something the author can't fix.
+  # Fork and Dependabot PRs get no secrets, so for them the job says so and
+  # passes rather than failing on something the author can't fix. Anywhere
+  # else a missing key fails the job: a renamed or deleted secret must not
+  # turn this gate into a silent pass.
   e2e:
     name: e2e (linux, fast)
     runs-on: ubuntu-latest
@@ -80,9 +82,14 @@ jobs:
         id: key
         env:
           HAS_KEY: ${{ secrets.KEENABLE_API_KEY != '' }}
+          NO_SECRETS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]') }}
         run: |
           if [ "$HAS_KEY" != true ]; then
-            echo "::notice::KEENABLE_API_KEY is not available (fork PR?); e2e skipped, the nightly covers it after merge."
+            if [ "$NO_SECRETS" != true ]; then
+              echo "::error::KEENABLE_API_KEY secret is not set; this run should have it."
+              exit 1
+            fi
+            echo "::notice::Fork or Dependabot PR: no secrets, e2e skipped. The nightly covers it after merge."
           fi
           echo "has_key=$HAS_KEY" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
