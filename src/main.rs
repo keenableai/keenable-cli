@@ -35,7 +35,7 @@ use clap::{Parser, Subcommand};
     name = "keenable",
     about = "Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP",
     version,
-    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
+    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n  keenable docs [topic]                    Open the docs (e.g. keenable docs errors invalid_api_key)\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli (or run `keenable docs`)\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
 )]
 struct Cli {
     /// Show network details: proxy in use, trusted CA sources, and the full
@@ -236,6 +236,24 @@ enum Commands {
         after_help = "A monitor is a standing query: every newly crawled page that is news about its topic is kept as a\nresult of that monitor, and sent to your webhook or returned in scheduled runs. Needs an API key\n(run `keenable login`). Monitors are free for now; an organization holds up to 100 active monitors.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --every 1d     Daily runs\n  keenable monitors create \"EU AI Act enforcement\" --webhook https://example.com/hook\n                                                                          Each result to a webhook as it is found\n  keenable monitors list -p                                               Your organization's monitors\n  keenable monitors results mon_123 --min-importance 4 -p                 The important results it found\n  keenable monitors pause mon_123                                         Stop it for a while\n  keenable monitors delete mon_123 --yes                                  Delete it and its results\n\nDocs: https://docs.keenable.ai/products/monitors\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   7 network   8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr."
     )]
     Monitors(Box<MonitorsArgs>),
+
+    /// Open the docs page for a topic, or print its URL
+    #[command(
+        after_help = "Opens the page in your browser when stdout is a terminal. With --print, or when stdout is\npiped, prints only the URL on stdout, so scripts and agents can use it. No API call.\nAn error code that isn't in this CLI's catalog still gets a link, with a warning on stderr.\n\nExamples:\n  keenable docs                                   The CLI reference\n  keenable docs search                            The search section\n  keenable docs errors                            All API errors\n  keenable docs errors invalid_api_key            One error code's section\n  keenable docs errors invalid_api_key --print    Print the URL instead of opening it\n  keenable docs exit-codes --print | pbcopy       Copy a link\n\nAn unknown topic exits 2 and lists the topics. For a command's flags, run `keenable <command> --help`."
+    )]
+    Docs {
+        /// What to read about (case-insensitive; default: the CLI reference)
+        #[arg(value_enum, ignore_case = true)]
+        topic: Option<commands::docs::Topic>,
+
+        /// An error code, after the `errors` topic (e.g. invalid_api_key)
+        #[arg(value_name = "CODE")]
+        code: Option<String>,
+
+        /// Print the URL on stdout instead of opening a browser
+        #[arg(long)]
+        print: bool,
+    },
 
     /// Update keenable to the latest version
     #[command(
@@ -714,6 +732,21 @@ async fn run_monitors(action: MonitorsAction, human: bool, api_key: Option<&str>
     m::run(call, view, human, api_key).await;
 }
 
+/// Exit 2 with clap's usage-error output for the subcommand at `path`, for
+/// argument checks clap can't express.
+fn exit_usage_error(path: &[&str], msg: &str) -> ! {
+    use clap::CommandFactory;
+    let mut cmd = Cli::command();
+    cmd.build();
+    let mut sub = &mut cmd;
+    for name in path {
+        sub = sub
+            .find_subcommand_mut(name)
+            .expect("path names a subcommand");
+    }
+    sub.error(clap::error::ErrorKind::InvalidValue, msg).exit()
+}
+
 /// Fail fast on an invalid `KEENABLE_API_URL` before any command talks to
 /// the API. Agent-facing output (search/fetch without `-p`) also gets the
 /// error as YAML on stdout, like API errors.
@@ -759,7 +792,7 @@ async fn run() {
         Commands::Search(args) => args.pretty,
         Commands::Fetch { pretty, .. } => *pretty,
         Commands::Monitors(args) => args.pretty,
-        Commands::Daemon | Commands::Update => false,
+        Commands::Daemon | Commands::Update | Commands::Docs { .. } => false,
         _ => true,
     };
     let update_handle =
@@ -860,6 +893,12 @@ async fn run() {
                 api_key,
             } = *args;
             run_monitors(action, pretty, api_key.as_deref()).await;
+        }
+        Commands::Docs { topic, code, print } => {
+            match commands::docs::resolve(topic, code.as_deref()) {
+                Ok(target) => commands::docs::docs(target, print),
+                Err(msg) => exit_usage_error(&["docs"], &msg),
+            }
         }
         Commands::Update => {
             commands::update_cmd::update().await;

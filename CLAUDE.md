@@ -71,6 +71,7 @@ src/
     search.rs          # search, fetch commands
     monitors.rs        # monitors subcommands (/v1/monitors), direct HTTP, never through the daemon
     update_cmd.rs      # Self-update via axoupdater (needs the installer's receipt)
+    docs.rs            # `keenable docs [TOPIC] [CODE]`: topic -> docs URL, open or print
 assets/
   login_success.html   # Styled OAuth callback success page
   login_failure.html   # Styled OAuth callback failure page
@@ -99,7 +100,7 @@ keenable search "query" -p                     # Pretty output (for humans)
 KEENABLE_API_KEY="$KEY" keenable search "query"  # Use a specific API key (or --api-key)
 ```
 
-Management commands (`login`, `logout`, `configure-mcp`, `config`) always output human-readable text.
+Management commands (`login`, `logout`, `configure-mcp`, `config`) always output human-readable text. `docs` prints only a URL on stdout unless it opens a browser (see Docs Command).
 
 ### Monitors Command (`src/commands/monitors.rs`)
 
@@ -120,6 +121,14 @@ Management commands (`login`, `logout`, `configure-mcp`, `config`) always output
 - **With a key** (override or stored, any base): one `POST /v1/fetch`. `FetchOptions::post_body` maps `--max-chars`, `--prompt`, `--schema`, `--links`, `--images` into `content` and `--max-age-hours` into `retrieval`; `--session-id` goes in the `X-Keenable-Session-Id` header, since the body rejects unknown fields. One URL prints `results[0]` as a page (a failed page goes through `handle_api_error` as that URL's error); several print the whole `results` list. Exit non-zero only when the call fails or every URL failed, with `dominant_exit_code` of the page errors.
 - **Without a key**: the keyless `POST /v1/fetch/public` of one URL (body `urls`, plus `content.max_chars`, `content.prompt` and `retrieval.max_age_hours` when set; the answer is `results[0]`, an entry with `error` is that page's failure). Anything else (`FetchOptions::needs_key`) stops before any request with `API key required` and exit 2.
 - `DaemonRequest::fetch_request` builds the call for the daemon and the direct path: always a POST of `body`, to `/v1/fetch/public` without a key. A keyless transport error is resent (free); a keyed one never is (`bills_every_page`).
+
+### Docs Command (`src/commands/docs.rs`)
+
+`keenable docs [TOPIC] [CODE]` opens (or prints) a page of https://docs.keenable.ai. No API call, no config, no update check, not checked by `check_api_base`.
+
+- `Topic` (a clap `ValueEnum`, case-insensitive, with aliases such as `auth`, `configure-mcp`) maps each topic to a path in `Topic::path`; no topic is `cli`. Anchors are Mintlify heading anchors (heading text lowercased, spaces as `-`, punctuation dropped): when a heading in the docs' `cli.mdx` is renamed, update the path here. An unknown topic is clap's exit 2, which lists the topics.
+- `errors <CODE>` links `/errors#<code with _ as ->`, the catalog's `docs_url` pattern; the code is lowercased and `-` reads as `_`. A code with any other character, or a code after another topic, is a usage error (exit 2). A well-formed code not in `ERROR_CODES` still gets the URL, with a warning on stderr (a newer API can send codes this CLI predates). `ERROR_CODES` is a sorted copy of the codes in `tests/fixtures/error-catalog.json` (3 KB instead of embedding the 70 KB catalog); `catalog_codes_match_the_fixture` fails until it matches after a catalog refresh.
+- When stdout is a terminal and `--print` isn't given, it opens the browser (`open::that`) and prints `Opened <url>` (`ui::success`); if opening fails it warns and prints the URL on stdout. Otherwise it prints only the URL and a newline on stdout (`ui::stdout`), so `keenable docs errors invalid_api_key --print` is scriptable.
 
 ### Config Command (`src/commands/config_cmd.rs`)
 
@@ -237,7 +246,7 @@ Build every HTTP client through `net::client_builder()` (or the `api::api_key_cl
 ### Error Handling
 
 - All human output to `stderr` via `eprintln!` or `ui::` helpers; machine output to `stdout` via `println!`
-- Exit with code 1 on errors. `search` / `fetch` exit with the code for the failure (`api::exit_code`, from `ApiError::exit_code()`): 3 authentication or permission, 4 rate limited, 5 out of credits, 6 target (the fetched page or site failed), 7 network (transport, no HTTP response), 8 invalid request, 9 server error (retry later: any `api_error`, or a 5xx from an older server), 1 anything else (local setup errors); 2 stays clap's usage error. The v1 `type` decides when the server sent one (`private_url_not_allowed` is an invalid request, not a permission error; of the `billing_error`s only `insufficient_credits` is 5, the x402 payment errors are 1); older servers fall back to the status. `every_catalog_code_has_its_expected_exit_code` checks every catalog code against a hand-written table (`EXPECTED_EXIT_CODES`); after refreshing the catalog, add any new code there
+- Exit with code 1 on errors. `search` / `fetch` exit with the code for the failure (`api::exit_code`, from `ApiError::exit_code()`): 3 authentication or permission, 4 rate limited, 5 out of credits, 6 target (the fetched page or site failed), 7 network (transport, no HTTP response), 8 invalid request, 9 server error (retry later: any `api_error`, or a 5xx from an older server), 1 anything else (local setup errors); 2 stays clap's usage error. The v1 `type` decides when the server sent one (`private_url_not_allowed` is an invalid request, not a permission error; of the `billing_error`s only `insufficient_credits` is 5, the x402 payment errors are 1); older servers fall back to the status. `every_catalog_code_has_its_expected_exit_code` checks every catalog code against a hand-written table (`EXPECTED_EXIT_CODES`); after refreshing the catalog, add any new code there and to `ERROR_CODES` in `commands/docs.rs` (`catalog_codes_match_the_fixture`)
 - Always suggest the fix (e.g., "Run `keenable login` first") — use `ui::error()` + `ui::hint()`
 - API errors use the `ApiError` struct (`src/api.rs`) which parses the backend's flat error body: the legacy `{error, message, retryAfter}` plus the error format v1 fields `type`, `code`, `fix`, `docs_url` (and `retry_after_seconds`). The v1 fields are optional: older servers don't send them, and nothing changes then
 - Transport errors keep their `source()` chain: build them with `ApiError::from_transport`. Pretty mode prints a `Cause:` line (the full chain with `-v`) via `ApiError::print_details()`; YAML adds `cause` and `hint` fields. Hints point at `SSL_CERT_FILE` for certificate errors and at `HTTPS_PROXY` / `NO_PROXY` for connect, proxy and timeout failures

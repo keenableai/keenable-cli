@@ -276,6 +276,17 @@ The background daemon (macOS/Linux) exits after 5 minutes idle. It restarts on i
 
 An empty `--api-key` value (for example `--api-key "$UNSET_VAR"`) is an error with exit code 1 on `search`, `fetch` and `login`, so a missing key never silently turns into an anonymous request or replaces your saved key. An empty `KEENABLE_API_KEY` is ignored with a warning on stderr.
 
+### Docs from the terminal *(next release)*
+
+```bash
+keenable docs                                     # Open the CLI reference in your browser
+keenable docs fetch                               # Open the fetch section
+keenable docs errors invalid_api_key              # Open one error code's section
+keenable docs errors invalid_api_key --print      # Print the URL instead (scripts, agents)
+```
+
+`keenable docs` opens the page when stdout is a terminal. With `--print`, or when stdout is piped, it prints only the URL on stdout. Topics: `cli` (the default), `install`, `login`, `mcp`, `search`, `fetch`, `monitors`, `config`, `session`, `errors`, `exit-codes`, `update`, `proxy`, `api-url`, `api`, `rate-limits`; an unknown topic exits 2 and lists them. An error code this CLI doesn't know still gets a link, with a warning on stderr.
+
 ## Updating
 
 The CLI checks for updates automatically (once per hour). To update manually:
@@ -289,7 +300,7 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
 ## Help and feedback
 
-- Docs: [docs.keenable.ai/cli](https://docs.keenable.ai/cli), and `keenable <command> --help`
+- Docs: [docs.keenable.ai/cli](https://docs.keenable.ai/cli) (`keenable docs [topic]` opens the right page), and `keenable <command> --help`
 - Bugs and feature requests: [GitHub issues](https://github.com/keenableai/keenable-cli/issues/new/choose)
 - Account, billing or API questions: support@keenable.ai
 - Security: see [SECURITY.md](SECURITY.md)
