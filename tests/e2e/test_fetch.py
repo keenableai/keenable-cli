@@ -108,8 +108,9 @@ def test_json_fetch(kn):
     assert list(data) == list(kn("fetch", "https://example.com").yaml())
 
 
+@pytest.mark.offline
 def test_json_fetch_conflicts_with_pretty(kn):
-    res = kn("fetch", "https://example.com", "--json", "-p")
+    res = kn("fetch", "https://example.com", "--json", "-p", key=False)
     assert res.code == 2
     assert res.out == ""
 

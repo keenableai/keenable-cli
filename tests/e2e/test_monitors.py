@@ -8,6 +8,8 @@ ones). Monitors left behind by an interrupted run carry the same name prefix
 and are deleted before the next create.
 """
 
+import pytest
+
 from conftest import E2E_PREFIX, assert_pretty_on_stdout, e2e_name
 
 
@@ -21,6 +23,7 @@ def test_monitors_need_a_key(kn_fresh):
     assert res.err.startswith("error: ")
 
 
+@pytest.mark.offline
 def test_monitors_need_a_key_json(kn_fresh):
     res = kn_fresh("monitors", "list", "--json", key=False)
     assert res.code == 3, (res.out, res.err)
@@ -31,6 +34,7 @@ def test_monitors_need_a_key_json(kn_fresh):
     assert res.err.startswith("error: ")
 
 
+@pytest.mark.offline
 def test_monitors_json_conflicts_with_pretty(kn_fresh):
     # -p and --json are global on `monitors`: refused on either level.
     for args in (["list", "--json", "-p"], ["--json", "list", "-p"], ["-p", "stats", "--json"]):
