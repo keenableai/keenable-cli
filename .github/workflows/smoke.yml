@@ -96,23 +96,22 @@ jobs:
           # sent again by this run. Any API error fails this job (set -e)
           # rather than guessing, so the next run looks again. A history with
           # no runs before this one counts as passing (a failure then alerts).
-          # If none of the last 1,000 runs delivered anything, what Slack
-          # knows is unknown: post the current state either way (at worst a
-          # repeat, never a missed alert or recovery).
+          # Only the last 50 runs (about a day) are looked at, one jobs call
+          # each, so a long Slack outage can't use up the token's hourly API
+          # budget; if none of them delivered, what Slack knows is unknown:
+          # post the current state either way (at worst a repeat, never a
+          # missed alert or recovery).
           prev=""
+          ids=$(gh api "repos/$REPO/actions/workflows/smoke.yml/runs?event=schedule&status=completed&per_page=51" \
+            --jq "[.workflow_runs[] | select(.id != $RUN_ID) | .id][:50][]")
           unknown=false
-          for page in $(seq 1 10); do
-            ids=$(gh api "repos/$REPO/actions/workflows/smoke.yml/runs?event=schedule&status=completed&per_page=100&page=$page" \
-              --jq ".workflow_runs[] | select(.id != $RUN_ID) | .id")
-            [ -n "$ids" ] || break
-            [ "$page" = 10 ] && unknown=true
-            for id in $ids; do
-              jobs=$(gh api "repos/$REPO/actions/runs/$id/jobs" --jq '[.jobs[] | {name, conclusion}]')
-              if [ "$(jq -r '.[] | select(.name == "notify") | .conclusion' <<<"$jobs")" = success ]; then
-                prev=$(jq -r '.[] | select(.name == "smoke") | .conclusion' <<<"$jobs")
-                break 2
-              fi
-            done
+          [ "$(wc -w <<<"$ids")" -ge 50 ] && unknown=true
+          for id in $ids; do
+            jobs=$(gh api "repos/$REPO/actions/runs/$id/jobs" --jq '[.jobs[] | {name, conclusion}]')
+            if [ "$(jq -r '.[] | select(.name == "notify") | .conclusion' <<<"$jobs")" = success ]; then
+              prev=$(jq -r '.[] | select(.name == "smoke") | .conclusion' <<<"$jobs")
+              break
+            fi
           done
           [ -n "$prev" ] && unknown=false
           prev=${prev:-success}
