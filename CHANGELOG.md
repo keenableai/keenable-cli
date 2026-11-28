@@ -10,6 +10,9 @@ that heading into the version number.
 
 ## Unreleased
 
+- The update notice links to the new version's release notes
+  (`What's new: https://github.com/keenableai/keenable-cli/releases/tag/v…`).
+
 ## 0.7.1 - 2026-11-28
 
 - `keenable search --moderation <moderate|strict>` removes results a safety

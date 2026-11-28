@@ -56,6 +56,13 @@ pub fn install_hint() -> String {
     }
 }
 
+/// The release notes of `version`, or None unless it is a plain version
+/// such as `0.7.2`, so nothing else from the network ends up in the link.
+pub fn release_notes_url(version: &str) -> Option<String> {
+    let plain = !version.starts_with('v') && parse_version(version).is_some();
+    plain.then(|| format!("https://github.com/{GITHUB_REPO}/releases/tag/v{version}"))
+}
+
 async fn fetch_latest_version() -> Option<String> {
     let client = crate::net::client_builder()
         .ok()?
@@ -150,6 +157,17 @@ mod tests {
     fn shorter_version_compares_lexicographically() {
         // [0,2] > [0,1,20]: the minor bump wins regardless of patch length.
         assert!(is_newer("0.2", "0.1.20"));
+    }
+
+    #[test]
+    fn release_notes_link_only_for_plain_versions() {
+        assert_eq!(
+            release_notes_url("0.7.2").as_deref(),
+            Some("https://github.com/keenableai/keenable-cli/releases/tag/v0.7.2")
+        );
+        for odd in ["", "v0.7.2", "0.7.2-beta.1", "0.7.2/../../x", "0.7.2 x"] {
+            assert_eq!(release_notes_url(odd), None, "{odd:?}");
+        }
     }
 
     #[test]
