@@ -782,3 +782,137 @@ async fn blank_api_key_env_warns_and_is_ignored() {
     assert_eq!(seen[1].api_key.as_deref(), Some("keen_local"));
     std::fs::remove_dir_all(&home).ok();
 }
+
+/// `--json` prints the same value as YAML, as one line of JSON, with nothing
+/// on stderr; `-p` prints the results on stdout (no escape bytes when stdout
+/// is a pipe) and its header on stderr; `--json -p` is a usage error.
+#[tokio::test]
+async fn json_and_pretty_output_go_to_stdout() {
+    let (port, _log) = spawn_stub().await;
+    let home = temp_home("output-modes");
+    let base = format!("http://127.0.0.1:{port}");
+
+    for args in [
+        &["search", "q"][..],
+        &["fetch", "https://example.org"][..],
+        &["fetch", "https://example.org", "--api-key", "keen_test"][..],
+        &[
+            "fetch",
+            "https://example.org",
+            "https://example.com",
+            "--api-key",
+            "keen_test",
+        ][..],
+        &["monitors", "list", "--api-key", "keen_test"][..],
+        &["monitors", "get", "mon_1", "--api-key", "keen_test"][..],
+    ] {
+        let yaml = keenable(&home, &base, args).await;
+        assert!(yaml.status.success(), "{args:?}: {}", text(&yaml.stderr));
+        let from_yaml: serde_json::Value = serde_yaml::from_slice(&yaml.stdout).unwrap();
+
+        let json = keenable(&home, &base, &[args, &["--json"]].concat()).await;
+        assert!(json.status.success(), "{args:?}: {}", text(&json.stderr));
+        let stdout = text(&json.stdout);
+        assert_eq!(stdout.lines().count(), 1, "{args:?}: {stdout}");
+        assert!(stdout.ends_with('\n'), "{args:?}: {stdout}");
+        let from_json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(from_json, from_yaml, "{args:?}");
+        assert!(json.stderr.is_empty(), "{args:?}: {}", text(&json.stderr));
+
+        let pretty = keenable(&home, &base, &[args, &["-p"]].concat()).await;
+        assert!(
+            pretty.status.success(),
+            "{args:?}: {}",
+            text(&pretty.stderr)
+        );
+        assert!(
+            !pretty.stdout.contains(&0x1b),
+            "{args:?}: escape bytes on stdout"
+        );
+        assert!(text(&pretty.stderr).contains("👀"), "{args:?}");
+
+        let both = keenable(&home, &base, &[args, &["--json", "-p"]].concat()).await;
+        assert_eq!(both.status.code(), Some(2), "{args:?}");
+        assert!(both.stdout.is_empty(), "{args:?}");
+    }
+
+    // The results themselves are on stdout in pretty mode.
+    let out = keenable(&home, &base, &["search", "q", "-p"]).await;
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("stub"), "{stdout}");
+    assert!(
+        stdout.contains("https://stub.example/v1/search/public"),
+        "{stdout}"
+    );
+    assert!(!text(&out.stderr).contains("https://stub.example"));
+    let out = keenable(&home, &base, &["fetch", "https://example.org", "-p"]).await;
+    assert!(text(&out.stdout).contains("https://stub.example/v1/fetch/public"));
+    let out = keenable(
+        &home,
+        &base,
+        &[
+            "fetch",
+            "https://example.org",
+            "https://example.com",
+            "-p",
+            "--api-key",
+            "keen_test",
+        ],
+    )
+    .await;
+    assert!(text(&out.stdout).contains("https://stub.example/v1/fetch"));
+
+    // Both are global on `monitors`: split across levels is refused too.
+    let out = keenable(
+        &home,
+        &base,
+        &["monitors", "--json", "list", "-p", "--api-key", "keen_test"],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(2));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// Errors in JSON mode: the YAML error object's keys, as JSON on stdout, and
+/// the same one-line summary on stderr.
+#[tokio::test]
+async fn json_errors_carry_the_yaml_keys() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("json-errors");
+    let base = format!("http://127.0.0.1:{port}");
+
+    for args in [
+        &["search", "q", "--api-key", " "][..],
+        &["fetch", "https://example.org", "--api-key", " "][..],
+        &["fetch", "https://example.org", "--links", "5"][..],
+        &["monitors", "list"][..],
+    ] {
+        let yaml = keenable(&home, &base, args).await;
+        let json = keenable(&home, &base, &[args, &["--json"]].concat()).await;
+        assert_ne!(json.status.code(), Some(0), "{args:?}");
+        assert_eq!(json.status.code(), yaml.status.code(), "{args:?}");
+        assert_eq!(json.stderr, yaml.stderr, "{args:?}");
+        assert!(text(&json.stderr).starts_with("error: "), "{args:?}");
+        let from_yaml: serde_json::Value = serde_yaml::from_slice(&yaml.stdout).unwrap();
+        let from_json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert_eq!(from_json, from_yaml, "{args:?}");
+        assert!(from_json["hint"].is_string(), "{args:?}: {from_json}");
+    }
+    assert_eq!(
+        keenable(&home, &base, &["monitors", "list", "--json"])
+            .await
+            .status
+            .code(),
+        Some(3)
+    );
+    assert!(log.lock().unwrap().is_empty());
+
+    // An invalid KEENABLE_API_URL, too.
+    let out = keenable(&home, "ftp://example.com", &["search", "q", "--json"]).await;
+    assert_eq!(out.status.code(), Some(1));
+    let error: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(error["error"], "Invalid KEENABLE_API_URL");
+    assert!(error["message"].is_string() && error["hint"].is_string());
+    assert!(text(&out.stderr).starts_with("error: KEENABLE_API_URL"));
+    std::fs::remove_dir_all(&home).ok();
+}

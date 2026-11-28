@@ -55,7 +55,8 @@ The suite isolates each run by pointing `KEENABLE_HOME` at a temp dir (see "Conf
 ```
 src/
   main.rs              # CLI entry point, clap definitions
-  ui.rs                # Shared terminal UI helpers (header, step_done, success, error, hint)
+  ui.rs                # Shared terminal UI helpers (header, step_done, success, error, hint, out)
+  output.rs            # Output mode of search/fetch/monitors (Yaml | Json | Pretty), print_machine
   constants.rs         # Default API URL, KEENABLE_API_URL name, OAuth config
   config.rs            # ~/.keenable/ config and credentials read/write
   api.rs               # HTTP client factories (api_key_client, bare_client), ApiError, response handling
@@ -87,15 +88,17 @@ assets/
 
 ### Output Format
 
-All tool commands (`search`, `fetch`) output **YAML by default** (token-efficient for agents). With a key, the response's `usage.credits_remaining` (credits left after the request) passes through to YAML, and `-p` shows it as a `Credits left: N` hint.
-Use `-p` / `--pretty` flag for pretty-printed human-readable output.
-A search response's `warnings` list (deprecated request parameters) passes through to YAML as sent, and each entry's `message` (or `code`) also goes to stderr as a one-line `warning: …` (`ui::warning_line`, like `ui::error_line`) so scripts that only watch stderr see it; `-p` prints each with `ui::warning`. `--moderation <moderate|strict>` (`parse_moderation_flag`: case-insensitive, an empty value counts as not given, any other value is exit 2) goes into the body only when given a level; the CLI never sends the deprecated `safety_mode`.
+All tool commands (`search`, `fetch`, `monitors`) output **YAML by default** (token-efficient for agents). With a key, the response's `usage.credits_remaining` (credits left after the request) passes through to YAML, and `-p` shows it as a `Credits left: N` hint.
+Use `--json` for the same value as compact one-line JSON (`serde_json::to_string`, key order kept) and `-p` / `--pretty` for pretty-printed human-readable output; the two conflict (clap usage error, exit 2; on `monitors`, where both are global, `exit_on_output_conflict` in `main.rs` also catches them split across levels). The mode is `output::Output` (`Yaml | Json | Pretty`, `from_flags`, `is_human` / `is_machine`), threaded through every function that picks machine vs human output; never pass a `human: bool`. Machine output (YAML or JSON) goes through `output::print_machine(&value, output)`, never `serde_yaml` or `ui::stdout` directly. Everything YAML mode does, JSON mode does too: the same values, errors with the same keys, the same `error: …` / `warning: …` lines on stderr, the same exit codes, and no update check.
+In pretty mode the **result content** (search results, fetched pages, the `[i/n]` labels of a multi-URL fetch, with a one-line `<url>: failed (<message>)` under the label of a failed URL, monitor views) goes to **stdout** through `ui::out` / `ui::out_blank`, so `-p > file` keeps it; the header, warnings, hints (including `Credits left`), "No results found."-style notes, errors, prompts and the update notice stay on stderr.
+A search response's `warnings` list (deprecated request parameters) passes through to YAML (and JSON) as sent, and each entry's `message` (or `code`) also goes to stderr as a one-line `warning: …` (`ui::warning_line`, like `ui::error_line`) so scripts that only watch stderr see it; `-p` prints each with `ui::warning`. `--moderation <moderate|strict>` (`parse_moderation_flag`: case-insensitive, an empty value counts as not given, any other value is exit 2) goes into the body only when given a level; the CLI never sends the deprecated `safety_mode`.
 Use `--api-key <KEY>` (or the `KEENABLE_API_KEY` env var; flag wins) to override the stored key for one-off calls. Either override bypasses the daemon and goes direct. A blank `--api-key` value is an error (exit 1, "Empty API key"), never a fallback to the stored key or to anonymous requests; a blank `KEENABLE_API_KEY` prints a warning on stderr and is ignored. `api::api_key_client` sends no `X-API-Key` header for a blank key.
 Use the global `-v` / `--verbose` flag to print network details to stderr: the proxy in use and its source, the trusted CA sources, and the full error chain on failure. It also bypasses the daemon (see Daemon).
 
 ```bash
 keenable search "query"                        # YAML output (for agents)
 keenable search "query" -p                     # Pretty output (for humans)
+keenable search "query" --json                 # Compact one-line JSON (for scripts)
 KEENABLE_API_KEY="$KEY" keenable search "query"  # Use a specific API key (or --api-key)
 ```
 
@@ -103,7 +106,7 @@ Management commands (`login`, `logout`, `configure-mcp`, `config`) always output
 
 ### Monitors Command (`src/commands/monitors.rs`)
 
-`keenable monitors <create|list|get|update|pause|resume|delete|trigger|runs|run|results|deliveries|stats>` calls the Monitors API at `/v1/monitors` (backend-ts forwards it to keenable-monitors). Like search/fetch: YAML on stdout by default, `-p` for a readable view on stderr, `--api-key` / `KEENABLE_API_KEY` override, the same `handle_api_error` output and exit codes. Unlike them:
+`keenable monitors <create|list|get|update|pause|resume|delete|trigger|runs|run|results|deliveries|stats>` calls the Monitors API at `/v1/monitors` (backend-ts forwards it to keenable-monitors). Like search/fetch: YAML on stdout by default, `--json` for compact JSON, `-p` for a readable view (the monitors, results, runs or deliveries on stdout; the header, "nothing yet" notes, the webhook-secret warning and the `--cursor` hint on stderr), `--api-key` / `KEENABLE_API_KEY` override, the same `handle_api_error` output and exit codes. Unlike them:
 
 - **A key is required.** There is no public endpoint: without a key (or with only another base's stored key) the command stops before any request with an `authentication_error` (exit 3) and a `keenable login` hint.
 - **Never through the daemon.** The daemon's failure path retries a request directly, which `execute` allows because search and fetch are reads; a create, update or delete sent twice would act twice. Monitor calls are rare, so connection reuse buys nothing.
@@ -157,7 +160,7 @@ Each connection starts with an `identity` handshake: current daemons answer with
 
 ### API Base URL (`KEENABLE_API_URL`)
 
-All API calls (search, fetch, public endpoints, key validation, login device flow) build URLs via `api::api_url()`, which uses `api::api_base()`: `KEENABLE_API_URL` when set, else `https://api.keenable.ai` (`DEFAULT_API_BASE_URL`). Rule: https only, except http to `localhost` or a loopback IP; trailing slashes are stripped, a path prefix is kept. Same variable as the SDKs, and the same core rule (https, or http to loopback); the CLI additionally rejects a query or fragment (the Go SDK does too, Python doesn't) and accepts any spelling of the loopback IPs (`127.1`, `[0:0::1]`), which the SDKs reject. `main` validates it before any API command and exits 1 with an error naming the variable and the fix — YAML on stdout plus the one-line `ui::error_line` summary on stderr for search/fetch without `-p`, `ui::error` + `ui::hint` on stderr otherwise (`api::exit_invalid_api_base`). The MCP URL written by `configure-mcp` always uses the production base — an env override is never persisted into client configs. Never format URLs from the constant directly. A URL with a user or password is rejected without echoing it.
+All API calls (search, fetch, public endpoints, key validation, login device flow) build URLs via `api::api_url()`, which uses `api::api_base()`: `KEENABLE_API_URL` when set, else `https://api.keenable.ai` (`DEFAULT_API_BASE_URL`). Rule: https only, except http to `localhost` or a loopback IP; trailing slashes are stripped, a path prefix is kept. Same variable as the SDKs, and the same core rule (https, or http to loopback); the CLI additionally rejects a query or fragment (the Go SDK does too, Python doesn't) and accepts any spelling of the loopback IPs (`127.1`, `[0:0::1]`), which the SDKs reject. `main` validates it before any API command and exits 1 with an error naming the variable and the fix — YAML (or JSON with `--json`) on stdout plus the one-line `ui::error_line` summary on stderr for search/fetch/monitors without `-p`, `ui::error` + `ui::hint` on stderr otherwise (`api::exit_invalid_api_base`). The MCP URL written by `configure-mcp` always uses the production base — an env override is never persisted into client configs. Never format URLs from the constant directly. A URL with a user or password is rejected without echoing it.
 
 Bases are compared by scheme, host, port and path (`config::same_base`), so `https://api.keenable.ai:443` is production. Invalid-URL messages show any user or password as `***` (`api::redact_userinfo`).
 
@@ -167,7 +170,7 @@ Bases are compared by scheme, host, port and path (`config::same_base`), so `htt
 
 **Config writes** go through `config::update_config` / `config::atomic_write`: `update_config` holds an exclusive lock on `config.json.lock` for the read-modify-write, so concurrent commands (two logins) don't drop each other's changes; a `config.json` that is not a JSON object is never overwritten (exit 1, "Not changing …"); `~/.keenable` is kept 0700 (`config::ensure_private_config_dir`); temp files are opened `create_new`; a symlinked target is written through, so the link survives.
 
-**Pretty output** passes all text from the API or a web page through `ui::printable` (multi-line content) or `ui::one_line` (titles, URLs, dates), which drop control characters and bidi controls so a page can't drive the terminal. `ApiError::display()` applies the same filter, since its text comes from the server. Machine output goes through `ui::stdout`, which ignores only a closed reader (`BrokenPipe`); any other write error exits 1.
+**Pretty output** passes all text from the API or a web page through `ui::printable` (multi-line content) or `ui::one_line` (titles, URLs, dates), which drop control characters and bidi controls so a page can't drive the terminal. `ApiError::display()` applies the same filter, since its text comes from the server. Machine output goes through `ui::stdout` (via `output::print_machine`), and pretty result lines through `ui::out`, which writes through `ui::stdout` too; it ignores only a closed reader (`BrokenPipe`); any other write error exits 1.
 
 Commands that bypass the daemon on purpose and go direct: `--api-key` / `KEENABLE_API_KEY` (the daemon's cached auth differs) and `--verbose` (so the proxy/CA view and full error chain it reports are the client's own, not the daemon's).
 
@@ -210,9 +213,9 @@ All sub-items are prefixed with `-` and word-wrapped so continuation lines align
 | `ui::step_done(msg)` | Completed intermediate step | dimmed + strikethrough |
 | `ui::success(msg)` | Final result / positive outcome | green ✓ |
 | `ui::error(msg)` | Failure | red ✗ |
-| `ui::error_line(msg)` | YAML-mode stderr summary for scripts | `error: …`, one line, unstyled, never wrapped |
+| `ui::error_line(msg)` | YAML/JSON-mode stderr summary for scripts | `error: …`, one line, unstyled, never wrapped |
 | `ui::warning(msg)` | Non-blocking concern | yellow ⚠ |
-| `ui::warning_line(msg)` | YAML-mode stderr warning for scripts | `warning: …`, one line, unstyled, never wrapped |
+| `ui::warning_line(msg)` | YAML/JSON-mode stderr warning for scripts | `warning: …`, one line, unstyled, never wrapped |
 | `ui::hint(msg)` | Next-step suggestion | dimmed |
 | `ui::info(msg)` | Neutral info, section labels | plain |
 | `ui::label(msg)` | Section header | bold |
@@ -221,9 +224,11 @@ All sub-items are prefixed with `-` and word-wrapped so continuation lines align
 | `ui::sub_warning(msg)` | Sub-step warning (extra indent) | yellow ⚠ |
 | `ui::sub_error(msg)` | Sub-step failure (extra indent) | red ✗ |
 | `ui::sub_hint(msg)` | Sub-step recommendation (extra indent) | ⚠ yellow icon, text dimmed |
+| `ui::out(line)` / `ui::out_blank()` | Pretty result content of a tool command, on **stdout** | styled only when stdout is a terminal and `NO_COLOR` is unset; otherwise escape sequences are stripped |
 
-- All human output goes to `stderr` (`eprintln!`), keeping `stdout` clean for YAML/machine output. `main.rs` redefines `eprintln!` / `eprint!` for the whole crate so a closed stderr (`2>&1 | head`) drops output instead of panicking; machine output goes through `ui::stdout`
-- Pretty search/fetch output also uses `ui::header()` and `eprintln!` for consistency
+- All human output goes to `stderr` (`eprintln!` or the `ui::` helpers above), except the result content of pretty `search` / `fetch` / `monitors`, which goes to stdout through `ui::out`. `main.rs` redefines `eprintln!` / `eprint!` for the whole crate so a closed stderr (`2>&1 | head`) drops output instead of panicking; machine output goes through `output::print_machine` → `ui::stdout`
+- Pretty search/fetch/monitors output uses `ui::header()` (stderr) and `ui::out` for the results; text from the API or a page still goes through `ui::printable` / `ui::one_line` first
+- Colors: the `colored` crate turns styling on only when **stdout** is a terminal (and `CLICOLOR` / `NO_COLOR` / `CLICOLOR_FORCE` allow it), for stderr too; that is unchanged. `ui::out` additionally strips escape sequences unless stdout is a terminal and `NO_COLOR` is unset, so `-p | cat` never gets escape bytes on stdout, even with `CLICOLOR_FORCE`
 
 **When adding or modifying commands**, always use `ui::` helpers rather than raw `println!`/`eprintln!` with ad-hoc formatting.
 
@@ -236,12 +241,12 @@ Build every HTTP client through `net::client_builder()` (or the `api::api_key_cl
 
 ### Error Handling
 
-- All human output to `stderr` via `eprintln!` or `ui::` helpers; machine output to `stdout` via `println!`
+- All human output to `stderr` via `eprintln!` or `ui::` helpers; machine output to `stdout` via `output::print_machine` (pretty result content via `ui::out`)
 - Exit with code 1 on errors. `search` / `fetch` exit with the code for the failure (`api::exit_code`, from `ApiError::exit_code()`): 3 authentication or permission, 4 rate limited, 5 out of credits, 6 target (the fetched page or site failed), 7 network (transport, no HTTP response), 8 invalid request, 9 server error (retry later: any `api_error`, or a 5xx from an older server), 1 anything else (local setup errors); 2 stays clap's usage error. The v1 `type` decides when the server sent one (`private_url_not_allowed` is an invalid request, not a permission error; of the `billing_error`s only `insufficient_credits` is 5, the x402 payment errors are 1); older servers fall back to the status. `every_catalog_code_has_its_expected_exit_code` checks every catalog code against a hand-written table (`EXPECTED_EXIT_CODES`); after refreshing the catalog, add any new code there
 - Always suggest the fix (e.g., "Run `keenable login` first") — use `ui::error()` + `ui::hint()`
 - API errors use the `ApiError` struct (`src/api.rs`) which parses the backend's flat error body: the legacy `{error, message, retryAfter}` plus the error format v1 fields `type`, `code`, `fix`, `docs_url` (and `retry_after_seconds`). The v1 fields are optional: older servers don't send them, and nothing changes then
 - Transport errors keep their `source()` chain: build them with `ApiError::from_transport`. Pretty mode prints a `Cause:` line (the full chain with `-v`) via `ApiError::print_details()`; YAML adds `cause` and `hint` fields. Hints point at `SSL_CERT_FILE` for certificate errors and at `HTTPS_PROXY` / `NO_PROXY` for connect, proxy and timeout failures
-- In YAML mode, errors are output as structured YAML to stdout, plus a one-line `error: ...` summary on stderr (`ui::error_line`: never wrapped, never styled) so scripts that only watch stderr see the failure. The YAML keys: `error`, `type`, `code`, `message`, `fix`, `retry_after`, `rate_limit_reset` (the API's `X-RateLimit-Reset` on a 429), `docs_url`, `request_id` (the API's `X-Request-Id`, for support), `cause` (transport errors only), and a `hint` with the next step. `type`/`code`/`fix`/`docs_url` appear only when the server sent them; the legacy keys never change
+- In YAML and JSON mode, errors are output as a structured object to stdout (YAML, or one line of JSON with `--json`: the same keys either way, built by `ApiError::to_yaml_value` plus `hint`), plus a one-line `error: ...` summary on stderr (`ui::error_line`: never wrapped, never styled) so scripts that only watch stderr see the failure. The YAML keys: `error`, `type`, `code`, `message`, `fix`, `retry_after`, `rate_limit_reset` (the API's `X-RateLimit-Reset` on a 429), `docs_url`, `request_id` (the API's `X-Request-Id`, for support), `cause` (transport errors only), and a `hint` with the next step. `type`/`code`/`fix`/`docs_url` appear only when the server sent them; the legacy keys never change
 - In pretty mode, errors use `ui::error()` + `ui::hint()` to stderr, plus `Docs: …` and `Request ID: …` hints when the API sent them
 - The vendored backend catalog (`tests/fixtures/error-catalog.json`, a copy of the backend's `docs/error-catalog.json`) drives the error tests in `api.rs`; refresh it by copying the backend file over it
 - Hints come from `ApiError::hint(authenticated)`. The CLI's own hint, by status, comes first (it names CLI commands such as `keenable login`); the server's `fix` fills in only for statuses the CLI has no hint for, and replaces the CLI hint for codes whose cause the status hint gets wrong (`ApiError::status_hint_misleads`: any `target_error`, `private_url_not_allowed`, `payment_required`, `payment_settlement_failed`, the Keenable-side 429s `search_rate_limited` and `fetch_rate_limited`, and `prompt_input_too_long`, a 422 caused by the page's length rather than the request, `public_domain_requires_api_key`, a 429 that only a key fixes, and the Monitors 403s `monitors_not_enabled` and `monitor_limit_reached`, which are not the key's or plan's fault) when the server sent a `fix`. A 429 that takes the server `fix` leads with the retry time ("Retry after 2s. …"). `authenticated` is whether the failed request was sent with a key, captured at send time (the direct path knows which key it used; the daemon adds `authenticated` to forwarded errors), never re-read from config afterwards (except for daemons too old to report it), so a concurrent login/logout can't flip the hint:
@@ -339,12 +344,12 @@ Contains IDE definitions (`IDEDef`, `all_ides()`), config read/write helpers, an
 1. Create the command in `src/commands/`
 2. Add it to `src/commands/mod.rs`
 3. Add the clap variant in `src/main.rs` with `after_help` containing examples and hints
-4. If it's a tool command (agent-facing), default to YAML output and support `-p`/`--pretty`
+4. If it's a tool command (agent-facing), default to YAML output and support `--json` and `-p`/`--pretty` (conflicting) through `output::Output`; pretty result content goes to stdout via `ui::out`
 5. If it makes API calls, route through the daemon (supports both auth and unauth)
 6. Tool commands should accept `--api-key` for one-off use without stored config; build HTTP clients via `net::client_builder()` (see Network)
 7. Tool commands should work without login (use public endpoints when no API key)
 8. Use `ui::` helpers for all human output (see Terminal UI Design above)
-9. All human output to `stderr`; only machine-readable output (YAML/JSON) to `stdout`
+9. All human output (headers, warnings, hints, errors, prompts) to `stderr`; only machine-readable output (YAML/JSON) and pretty result content to `stdout`
 
 ### Browser Callback Pages (`assets/`)
 

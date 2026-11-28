@@ -10,6 +10,14 @@ that heading into the version number.
 
 ## Unreleased
 
+- `--json` on `keenable search`, `fetch` and `monitors` prints compact
+  one-line JSON on stdout instead of YAML: the same fields, and for errors the
+  same keys as the YAML error object. It can't be combined with `-p` (exit 2).
+- **Breaking:** with `-p`, the results (search results, fetched pages,
+  monitor views) now go to stdout, so `keenable search "q" -p > out.txt` keeps
+  them. The header, warnings, hints, errors and the update notice stay on
+  stderr. Styling on stdout only when it is a terminal and `NO_COLOR` is unset.
+
 ## 0.7.1 - 2026-11-28
 
 - `keenable search --moderation <moderate|strict>` removes results a safety

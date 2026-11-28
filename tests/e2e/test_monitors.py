@@ -8,7 +8,7 @@ ones). Monitors left behind by an interrupted run carry the same name prefix
 and are deleted before the next create.
 """
 
-from conftest import E2E_PREFIX, e2e_name
+from conftest import E2E_PREFIX, assert_pretty_on_stdout, e2e_name
 
 
 def test_monitors_need_a_key(kn_fresh):
@@ -19,6 +19,24 @@ def test_monitors_need_a_key(kn_fresh):
     assert data["type"] == "authentication_error"
     assert "keenable login" in data["hint"]
     assert res.err.startswith("error: ")
+
+
+def test_monitors_need_a_key_json(kn_fresh):
+    res = kn_fresh("monitors", "list", "--json", key=False)
+    assert res.code == 3, (res.out, res.err)
+    data = res.json()
+    assert data["type"] == "authentication_error"
+    assert "keenable login" in data["hint"]
+    assert set(data) == set(kn_fresh("monitors", "list", key=False).yaml())
+    assert res.err.startswith("error: ")
+
+
+def test_monitors_json_conflicts_with_pretty(kn_fresh):
+    # -p and --json are global on `monitors`: refused on either level.
+    for args in (["list", "--json", "-p"], ["--json", "list", "-p"], ["-p", "stats", "--json"]):
+        res = kn_fresh("monitors", *args, key=False)
+        assert res.code == 2, args
+        assert res.out == ""
 
 
 def test_monitors_list(kn):
@@ -40,6 +58,17 @@ def test_monitors_stats(kn):
     assert isinstance(data["total"], int)
     assert set(data["by_status"]) >= {"active", "paused"}
     assert isinstance(data["by_schedule"], dict)
+
+
+def test_monitors_stats_json_and_pretty(kn):
+    res = kn("monitors", "stats", "--json")
+    assert res.code == 0, res.err
+    assert isinstance(res.json()["total"], int)
+    assert res.err == ""
+
+    pretty = kn("monitors", "stats", "-p")
+    assert_pretty_on_stdout(pretty)
+    assert "total" in pretty.out
 
 
 def test_monitors_get_unknown_id(kn):
@@ -88,6 +117,17 @@ def test_monitor_lifecycle(kn):
         for gone_field in ("agent_run_id", "backfill", "memory_scope",
                            "estimated_cost_usd", "cost_this_month_usd"):
             assert gone_field not in got.yaml(), gone_field
+
+        got_json = kn("monitors", "get", mon_id, "--json")
+        assert got_json.code == 0, got_json.err
+        # Same fields, in the same order (YAML parses the timestamps, so
+        # compare the keys and the id rather than whole values).
+        assert list(got_json.json()) == list(got.yaml())
+        assert got_json.json()["id"] == mon_id
+        assert got_json.err == ""
+        got_pretty = kn("monitors", "get", mon_id, "-p")
+        assert_pretty_on_stdout(got_pretty)
+        assert name in got_pretty.out and mon_id in got_pretty.out
 
         # A new monitor has no results yet; the list shape is still there.
         results = kn("monitors", "results", mon_id)

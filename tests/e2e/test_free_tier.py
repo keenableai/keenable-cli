@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import Runner, requires_posix, results_of
+from conftest import Runner, assert_pretty_on_stdout, requires_posix, results_of
 
 
 def test_free_tier_search_hits_public_endpoint(kn_fresh):
@@ -85,6 +85,53 @@ def test_free_tier_fetch_live_is_max_age_zero(kn_fresh):
         assert res.yaml()["title"] == "Example Domain"
     else:
         assert "increase your limits" in res.yaml().get("hint", ""), res.out
+
+
+def test_free_tier_json_output(kn_fresh):
+    for args, check in (
+        (("search", "python tutorial", "--max-results", "2"), lambda d: results_of(d)),
+        (("fetch", "https://example.com"), lambda d: d["title"] == "Example Domain"),
+    ):
+        res = kn_fresh(*args, "--json", key=False)
+        data = res.json()
+        if res.code != 0:
+            # The JSON error carries the same hint as the YAML one.
+            assert "increase your limits" in data.get("hint", ""), res.out
+            assert res.err.startswith("error: ")
+            continue
+        assert check(data), data
+        assert res.err == ""
+
+
+def test_free_tier_pretty_goes_to_stdout(kn_fresh):
+    for args, expected in (
+        (("search", "python tutorial", "--max-results", "2"), "http"),
+        (("fetch", "https://example.com"), "Example Domain"),
+    ):
+        res = kn_fresh(*args, "-p", key=False)
+        if res.code != 0:
+            # Errors stay on stderr in pretty mode.
+            assert res.code == 4, (res.code, res.err)
+            assert res.out == ""
+            continue
+        assert_pretty_on_stdout(res)
+        assert expected in res.out
+
+
+def test_free_tier_json_conflicts_with_pretty(kn_fresh):
+    for args in (("search", "q"), ("fetch", "https://example.com")):
+        res = kn_fresh(*args, "--json", "-p", key=False)
+        assert res.code == 2, args
+        assert res.out == ""
+
+
+def test_free_tier_refusal_in_json(kn_fresh):
+    # Refused before any request: the same error object as YAML, as JSON.
+    yaml_res = kn_fresh("fetch", "https://example.com", "--links", "5", key=False)
+    json_res = kn_fresh("fetch", "https://example.com", "--links", "5", "--json", key=False)
+    assert yaml_res.code == json_res.code == 2
+    assert json_res.json() == yaml_res.yaml()
+    assert json_res.err == yaml_res.err
 
 
 @pytest.mark.parametrize("extra", [

@@ -10,11 +10,10 @@ use reqwest::Method;
 use serde_json::{Map, Value, json};
 
 use crate::api::{ApiError, api_key_client, api_url, handle_response};
-use crate::commands::search::{
-    handle_api_error, key_override_or_exit, print_yaml, stored_key_not_used,
-};
+use crate::commands::search::{handle_api_error, key_override_or_exit, stored_key_not_used};
 use crate::config;
 use crate::net;
+use crate::output::{Output, print_machine};
 use crate::ui;
 
 /// When a monitor runs: an interval, a cron expression or a single time.
@@ -228,7 +227,7 @@ fn key_required() -> ApiError {
 
 /// The key this command sends: the override, else the one stored for this
 /// API base. Exits in the command's output format when there is none.
-fn key_or_exit(api_key_override: Option<String>, human: bool) -> String {
+fn key_or_exit(api_key_override: Option<String>, output: Output) -> String {
     if let Some(key) = api_key_override {
         return key;
     }
@@ -238,14 +237,14 @@ fn key_or_exit(api_key_override: Option<String>, human: bool) -> String {
             transport_hint: Some(config::NO_HOME_HINT.into()),
             ..Default::default()
         };
-        handle_api_error((err, false), human);
+        handle_api_error((err, false), output);
     }
     if let config::StoredKey::OtherBase { saved_for } = config::stored_key() {
-        handle_api_error((stored_key_not_used(&saved_for), false), human);
+        handle_api_error((stored_key_not_used(&saved_for), false), output);
     }
     match config::get_api_key() {
         Some(key) => key.trim().to_string(),
-        None => handle_api_error((key_required(), false), human),
+        None => handle_api_error((key_required(), false), output),
     }
 }
 
@@ -280,14 +279,14 @@ pub enum View {
     Plain,
 }
 
-/// Run a call and print the answer: YAML on stdout, or a readable view on
-/// stderr with `-p`.
-pub async fn run(call: Call, view: View, human: bool, api_key: Option<&str>) {
-    let key = key_or_exit(key_override_or_exit(api_key, human), human);
+/// Run a call and print the answer on stdout: YAML, compact JSON with
+/// `--json`, or a readable view with `-p` (its header and hints on stderr).
+pub async fn run(call: Call, view: View, output: Output, api_key: Option<&str>) {
+    let key = key_or_exit(key_override_or_exit(api_key, output), output);
     match send(&call, &key).await {
-        Ok(data) if human => print_pretty(view, &data),
-        Ok(data) => print_yaml(&data),
-        Err(e) => handle_api_error((*e, true), human),
+        Ok(data) if output.is_human() => print_pretty(view, &data),
+        Ok(data) => print_machine(&data, output),
+        Err(e) => handle_api_error((*e, true), output),
     }
 }
 
@@ -295,7 +294,7 @@ pub async fn run(call: Call, view: View, human: bool, api_key: Option<&str>) {
 pub async fn create(
     fields: MonitorFields,
     idempotency_key: Option<String>,
-    human: bool,
+    output: Output,
     api_key: Option<&str>,
 ) {
     let mut call = Call::new(Method::POST, "/v1/monitors".into());
@@ -303,7 +302,7 @@ pub async fn create(
     call.idempotency_key = idempotency_key
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty());
-    run(call, View::Monitor, human, api_key).await;
+    run(call, View::Monitor, output, api_key).await;
 }
 
 pub fn list_call(
@@ -399,11 +398,11 @@ fn confirmation_required(id: &str) -> ApiError {
 /// Run `delete`, after a confirmation unless `yes`. Without a terminal to
 /// ask on (stdin and stderr), or when the prompt fails, it stops with exit 1
 /// instead of deleting; only an answered "no" exits 0.
-pub async fn delete(id: &str, yes: bool, human: bool, api_key: Option<&str>) {
+pub async fn delete(id: &str, yes: bool, output: Output, api_key: Option<&str>) {
     if !yes {
         use std::io::IsTerminal;
         if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-            handle_api_error((confirmation_required(id), true), human);
+            handle_api_error((confirmation_required(id), true), output);
         }
         let answer = dialoguer::Confirm::new()
             .with_prompt(format!(
@@ -418,10 +417,10 @@ pub async fn delete(id: &str, yes: bool, human: bool, api_key: Option<&str>) {
                 ui::info("Nothing deleted.");
                 return;
             }
-            Err(_) => handle_api_error((confirmation_required(id), true), human),
+            Err(_) => handle_api_error((confirmation_required(id), true), output),
         }
     }
-    run(delete_call(id), View::Monitor, human, api_key).await;
+    run(delete_call(id), View::Monitor, output, api_key).await;
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -444,19 +443,22 @@ fn print_monitor(m: &Value) {
     let name = m["name"]
         .as_str()
         .unwrap_or_else(|| text(&m["search"], "query"));
-    eprintln!(
+    ui::out(&format!(
         "   {}  {}  {}",
         ui::one_line(name).bold(),
         ui::one_line(text(m, "id")).dimmed(),
         ui::one_line(text(m, "status")).cyan()
-    );
-    eprintln!("      Query: {}", ui::one_line(text(&m["search"], "query")));
-    eprintln!(
+    ));
+    ui::out(&format!(
+        "      Query: {}",
+        ui::one_line(text(&m["search"], "query"))
+    ));
+    ui::out(&format!(
         "      Schedule: {}",
         ui::one_line(&schedule_line(&m["schedule"]))
-    );
+    ));
     if let Some(next) = m["next_run_at"].as_str() {
-        eprintln!("      Next run: {}", ui::one_line(next));
+        ui::out(&format!("      Next run: {}", ui::one_line(next)));
     }
     let search = &m["search"];
     let mut options = Vec::new();
@@ -467,20 +469,23 @@ fn print_monitor(m: &Value) {
         options.push("with page text".into());
     }
     if !options.is_empty() {
-        eprintln!("      Options: {}", ui::one_line(&options.join(", ")));
+        ui::out(&format!(
+            "      Options: {}",
+            ui::one_line(&options.join(", "))
+        ));
     }
     for (label, key) in [
         ("Only sites", "include_domains"),
         ("Never sites", "exclude_domains"),
     ] {
         if let Some(list) = joined(&search[key]) {
-            eprintln!("      {label}: {}", ui::one_line(&list));
+            ui::out(&format!("      {label}: {}", ui::one_line(&list)));
         }
     }
     if let Some(url) = m["webhook"]["url"].as_str() {
-        eprintln!("      Webhook: {}", ui::one_line(url));
+        ui::out(&format!("      Webhook: {}", ui::one_line(url)));
         if let Some(events) = joined(&m["webhook"]["events"]) {
-            eprintln!("      Events: {}", ui::one_line(&events));
+            ui::out(&format!("      Events: {}", ui::one_line(&events)));
         }
     }
     if let Some(meta) = m["metadata"].as_object().filter(|o| !o.is_empty()) {
@@ -488,7 +493,10 @@ fn print_monitor(m: &Value) {
             .iter()
             .map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or_default()))
             .collect();
-        eprintln!("      Metadata: {}", ui::one_line(&pairs.join(", ")));
+        ui::out(&format!(
+            "      Metadata: {}",
+            ui::one_line(&pairs.join(", "))
+        ));
     }
 }
 
@@ -500,10 +508,10 @@ fn joined(list: &Value) -> Option<String> {
 
 fn print_result(p: &Value) {
     let title = p["title"].as_str().unwrap_or("Untitled");
-    eprintln!("   {}", ui::one_line(title).bold());
-    eprintln!("      {}", ui::one_line(text(p, "url")).cyan());
+    ui::out(&format!("   {}", ui::one_line(title).bold()));
+    ui::out(&format!("      {}", ui::one_line(text(p, "url")).cyan()));
     if let Some(summary) = p["summary"].as_str() {
-        eprintln!("      {}", ui::one_line(summary));
+        ui::out(&format!("      {}", ui::one_line(summary)));
     }
     let mut facts = Vec::new();
     if let Some(i) = p["importance"].as_u64() {
@@ -516,21 +524,24 @@ fn print_result(p: &Value) {
         facts.push(format!("{n} more on the same story"));
     }
     if !facts.is_empty() {
-        eprintln!("      {}", ui::one_line(&facts.join("  ")).dimmed());
+        ui::out(&format!(
+            "      {}",
+            ui::one_line(&facts.join("  ")).dimmed()
+        ));
     }
 }
 
 fn print_run(r: &Value) {
     let count = r["results"].as_array().map(|a| a.len());
-    eprintln!(
+    ui::out(&format!(
         "   {}  {}  {}{}",
         ui::one_line(text(r, "id")).bold(),
         ui::one_line(text(r, "status")).cyan(),
         ui::one_line(r["created_at"].as_str().unwrap_or("")).dimmed(),
         count.map(|n| format!("  {n} results")).unwrap_or_default()
-    );
+    ));
     if let Some(msg) = r["error"]["message"].as_str() {
-        eprintln!("      {}", ui::one_line(msg).red());
+        ui::out(&format!("      {}", ui::one_line(msg).red()));
     }
 }
 
@@ -546,6 +557,9 @@ fn list_of(data: &Value) -> &[Value] {
     data["data"].as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
+/// The readable view of a response: the monitors, results, runs or
+/// deliveries on stdout; the header, "nothing yet" notes, the webhook
+/// secret warning and the `--cursor` hint on stderr.
 fn print_pretty(view: View, data: &Value) {
     ui::header("keenable monitors");
     match view {
@@ -604,23 +618,23 @@ fn print_pretty(view: View, data: &Value) {
                 } else {
                     "pending".yellow()
                 };
-                eprintln!(
+                ui::out(&format!(
                     "   {}  {}  {}  attempts {}",
                     ui::one_line(text(d, "type")).bold(),
                     state,
                     ui::one_line(text(d, "created_at")).dimmed(),
                     d["attempts"].as_u64().unwrap_or(0)
-                );
+                ));
                 if let Some(e) = d["last_error"].as_str() {
-                    eprintln!("      {}", ui::one_line(e).red());
+                    ui::out(&format!("      {}", ui::one_line(e).red()));
                 }
             }
             more_hint(data);
         }
         View::Plain => {
-            let yaml = serde_yaml::to_string(data).unwrap_or_default();
+            let yaml = Output::Yaml.render(data);
             for line in ui::printable(&yaml).lines() {
-                eprintln!("   {line}");
+                ui::out(&format!("   {line}"));
             }
         }
     }

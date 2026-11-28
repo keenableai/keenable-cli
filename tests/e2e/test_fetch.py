@@ -3,7 +3,7 @@
 import pytest
 from urllib.parse import urlparse
 
-from conftest import e2e_name
+from conftest import assert_pretty_on_stdout, e2e_name
 
 
 # Body text of example.com. The page is not frozen: in Sep 2026 it dropped its
@@ -92,9 +92,36 @@ def test_fetch_max_chars_rejects_zero(kn):
 
 def test_pretty_fetch(kn):
     res = kn("fetch", "https://example.com", "-p")
-    assert res.code == 0
+    assert_pretty_on_stdout(res)
+    assert "Example Domain" in res.out
+    assert EXAMPLE_BODY in res.out
+    assert "Example Domain" not in res.err
+
+
+def test_json_fetch(kn):
+    res = kn("fetch", "https://example.com", "--json")
+    assert res.code == 0, res.err
+    data = res.json()
+    assert data["title"] == "Example Domain"
+    assert EXAMPLE_BODY in data["content"]
+    assert res.err == ""
+    assert list(data) == list(kn("fetch", "https://example.com").yaml())
+
+
+def test_json_fetch_conflicts_with_pretty(kn):
+    res = kn("fetch", "https://example.com", "--json", "-p")
+    assert res.code == 2
     assert res.out == ""
-    assert "Example Domain" in res.err
+
+
+def test_json_fetch_error_has_the_yaml_keys(kn):
+    yaml_res = kn("fetch", "https://example.com", "--api-key", "keen_bad", key=False)
+    json_res = kn("fetch", "https://example.com", "--api-key", "keen_bad", "--json", key=False)
+    assert yaml_res.code == json_res.code == 3  # authentication
+    data = json_res.json()
+    assert data["error"] == "Authentication failed"
+    assert set(data) == set(yaml_res.yaml())
+    assert json_res.err.startswith("error: ")
 
 
 def test_live_flag_is_gone(kn):
@@ -117,9 +144,30 @@ def test_multiple_urls(kn):
 
 def test_multiple_urls_pretty(kn):
     res = kn("fetch", "https://example.com", "https://example.org", "-p")
-    assert res.code == 0
-    assert res.out == ""
-    assert "[1/2]" in res.err and "[2/2]" in res.err
+    assert_pretty_on_stdout(res)
+    assert "[1/2]" in res.out and "[2/2]" in res.out
+    assert "keenable fetch (2 URLs)" in res.err
+
+
+def test_multiple_urls_pretty_failed_page(kn):
+    bad = "https://www.iana.org/nonexistent-xyz-12345"
+    res = kn("fetch", "https://example.com", bad, "-p")
+    assert res.code == 0, res.err
+    assert "\x1b" not in res.out
+    # `-p > file` names the failed URL under its label; details stay on stderr.
+    assert "[2/2]" in res.out
+    assert f"{bad}: failed" in res.out
+    assert bad in res.err
+
+
+def test_multiple_urls_json(kn):
+    res = kn("fetch", "https://example.com", "https://www.iana.org/nonexistent-xyz-12345", "--json")
+    assert res.code == 0, res.err
+    results = res.json()["results"]
+    assert len(results) == 2
+    assert results[0]["title"] == "Example Domain"
+    assert results[1]["error"]["status"] == 404
+    assert res.err == ""
 
 
 def test_every_url_failed(kn):
