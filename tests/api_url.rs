@@ -118,6 +118,8 @@ async fn keenable(home: &Path, api_url: &str, args: &[&str]) -> Output {
         .stdin(std::process::Stdio::null());
     for var in [
         "KEENABLE_API_KEY",
+        "KEENABLE_YES",
+        "KEENABLE_NON_INTERACTIVE",
         "HTTPS_PROXY",
         "https_proxy",
         "HTTP_PROXY",

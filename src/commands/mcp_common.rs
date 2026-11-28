@@ -852,8 +852,9 @@ fn require_terminal() {
     if !std::io::stdin().is_terminal() {
         ui::error("Confirmation needed, but stdin is not a terminal");
         ui::hint(&format!(
-            "Re-run with {} to skip the confirmation prompt",
-            "--yes".cyan()
+            "Re-run with {} (or set {}) to skip the confirmation prompt",
+            "--yes".cyan(),
+            "KEENABLE_YES=1".cyan()
         ));
         eprintln!();
         std::process::exit(1);

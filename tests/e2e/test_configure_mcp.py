@@ -261,3 +261,38 @@ def test_configure_without_yes_non_tty_exits(mcp):
     res = mcp("configure-mcp", "--cursor", key=False)
     assert res.code == 1
     assert "--yes" in res.err or "not a terminal" in res.err.lower()
+
+
+# ── KEENABLE_YES (headless agents, CI) ──────────────────────────────
+
+
+@pytest.mark.parametrize("value", ["1", "TRUE", "yes", "On"])
+def test_keenable_yes_configures_without_a_terminal(mcp, value):
+    """KEENABLE_YES acts as --yes: with stdin not a terminal, every detected
+    client is configured without the prompt."""
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    (home / ".codex").mkdir()
+
+    res = mcp("configure-mcp", "--all", key=False, env={"KEENABLE_YES": value})
+    assert res.code == 0, res.err
+
+    assert "keenable" in read_json(cursor_cfg(home))["mcpServers"]
+    assert "[mcp_servers.keenable]" in (home / ".codex" / "config.toml").read_text()
+    assert "warning:" not in res.err
+
+
+@pytest.mark.parametrize("value,warns", [("0", False), ("", False), ("maybe", True)])
+def test_keenable_yes_off_still_refuses_without_a_terminal(mcp, value, warns):
+    """Off, empty or unrecognized: still the non-terminal refusal (it writes
+    the user's client configs), whose hint names both ways to skip it. Only
+    an unrecognized value warns."""
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+
+    res = mcp("configure-mcp", "--cursor", key=False, env={"KEENABLE_YES": value})
+    assert res.code == 1, res.err
+    assert "not a terminal" in res.err.lower()
+    assert "--yes" in res.err and "KEENABLE_YES=1" in res.err
+    assert ('warning: ignoring KEENABLE_YES="maybe"' in res.err) == warns, res.err
+    assert not cursor_cfg(home).exists()

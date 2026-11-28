@@ -705,7 +705,7 @@ pub async fn login(api_key: Option<&str>) {
     eprintln!();
 }
 
-const AGENT_FLOW_HINT: &str = "Agents: keenable login --non-interactive prints the code as JSON and exits; then run keenable login --complete <code>";
+const AGENT_FLOW_HINT: &str = "Agents: keenable login --non-interactive (or KEENABLE_NON_INTERACTIVE=1) prints the code as JSON and exits; then run keenable login --complete <code>";
 const NEW_CODE_HINT: &str = "Run keenable login --non-interactive for a new code, or save a key from https://keenable.ai/console with: keenable login --api-key -";
 const RETRY_COMPLETE_HINT: &str = "Keenable's login service is failing; the device code is still valid until it expires. Run the same keenable login --complete again later";
 

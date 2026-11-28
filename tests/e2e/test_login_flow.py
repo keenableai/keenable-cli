@@ -116,6 +116,30 @@ def test_non_interactive_prints_the_code_as_json_and_exits(kn_fresh):
     assert not cfg.exists() or "api_key" not in json.loads(cfg.read_text())
 
 
+def test_keenable_non_interactive_makes_login_print_the_code(kn_fresh):
+    """KEENABLE_NON_INTERACTIVE=1: a plain `keenable login` is step 1."""
+    kn = kn_fresh
+    res = kn("login", key=False, timeout=30, env={"KEENABLE_NON_INTERACTIVE": "1"})
+    assert res.code == 0, res.out + res.err
+    data = res.json()
+    assert data["browser_url"].startswith("https://"), data
+    assert data["next_step"][:3] == ["keenable", "login", "--complete"], data
+
+
+def test_keenable_non_interactive_reports_a_bad_api_url_as_json(kn_fresh):
+    """Offline: under KEENABLE_NON_INTERACTIVE a plain `login` fails like
+    --non-interactive, with one JSON line (the interactive flow prints no
+    JSON)."""
+    res = kn_fresh(
+        "login", key=False,
+        env={"KEENABLE_NON_INTERACTIVE": "true",
+             "KEENABLE_API_URL": "http://api.keenable.example"},
+    )
+    assert res.code == 1, res.out + res.err
+    data = res.json()
+    assert data["error"] == "Invalid KEENABLE_API_URL", data
+
+
 def test_complete_with_a_bogus_code_fails_with_a_json_error(kn_fresh):
     kn = kn_fresh
     res = kn("login", "--complete", "keenable-cli-e2e-bogus-code", key=False, timeout=60)

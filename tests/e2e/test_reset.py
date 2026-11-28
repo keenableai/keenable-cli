@@ -120,3 +120,25 @@ def test_reset_without_yes_non_tty_exits(mcp):
     res = mcp("reset", "--cursor", key=False)
     assert res.code == 1
     assert "--yes" in res.err or "not a terminal" in res.err.lower()
+
+
+def test_keenable_yes_resets_without_a_terminal(mcp):
+    """KEENABLE_YES acts as --yes for reset too."""
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    assert mcp("configure-mcp", "--cursor", "--yes", key=False).code == 0
+
+    res = mcp("reset", "--cursor", key=False, env={"KEENABLE_YES": "1"})
+    assert res.code == 0, res.err
+    assert "keenable" not in read_json(cursor_cfg(home)).get("mcpServers", {})
+
+
+def test_reset_without_keenable_yes_non_tty_names_it_in_the_hint(mcp):
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    assert mcp("configure-mcp", "--cursor", "--yes", key=False).code == 0
+
+    res = mcp("reset", "--cursor", key=False, env={"KEENABLE_YES": "off"})
+    assert res.code == 1
+    assert "KEENABLE_YES=1" in res.err
+    assert "keenable" in read_json(cursor_cfg(home))["mcpServers"]

@@ -389,7 +389,7 @@ fn confirmation_required(id: &str) -> ApiError {
             ui::one_line(id)
         )),
         transport_hint: Some(
-            "Pass --yes to delete without asking, or pause it instead: keenable monitors pause <id>."
+            "Pass --yes (or set KEENABLE_YES=1) to delete without asking, or pause it instead: keenable monitors pause <id>."
                 .into(),
         ),
         ..Default::default()

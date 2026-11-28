@@ -89,6 +89,11 @@ class Runner:
         # The CLI honors KEENABLE_API_KEY; tests control auth explicitly via
         # the --api-key flag, so keep the suite's own key out of the env.
         env.pop("KEENABLE_API_KEY", None)
+        # The headless switches change what a command does (KEENABLE_YES skips
+        # confirmations, KEENABLE_NON_INTERACTIVE turns `login` into step 1);
+        # tests that want them pass them per call.
+        env.pop("KEENABLE_YES", None)
+        env.pop("KEENABLE_NON_INTERACTIVE", None)
         # Per-call overrides; None removes the variable.
         for name, value in overrides.items():
             if value is None:
