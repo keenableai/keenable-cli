@@ -27,7 +27,7 @@ const KEY_PREFIX: &str = "keen_";
 
 /// Where the key `status` reports comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeySource {
+pub(crate) enum KeySource {
     /// `--api-key`.
     Flag,
     /// `KEENABLE_API_KEY`.
@@ -38,7 +38,7 @@ enum KeySource {
 
 impl KeySource {
     /// The `key_source` value in JSON.
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             KeySource::Flag => "flag",
             KeySource::Env => "env",
@@ -47,7 +47,7 @@ impl KeySource {
     }
 
     /// Where the key comes from, for people.
-    fn shown(self) -> String {
+    pub(crate) fn shown(self) -> String {
         match self {
             KeySource::Flag => "--api-key".into(),
             KeySource::Env => "KEENABLE_API_KEY".into(),
@@ -58,7 +58,7 @@ impl KeySource {
 
 /// The key `status` would use, the same way search and fetch pick it.
 #[derive(Debug, PartialEq)]
-enum Resolved {
+pub(crate) enum Resolved {
     Key {
         key: String,
         source: KeySource,
@@ -73,7 +73,11 @@ enum Resolved {
 /// `override_key` is the `--api-key` / `KEENABLE_API_KEY` key (blank ones
 /// already handled), `flag_given` whether `--api-key` was passed (the flag
 /// wins over the env var), `stored` the saved key as seen from this base.
-fn resolve(flag_given: bool, override_key: Option<String>, stored: StoredKey) -> Resolved {
+pub(crate) fn resolve(
+    flag_given: bool,
+    override_key: Option<String>,
+    stored: StoredKey,
+) -> Resolved {
     if let Some(key) = override_key {
         let source = if flag_given {
             KeySource::Flag
@@ -95,7 +99,7 @@ fn resolve(flag_given: bool, override_key: Option<String>, stored: StoredKey) ->
 /// `key` safe to show: the `keen_` prefix (when the key has it) and the
 /// last 4 characters, e.g. `keen_…wxyz`. A key too short to hide most of
 /// it shows no characters of its own at all.
-fn mask_key(key: &str) -> String {
+pub(crate) fn mask_key(key: &str) -> String {
     let key = key.trim();
     let (prefix, rest) = match key.strip_prefix(KEY_PREFIX) {
         Some(rest) => (KEY_PREFIX, rest),
@@ -229,7 +233,7 @@ fn not_logged_in(output: Output, data: &Value, warning: &str, hint_shown: &str) 
 }
 
 /// "Logged in to <org> as <email>", with what the API knows of each.
-fn logged_in_line(user: &Value) -> String {
+pub(crate) fn logged_in_line(user: &Value) -> String {
     let who = text(&user["email"])
         .or_else(|| text(&user["display_name"]))
         .or_else(|| text(&user["user_id"]));

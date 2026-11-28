@@ -71,6 +71,7 @@ src/
     reset.rs           # Remove Keenable MCP and restore defaults
     search.rs          # search, fetch commands
     status.rs          # status: key source, /v1/auth/user identity, /v1/billing balance (direct)
+    doctor.rs          # doctor: local + remote health checks, read-only, {ok, checks} with --json
     monitors.rs        # monitors subcommands (/v1/monitors), direct HTTP, never through the daemon
     update_cmd.rs      # Self-update via axoupdater (needs the installer's receipt)
 assets/
@@ -103,7 +104,7 @@ keenable search "query" --json                 # Compact one-line JSON (for scri
 KEENABLE_API_KEY="$KEY" keenable search "query"  # Use a specific API key (or --api-key)
 ```
 
-Management commands (`login`, `logout`, `configure-mcp`, `config`) always output human-readable text. `status` is one too (text on stderr, update check), except that `--json` prints compact JSON on stdout through `output::print_machine` and skips the update check.
+Management commands (`login`, `logout`, `configure-mcp`, `config`) always output human-readable text. `status` is one too (text on stderr, update check), except that `--json` prints compact JSON on stdout through `output::print_machine` and skips the update check. `doctor` is the same, but never runs `main`'s update check (its `cli_version` check is one).
 
 ### Status Command (`src/commands/status.rs`)
 
@@ -113,6 +114,15 @@ Management commands (`login`, `logout`, `configure-mcp`, `config`) always output
 - **With a key**, `GET /v1/auth/user` and `GET /v1/billing` (`api::get_json_at`, on one `api_key_client`) run concurrently, direct (never the daemon), 10s timeout each. An auth failure goes through `search::handle_api_error` (JSON error on stdout + `error_line` with `--json`; exit 3 for a rejected key, 7 for the network). A billing failure alone leaves `balance` and `billing_url` `null` with a stderr warning (`warning_line` with `--json`), exit 0.
 - **Keys are masked** (`mask_key`: the `keen_` prefix and the last 4 characters, nothing of a key under 12 characters past the prefix). Never print a full key.
 - JSON keys (in order): `authenticated`, `key_source`, `key`, `api_url`, `user {email, display_name}`, `org {id, name}`, `balance {available: <amount_decimal>, currency}`, `billing_url`, `default_search_mode`, `cli_version`. The user id is not output.
+
+### Doctor Command (`src/commands/doctor.rs`)
+
+`keenable doctor [--json] [--api-key KEY]` runs health checks and reports each as a `Check {name, status: ok|warn|fail, message, fix?}` (`fix` only when not ok), in this order: `cli_version`, `api_url`, `certificates`, `proxy`, `api_reachable`, `api_key`, `daemon`, `mcp_clients`. Human output: one `ui::success` / `ui::warning` / `ui::error` line per check, `Fix: …` as `ui::sub_info`, a summary line. `--json`: `{"ok": bool, "checks": [...]}` on stdout via `output::print_machine`. Exit 1 when any check is `fail` (`exit_code_of`), else 0; warnings never fail it.
+
+- **Read-only.** It writes no config (client configs are read with `mcp_common::client_reports`, the same detection and issue list as `configure-mcp` status mode via `status_issues`), and starts or stops no daemon (`daemon::probe_daemon` only connects and sends the `identity` handshake; unlike `is_daemon_running` it never removes a stale socket). The update check may refresh its own cache file.
+- **Never exits early on setup errors.** `main` skips `check_api_base` for doctor: an invalid `KEENABLE_API_URL` is a failed `api_url` check (message from `api::resolved_api_base`, fix `api::invalid_api_base_hint`), and `api_reachable`, `api_key` and `daemon` are warnings "Skipped: KEENABLE_API_URL is invalid". Doctor must not call anything that calls `api::api_base()` on that path (`net::proxy_for_base` takes the base). A bad `SSL_CERT_FILE` is a failed `certificates` check (`api::cert_file_problem`, the non-exiting half of `exit_on_bad_cert_file`); the remote checks then fail on the client build without sending anything.
+- **Remote checks** run concurrently with the update check, direct, 10s timeout: `api_reachable` is a keyless `GET /v1/billing` (any 2xx is ok, a 5xx or transport error fails with the cause and hint, a 429 or other 4xx warns); `api_key` resolves the key like `status` (`status::resolve`, `mask_key`, `logged_in_line`) and calls `GET /v1/auth/user` only with a key for this base: no key warns (free tier, fix `keenable login`), `StoredKey::OtherBase` warns with the `stored_key_not_used` hint and never sends the key, a rejected key (exit code 3 class) fails, anything else warns.
+- `mcp_clients` warns when a detected client is not configured or has issues (fix: `configure-mcp --<flag>`, or `--all` for several) and carries `clients: [{name, flag, configured, issues}]`. It checks entries against the production key (`config::api_key_for(DEFAULT_API_BASE_URL)`), as `configure-mcp` writes it.
 
 ### Monitors Command (`src/commands/monitors.rs`)
 
@@ -182,7 +192,7 @@ Bases are compared by scheme, host, port and path (`config::same_base`), so `htt
 
 **Pretty output** passes all text from the API or a web page through `ui::printable` (multi-line content) or `ui::one_line` (titles, URLs, dates), which drop control characters and bidi controls so a page can't drive the terminal. `ApiError::display()` applies the same filter, since its text comes from the server. Machine output goes through `ui::stdout` (via `output::print_machine`), and pretty result lines through `ui::out`, which writes through `ui::stdout` too; it ignores only a closed reader (`BrokenPipe`); any other write error exits 1.
 
-Commands that bypass the daemon on purpose and go direct: `status` and `monitors` (always), `--api-key` / `KEENABLE_API_KEY` (the daemon's cached auth differs) and `--verbose` (so the proxy/CA view and full error chain it reports are the client's own, not the daemon's).
+Commands that bypass the daemon on purpose and go direct: `status`, `doctor`, `configure-mcp --verify` and `monitors` (always), `--api-key` / `KEENABLE_API_KEY` (the daemon's cached auth differs) and `--verbose` (so the proxy/CA view and full error chain it reports are the client's own, not the daemon's).
 
 The daemon captures its environment when spawned. Each request carries `net::env_fingerprint()` (the proxy and CA env vars, `KEENABLE_APP_TITLE`, and the `SSL_CERT_FILE` / `SSL_CERT_DIR` metadata); a daemon whose fingerprint differs replies `restart`, stops accepting, lets in-flight requests finish (bounded) and exits, and that request goes direct. A transport failure seen through the daemon (except a timeout) stops it and is retried directly once, which also covers OS trust-store and system-proxy changes the fingerprint can't see. A keyed fetch (POST /v1/fetch) is the exception: it bills every page, and the failure may come after the API billed them, so it stops the daemon and returns the error instead (`bills_every_page`).
 
@@ -299,6 +309,8 @@ Both modes share a common structure: a "Keenable CLI" section (API key check) fo
 **Two modes:**
 - **Status mode** (`keenable configure-mcp`) — shows "Keenable CLI" API key status + "Your Clients" with per-client status (✓ done / ⚠ issues / ✗ not configured) and sub-items for issues and recommendations.
 - **Configure mode** (`keenable configure-mcp --cursor`, `--all`, etc.) — same pre-flight, then configures selected clients with interactive confirmation.
+
+**`--verify`** (with client flags and `--yes`, or alone after status mode): after configuring (skipped when the confirmation is cancelled), one `POST /v1/search` (`{"query": "keenable", "max_results": 1}`) to the production base, never an override, direct, 30s timeout, with the key the pre-flight settled on (the production key from `config::api_key_for(DEFAULT_API_BASE_URL)`, or none when the server rejected it, so it tests what the clients were given); keyless it is `/v1/search/public`. Success is `ui::success("Verify: search ok (N ms)")`; a failure is `ui::error` + cause + hint + request id, and exit 1.
 
 **Pre-flight (Keenable CLI section):**
 1. API key exists → `ui::error()` + `ui::sub_info()` with fix hint if missing

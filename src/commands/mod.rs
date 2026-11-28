@@ -1,5 +1,6 @@
 pub mod config_cmd;
 pub mod configure_mcp;
+pub mod doctor;
 pub mod ide;
 pub mod login;
 pub mod mcp_common;

@@ -242,6 +242,59 @@ def test_configure_embeds_stored_api_key(mcp):
     assert entry["headers"]["X-API-Key"] == API_KEY
 
 
+# ── --verify (one live search against production) ───────────────────
+
+
+def test_configure_verify_runs_a_search_after_configuring(mcp):
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+
+    res = mcp("configure-mcp", "--cursor", "--yes", "--verify", key=False)
+    assert res.code == 0, res.err
+    assert "keenable" in read_json(cursor_cfg(home))["mcpServers"]
+    assert "Verify: search ok (" in res.err
+    assert " ms)" in res.err
+
+
+def test_configure_verify_alone_configures_nothing(mcp):
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+
+    res = mcp("configure-mcp", "--verify", key=False)
+    assert res.code == 0, res.err
+    assert "Verify: search ok" in res.err
+    assert not cursor_cfg(home).exists()
+
+
+@pytest.mark.skipif(not API_KEY, reason="needs KEENABLE_API_KEY for the authenticated path")
+def test_configure_verify_uses_the_stored_key(mcp):
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    assert mcp("login", "--api-key", API_KEY, key=False).code == 0
+
+    res = mcp("configure-mcp", "--cursor", "--yes", "--verify", key=False)
+    assert res.code == 0, res.err
+    assert "API key is valid" in res.err
+    assert "Verify: search ok" in res.err
+
+
+def test_configure_verify_failure_exits_1(mcp, tmp_path):
+    """A verify search that can't be sent (here: an unusable SSL_CERT_FILE)
+    fails configure-mcp after the clients were configured."""
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    bad = tmp_path / "bad.pem"
+    bad.write_text("not a certificate\n")
+
+    res = mcp("configure-mcp", "--cursor", "--yes", "--verify", key=False,
+              env={"SSL_CERT_FILE": str(bad)})
+    assert res.code == 1, res.err
+    assert "Configuration complete" in res.err
+    assert "Verify: search failed" in res.err
+    assert "Invalid SSL_CERT_FILE" in res.err
+    assert cursor_cfg(home).exists()
+
+
 # ── Error / guard paths ─────────────────────────────────────────────
 
 

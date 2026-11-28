@@ -10,6 +10,18 @@ that heading into the version number.
 
 ## Unreleased
 
+- New `keenable doctor`: checks the setup in one run and reports each check
+  as ok, warn or fail, with the fix: the CLI version (and whether a newer one
+  is out), `KEENABLE_API_URL`, `SSL_CERT_FILE` / `SSL_CERT_DIR`, the proxy in
+  use, whether the API answers (keyless `GET /v1/billing`), the API key
+  (`GET /v1/auth/user`), the background daemon, and the MCP setup of each
+  detected AI client. `--json` prints `{"ok": bool, "checks": [...]}` on
+  stdout. Exits 1 when a check fails. It changes nothing: no config is
+  written, and the daemon is neither started nor stopped.
+- `keenable configure-mcp --verify` runs one search against
+  `https://api.keenable.ai` after configuring, with the key the clients get,
+  and prints `Verify: search ok (87 ms)`; a failed search makes
+  `configure-mcp` exit 1. On its own, `--verify` checks without configuring.
 - New `keenable status`: the account, key and balance the CLI uses, at a
   glance. Shows where the key comes from (`--api-key`, `KEENABLE_API_KEY` or
   the saved key, masked as `keen_…wxyz`), the user and organization

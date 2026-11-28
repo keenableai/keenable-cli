@@ -251,6 +251,26 @@ fn roots() -> Result<&'static Roots, CertFileError> {
     ROOTS.get_or_init(load_roots).as_ref().map_err(Clone::clone)
 }
 
+/// Where the trusted CAs come from and any non-fatal load problems, as
+/// `--verbose` reports them; an unusable `SSL_CERT_FILE` is the error.
+/// Loads the OS store (once per process).
+pub fn trust_summary() -> Result<(Vec<String>, Vec<String>), CertFileError> {
+    let roots = roots()?;
+    Ok((roots.sources.clone(), roots.warnings.clone()))
+}
+
+/// `SSL_CERT_DIR` entries that are not readable directories: the OS store
+/// is skipped when the variable is set, so a typo leaves only the bundled
+/// roots (and `SSL_CERT_FILE`).
+pub fn unusable_cert_dirs() -> Vec<PathBuf> {
+    let Some(dirs) = std::env::var_os("SSL_CERT_DIR") else {
+        return Vec::new();
+    };
+    std::env::split_paths(&dirs)
+        .filter(|dir| !dir.as_os_str().is_empty() && std::fs::read_dir(dir).is_err())
+        .collect()
+}
+
 /// A reqwest builder that trusts the bundled roots plus the OS store and
 /// SSL_CERT_FILE / SSL_CERT_DIR. Proxy env vars are honored by reqwest itself.
 pub fn client_builder() -> Result<reqwest::ClientBuilder, CertFileError> {
@@ -323,7 +343,13 @@ pub struct ProxyInfo {
 /// The proxy reqwest will use for the Keenable API, if any. Mirrors reqwest's
 /// own lookup (env vars first, then OS settings, minus NO_PROXY).
 pub fn proxy_for_api() -> Option<ProxyInfo> {
-    let uri: http::Uri = crate::api::api_base().parse().ok()?;
+    proxy_for_base(crate::api::api_base())
+}
+
+/// `proxy_for_api` for a given API base, for callers (`keenable doctor`)
+/// that must not exit on an invalid `KEENABLE_API_URL`.
+pub fn proxy_for_base(base: &str) -> Option<ProxyInfo> {
+    let uri: http::Uri = base.parse().ok()?;
     let intercept = hyper_util::client::proxy::matcher::Matcher::from_system().intercept(&uri)?;
     let source = proxy_env_source(|n| std::env::var(n).ok())
         .unwrap_or("system proxy settings")
@@ -345,6 +371,18 @@ fn proxy_env_source(get: impl Fn(&str) -> Option<String>) -> Option<&'static str
         (!value.trim().is_empty() && value.parse::<http::Uri>().is_ok()).then_some(name)
     };
     usable(["HTTPS_PROXY", "https_proxy"]).or_else(|| usable(["ALL_PROXY", "all_proxy"]))
+}
+
+/// Proxy env vars that are set but that the proxy lookup skips because
+/// they don't parse as a URL (see `proxy_env_source`). Only the names: a
+/// value may hold a password.
+pub fn unusable_proxy_vars(get: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
+    ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+        .into_iter()
+        .filter(|name| {
+            get(name).is_some_and(|v| !v.trim().is_empty() && v.parse::<http::Uri>().is_err())
+        })
+        .collect()
 }
 
 /// Mask the password in `scheme://user:pass@host` URLs.

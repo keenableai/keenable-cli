@@ -393,12 +393,18 @@ impl From<net::CertFileError> for ApiError {
     }
 }
 
+/// The `Invalid SSL_CERT_FILE` error when SSL_CERT_FILE is set but
+/// unusable; None when it is unset or fine. `exit_on_bad_cert_file` exits
+/// on it, `keenable doctor` reports it.
+pub fn cert_file_problem() -> Option<ApiError> {
+    net::check_cert_file().err().map(ApiError::from)
+}
+
 /// Exit 1 with a clear error when SSL_CERT_FILE is set but unusable. Called
 /// before key validation, which would otherwise treat a bad file as a network
 /// blip and let the command succeed.
 pub fn exit_on_bad_cert_file() {
-    if let Err(e) = net::check_cert_file() {
-        let err = ApiError::from(e);
+    if let Some(err) = cert_file_problem() {
         ui::error(&err.display());
         err.print_details();
         eprintln!();
@@ -587,11 +593,16 @@ pub fn api_base() -> &'static str {
     }
 }
 
+/// The fix for an invalid `KEENABLE_API_URL`.
+pub fn invalid_api_base_hint() -> String {
+    format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}.")
+}
+
 /// Report an invalid `KEENABLE_API_URL` with the fix and exit 1: as a
 /// structured YAML or JSON error on stdout for machine output (agent-facing
 /// commands without `-p`), otherwise as human text on stderr.
 pub fn exit_invalid_api_base(msg: &str, output: crate::output::Output) -> ! {
-    let hint = format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}.");
+    let hint = invalid_api_base_hint();
     if output.is_machine() {
         let out = serde_json::json!({
             "error": format!("Invalid {API_URL_ENV}"),

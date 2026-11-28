@@ -53,6 +53,9 @@ keenable login
 # Check which account, key and balance the CLI uses (next release)
 keenable status
 
+# Check the whole setup: network, key, daemon, MCP clients (next release)
+keenable doctor
+
 # Configure MCP for your AI clients (Claude Code, Cursor, etc.)
 keenable configure-mcp --all
 ```
@@ -274,16 +277,55 @@ The text goes to stderr. `--json` prints one line of JSON on stdout instead:
 
 `key_source` is `flag`, `env`, `config`, or `null` without a key. `balance.available` is the API's exact `amount_decimal` string. Without a key, `status` sends no request and exits 0 with `{"authenticated":false,"key_source":null,"api_url":…,"tier":"keyless",…,"hint":…}`. When the only saved key belongs to another API address (see [API endpoint](#api-endpoint)), it reports `authenticated: false` with `key_saved_for` naming that address, and never sends the key. A rejected key exits 3 with the usual error output (on stdout with `--json`), a network failure exits 7. If only the balance can't be read, `balance` is `null`, a warning goes to stderr, and the exit code is 0.
 
+### Checking the setup: `keenable doctor`
+
+*(next release)* `keenable doctor` runs local and remote health checks and reports each as ok (✓), warn (⚠) or fail (✗), with the fix:
+
+| Check | What it looks at |
+|---|---|
+| `cli_version` | This version; a warning when a newer release is out |
+| `api_url` | `KEENABLE_API_URL`, when set, is a valid API address |
+| `certificates` | `SSL_CERT_FILE` / `SSL_CERT_DIR` are usable; which CAs are trusted |
+| `proxy` | The proxy requests go through (passwords are never shown) |
+| `api_reachable` | The API answers: a keyless `GET /v1/billing` (free) |
+| `api_key` | Where the key comes from and whether the API accepts it (`GET /v1/auth/user`, free); no key is a warning (free tier) |
+| `daemon` | Whether the background daemon runs, and is this binary's version and build |
+| `mcp_clients` | Each detected AI client: configured or not, and the issues `configure-mcp` would list |
+
+```console
+$ keenable doctor
+
+👀  keenable doctor
+
+   ✓  CLI version: keenable …
+   ✓  API address: https://api.keenable.ai
+   ✓  Certificates: Trusting bundled Mozilla roots; OS certificate store (121 certificates)
+   ✓  Proxy: None (direct connection)
+   ✓  API reachable: https://api.keenable.ai answered in 87 ms
+   ✓  API key: Logged in to Example Inc as dev@example.com (key keen_…wxyz from ~/.keenable/config.json)
+   ✓  Daemon: Not running; the next search or fetch starts it
+   ⚠  MCP clients: Not configured: Cursor
+      - Cursor: not configured (keenable configure-mcp --cursor)
+      - Fix: Run keenable configure-mcp --cursor
+
+   ⚠  No failures, 1 warning
+```
+
+The text goes to stderr. `--json` prints one line on stdout instead: `{"ok": bool, "checks": [{"name", "status", "message", "fix"?}, ...]}`, where `status` is `ok`, `warn` or `fail`, `fix` appears only on a warning or failure, and `mcp_clients` also has `clients: [{"name", "flag", "configured", "issues"}]`. The exit code is 1 when any check failed, else 0 (warnings don't count). `doctor` changes nothing: it writes no config, and neither starts nor stops the daemon. It takes `--api-key` and `KEENABLE_API_KEY` like `status`, and never sends the saved key to another API address. An invalid `KEENABLE_API_URL` is a failed `api_url` check, and the checks that need the API are skipped.
+
 ### MCP setup
 
 ```bash
 keenable configure-mcp                  # Show client status
 keenable configure-mcp --all            # Configure all detected clients
 keenable configure-mcp --cursor         # Configure a specific client
+keenable configure-mcp --all --yes --verify   # Configure, then check that a search works (next release)
 keenable reset --all                    # Remove Keenable from all clients
 ```
 
 Supported clients: Claude Code, Cursor, Devin Desktop (`--devin`, writes `~/.config/devin/mcp_config.json`), Windsurf (`--windsurf`, writes the legacy `~/.codeium/windsurf/mcp_config.json`), Codex, OpenCode.
+
+*(next release)* `--verify` runs one search (`"keenable"`, 1 result) against `https://api.keenable.ai`, the API client configs point at, with the key they get (keyless without one), and prints `Verify: search ok (87 ms)`. A failed search prints the error and its fix, and `configure-mcp` exits 1. `keenable configure-mcp --verify` without client flags checks without configuring anything.
 
 ### Settings
 

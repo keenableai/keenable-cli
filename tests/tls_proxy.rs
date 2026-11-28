@@ -157,9 +157,21 @@ async fn search_via_proxy(
     ssl_cert_file: Option<&Path>,
     extra: &[&str],
 ) -> Output {
+    let mut args = vec!["search", "intercepted", "--api-key", "keen_test"];
+    args.extend_from_slice(extra);
+    keenable_via_proxy(proxy, home, ssl_cert_file, &args).await
+}
+
+/// Run `keenable <args>` with `HTTPS_PROXY` pointing at `proxy`.
+async fn keenable_via_proxy(
+    proxy: &str,
+    home: &Path,
+    ssl_cert_file: Option<&Path>,
+    args: &[&str],
+) -> Output {
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
-    cmd.args(["search", "intercepted", "--api-key", "keen_test"])
-        .args(extra)
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
         .env("KEENABLE_HOME", home)
         .env("HTTPS_PROXY", proxy)
         .env("KEENABLE_APP_TITLE", "keenable-cli-test");
@@ -184,7 +196,7 @@ async fn search_via_proxy(
     }
     tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
         .await
-        .expect("keenable search timed out")
+        .expect("keenable timed out")
         .unwrap()
 }
 
@@ -267,5 +279,100 @@ async fn corrupt_ssl_cert_file_is_a_clear_error() {
     );
     let tunnels = tunnels.lock().unwrap().clone();
     assert!(tunnels.is_empty(), "{tunnels:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A fresh update-check cache, so commands with human output never look
+/// for a release through the proxy.
+fn seed_update_cache(home: &Path) {
+    let keen = home.join(".keenable");
+    std::fs::create_dir_all(&keen).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        keen.join(".update_check"),
+        format!(r#"{{"last_check":{now},"latest_version":"0.0.0"}}"#),
+    )
+    .unwrap();
+}
+
+/// `configure-mcp --verify` searches the production API (here: the MITM
+/// proxy's canned answer for api.keenable.ai), whatever else it does.
+#[tokio::test]
+async fn configure_mcp_verify_searches_production() {
+    let mitm = mitm();
+    let (proxy, tunnels) = spawn_proxy(mitm.acceptor).await;
+    let dir = temp_dir("verify-ok");
+    seed_update_cache(&dir);
+    let ca_file = dir.join("proxy-ca.pem");
+    std::fs::write(&ca_file, &mitm.ca_pem).unwrap();
+    std::fs::create_dir_all(dir.join(".cursor")).unwrap();
+
+    // Alone: verifies without configuring anything.
+    let out =
+        keenable_via_proxy(&proxy, &dir, Some(&ca_file), &["configure-mcp", "--verify"]).await;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    assert!(stderr.contains("Verify: search ok ("), "stderr: {stderr}");
+    assert!(stderr.contains(" ms)"), "stderr: {stderr}");
+    assert!(!dir.join(".cursor/mcp.json").exists(), "nothing configured");
+    assert_eq!(
+        tunnels.lock().unwrap().as_slice(),
+        [format!("{API_HOST}:443")],
+        "one request, to production"
+    );
+
+    // With a client flag: configures, then verifies.
+    let out = keenable_via_proxy(
+        &proxy,
+        &dir,
+        Some(&ca_file),
+        &["configure-mcp", "--cursor", "--yes", "--verify"],
+    )
+    .await;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    assert!(
+        stderr.contains("Configuration complete"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("Verify: search ok"), "stderr: {stderr}");
+    assert!(dir.join(".cursor/mcp.json").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A failed verify search makes configure-mcp exit 1, after configuring.
+#[tokio::test]
+async fn configure_mcp_verify_failure_exits_1() {
+    let mitm = mitm();
+    let (proxy, _) = spawn_proxy(mitm.acceptor).await;
+    let dir = temp_dir("verify-fail");
+    seed_update_cache(&dir);
+    // Trust only an unrelated CA: the proxy's certificate is rejected.
+    let other_ca = dir.join("other-ca.pem");
+    std::fs::write(&other_ca, self::mitm().ca_pem).unwrap();
+    std::fs::create_dir_all(dir.join(".cursor")).unwrap();
+
+    let out = keenable_via_proxy(
+        &proxy,
+        &dir,
+        Some(&other_ca),
+        &["configure-mcp", "--cursor", "--yes", "--verify"],
+    )
+    .await;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("Configuration complete"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("Verify: search failed"), "stderr: {stderr}");
+    assert!(stderr.contains("SSL_CERT_FILE"), "hint: {stderr}");
+    assert!(
+        dir.join(".cursor/mcp.json").exists(),
+        "configured before verifying"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

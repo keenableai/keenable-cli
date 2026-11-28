@@ -216,7 +216,7 @@ pub fn get_product_status(ide: &IDEDef, api_key: Option<&str>) -> ProductStatus 
 
 // ── Configure flow ──────────────────────────────────────────────────
 
-pub async fn configure(selected_flags: Vec<String>, yes: bool) {
+pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool) {
     ui::header(&format!("keenable {}", CONFIGURE_CMD));
 
     // Pre-flight: validate API key (optional — unauth flow works without one)
@@ -270,6 +270,10 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool) {
 
     if selected_flags.is_empty() {
         show_configure_status(&detected, &not_detected, api_key.as_deref());
+        if verify {
+            eprintln!();
+            exit_unless_verified(api_key.as_deref()).await;
+        }
     } else {
         let is_all = selected_flags.contains(&"all".to_string());
 
@@ -322,9 +326,97 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool) {
             eprintln!();
             std::process::exit(1);
         }
+        if verify {
+            exit_unless_verified(api_key.as_deref()).await;
+        }
     }
 
     eprintln!();
+}
+
+// ── --verify ────────────────────────────────────────────────────────
+
+/// The query `--verify` searches for.
+const VERIFY_QUERY: &str = "keenable";
+
+/// Timeout of the verify search: longer than a key check, since a search
+/// does real work, but short enough not to hang a setup script.
+const VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The body of the verify search: one result is enough to show it works.
+fn verify_body() -> Value {
+    json!({"query": VERIFY_QUERY, "max_results": 1})
+}
+
+/// The verify search's endpoint on production: the keyed search with a key,
+/// the keyless one without (what the configured clients will use).
+fn verify_url(authenticated: bool) -> String {
+    let path = if authenticated {
+        "/v1/search"
+    } else {
+        "/v1/search/public"
+    };
+    crate::api::api_url_at(DEFAULT_API_BASE_URL, path)
+}
+
+/// One search against production, direct (never through the daemon or a
+/// `KEENABLE_API_URL` override: client configs always point at production),
+/// with `api_key` (the production key configure-mcp writes into client
+/// configs) or keyless without one.
+async fn verify_search(api_key: Option<&str>) -> Result<(), Box<crate::api::ApiError>> {
+    use crate::api::{ApiError, api_key_client, bare_client, handle_response};
+    let client = match api_key {
+        Some(key) => api_key_client(key),
+        None => bare_client(),
+    }
+    .map_err(|e| Box::new(ApiError::from(e)))?;
+    let resp = client
+        .post(verify_url(api_key.is_some()))
+        .json(&verify_body())
+        .timeout(VERIFY_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| Box::new(ApiError::from_transport(&e)))?;
+    let data = handle_response(resp).await?;
+    if data["results"].is_array() {
+        Ok(())
+    } else {
+        Err(Box::new(ApiError {
+            error: "Unexpected search answer".into(),
+            message: Some("it has no results list".into()),
+            ..Default::default()
+        }))
+    }
+}
+
+/// `configure-mcp --verify`: run the verify search and print
+/// `Verify: search ok (87 ms)`, or the failure with its fix and exit 1.
+async fn exit_unless_verified(api_key: Option<&str>) {
+    let started = std::time::Instant::now();
+    match verify_search(api_key).await {
+        Ok(()) => ui::success(&format!(
+            "Verify: search ok ({} ms)",
+            started.elapsed().as_millis()
+        )),
+        Err(err) => {
+            ui::error(&format!("Verify: search failed: {}", err.display()));
+            err.print_cause();
+            if let Some(hint) = err.hint(api_key.is_some()) {
+                let hint = ui::printable(&hint);
+                ui::hint(
+                    &hint.replace("`keenable login`", &format!("{}", "keenable login".cyan())),
+                );
+            }
+            if let Some(id) = &err.request_id {
+                ui::hint(&format!(
+                    "Request ID: {} (quote it when contacting support)",
+                    ui::one_line(id)
+                ));
+            }
+            eprintln!();
+            std::process::exit(1);
+        }
+    }
 }
 
 fn configure_ide(ide: &IDEDef, api_key: Option<&str>) -> bool {
@@ -687,38 +779,47 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
 }
 
 fn show_status_issues(ide: &IDEDef, status: &ProductStatus) {
+    for issue in status_issues(ide, status) {
+        ui::sub_warning(&issue);
+    }
+}
+
+/// What is wrong with a configured client's Keenable setup, one message per
+/// issue: shown by `configure-mcp` (status mode) and `keenable doctor`.
+fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
+    let mut issues = Vec::new();
     if status.uses_legacy_npx {
-        ui::sub_warning(&format!(
+        issues.push(format!(
             "Uses npx mcp-remote (requires Node.js). Re-run {} to switch to a direct HTTP entry",
             CONFIGURE_CMD
         ));
     }
     if status.outdated_keyless_url {
-        ui::sub_warning(&format!(
+        issues.push(format!(
             "Points at an older endpoint. Re-run {} to update it",
             CONFIGURE_CMD
         ));
     }
     if status.wrong_api_key {
-        ui::sub_warning("Different API key configured");
+        issues.push("Different API key configured".to_string());
     }
     if status.missing_api_key {
-        ui::sub_warning("Missing API key (configured for free tier)");
+        issues.push("Missing API key (configured for free tier)".to_string());
     }
     if status.entry_key_without_login {
-        ui::sub_warning(&format!(
+        issues.push(format!(
             "Configured with an API key, but none is stored locally — re-running {} would remove it",
             CONFIGURE_CMD
         ));
     }
     if !status.duplicate_entries.is_empty() {
-        ui::sub_warning(&format!(
+        issues.push(format!(
             "Duplicate entries: {}",
             status.duplicate_entries.join(", ")
         ));
     }
     if !status.conflicting_mcps.is_empty() {
-        ui::sub_warning(&format!(
+        issues.push(format!(
             "Other search MCPs found: {}",
             status.conflicting_mcps.join(", ")
         ));
@@ -729,14 +830,60 @@ fn show_status_issues(ide: &IDEDef, status: &ProductStatus) {
         } else {
             CLAUDE_CODE_STANDARD_TOOLS.join(", ")
         };
-        ui::sub_warning(&format!("Standard tools ({}) not disabled", tools));
+        issues.push(format!("Standard tools ({}) not disabled", tools));
     }
     if status.has_legacy_deny_only {
-        ui::sub_warning(&format!(
+        issues.push(format!(
             "Legacy deny found in .claude.json (ignored by Claude Code). Re-run {} to migrate",
             CONFIGURE_CMD
         ));
     }
+    issues
+}
+
+/// One detected client, as `keenable doctor` reports it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ClientReport {
+    /// Display name, e.g. "Claude Code".
+    pub name: &'static str,
+    /// The `configure-mcp` flag without dashes, e.g. "claude-code".
+    pub flag: &'static str,
+    /// Whether its config has a `keenable` entry.
+    pub configured: bool,
+    /// The same issues `configure-mcp` lists in status mode, plus a config
+    /// file that can't be read.
+    pub issues: Vec<String>,
+}
+
+/// Every detected client with its Keenable status, read-only: the same
+/// detection and checks as `configure-mcp` without flags. `api_key` is the
+/// key client configs should carry (the production key).
+pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
+    all_ides()
+        .iter()
+        .filter(|ide| is_detected(ide))
+        .map(|ide| {
+            let status = get_product_status(ide, api_key);
+            let mut issues = Vec::new();
+            // The status reads the file leniently (unreadable reads as
+            // empty); say why it looks unconfigured.
+            if let Err(e) = read_config(&ide.config_path) {
+                issues.push(ui::one_line(&format!(
+                    "Can't read {}: {e}",
+                    ide.config_path.display()
+                )));
+            }
+            if status.has_entry {
+                issues.extend(status_issues(ide, &status));
+            }
+            ClientReport {
+                name: ide.name,
+                flag: ide.flag,
+                configured: status.has_entry,
+                issues,
+            }
+        })
+        .collect()
 }
 
 fn show_reset_status(configured: &[&IDEDef]) {
@@ -1794,6 +1941,19 @@ mod tests {
         assert_eq!(
             config,
             json!({ "a": { "keep": 1 }, "b": {}, "c": {}, "d": {} })
+        );
+    }
+
+    #[test]
+    fn verify_searches_production_with_one_result() {
+        assert_eq!(
+            verify_body(),
+            json!({"query": "keenable", "max_results": 1})
+        );
+        assert_eq!(verify_url(true), "https://api.keenable.ai/v1/search");
+        assert_eq!(
+            verify_url(false),
+            "https://api.keenable.ai/v1/search/public"
         );
     }
 }
