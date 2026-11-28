@@ -13,6 +13,10 @@ that heading into the version number.
 - The update notice links to the latest release's notes
   (`Latest release notes: https://github.com/keenableai/keenable-cli/releases/latest`).
 
+- `keenable completion <bash|zsh|fish|powershell|elvish>` prints a shell
+  completion script, so Tab completes subcommands and flags. `keenable
+  completion --help` shows how to install it for each shell.
+
 ## 0.7.1 - 2026-11-28
 
 - `keenable search --moderation <moderate|strict>` removes results a safety

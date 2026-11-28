@@ -35,7 +35,7 @@ use clap::{Parser, Subcommand};
     name = "keenable",
     about = "Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP",
     version,
-    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
+    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n  keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
 )]
 struct Cli {
     /// Show network details: proxy in use, trusted CA sources, and the full
@@ -242,6 +242,16 @@ enum Commands {
         after_help = "Downloads and installs the latest release from GitHub.\nWorks for installs made with the Keenable installer scripts.\nHomebrew installs: use `brew update && brew upgrade keenable-cli` instead.\n\nExamples:\n  keenable update       Update to the latest version\n  keenable --version    Show the current version"
     )]
     Update,
+
+    /// Print a shell completion script (bash, zsh, fish, powershell, elvish)
+    #[command(
+        after_help = "Prints the script to stdout. Once your shell loads it, Tab completes keenable's subcommands\nand flags. Needs no login and no network.\n\nInstall (one line, for your shell):\n  bash        eval \"$(keenable completion bash)\"          (in ~/.bashrc)\n  bash        keenable completion bash > ~/.local/share/bash-completion/completions/keenable\n  zsh         keenable completion zsh > \"${fpath[1]}/_keenable\"\n  fish        keenable completion fish > ~/.config/fish/completions/keenable.fish\n  PowerShell  keenable completion powershell | Out-String | Invoke-Expression   (in $PROFILE)\n  elvish      eval (keenable completion elvish | slurp)   (in ~/.config/elvish/rc.elv)\n\nThe eval and Invoke-Expression lines load the script each time the shell starts. The others\nsave it once: start a new shell afterwards (bash needs the bash-completion package, zsh needs\ncompinit in ~/.zshrc), and save it again after `keenable update` to pick up new commands and flags.\n\nExamples:\n  keenable completion bash              Print the bash script\n  keenable completion zsh > _keenable   Save the zsh script to a file"
+    )]
+    Completion {
+        /// Shell to generate the script for
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
 
     /// Run the background daemon (internal, auto-started)
     #[command(hide = true)]
@@ -674,8 +684,7 @@ async fn run_monitors(action: MonitorsAction, human: bool, api_key: Option<&str>
                 .as_object()
                 .is_some_and(|b| b.is_empty())
             {
-                use clap::CommandFactory;
-                let mut cli = Cli::command();
+                let mut cli = cli_command();
                 cli.build();
                 let update = cli
                     .find_subcommand_mut("monitors")
@@ -712,6 +721,14 @@ async fn run_monitors(action: MonitorsAction, human: bool, api_key: Option<&str>
         MonitorsAction::Stats => (m::stats_call(), View::Plain),
     };
     m::run(call, view, human, api_key).await;
+}
+
+/// The whole clap command tree, hidden subcommands included. Shared by code
+/// that generates from the CLI's definition (shell completions; later a man
+/// page) and by usage errors raised after parsing.
+fn cli_command() -> clap::Command {
+    use clap::CommandFactory;
+    Cli::command()
 }
 
 /// Fail fast on an invalid `KEENABLE_API_URL` before any command talks to
@@ -754,12 +771,14 @@ async fn run() {
 
     // Update check only for human-facing output: awaiting it would add up to
     // ~5s (on cache miss) to agent-facing YAML commands and the daemon.
-    // `update` is excluded because it performs its own explicit check.
+    // `update` is excluded because it performs its own explicit check;
+    // `completion` because it runs from shell startup files (`eval "$(…)"`),
+    // where the check would delay every new shell.
     let wants_update_check = match &cli.command {
         Commands::Search(args) => args.pretty,
         Commands::Fetch { pretty, .. } => *pretty,
         Commands::Monitors(args) => args.pretty,
-        Commands::Daemon | Commands::Update => false,
+        Commands::Daemon | Commands::Update | Commands::Completion { .. } => false,
         _ => true,
     };
     let update_handle =
@@ -863,6 +882,9 @@ async fn run() {
         }
         Commands::Update => {
             commands::update_cmd::update().await;
+        }
+        Commands::Completion { shell } => {
+            commands::completion::completion(shell, cli_command());
         }
         Commands::Daemon => {
             daemon::run_daemon().await;
@@ -1206,5 +1228,31 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn completion_takes_the_five_shells_and_no_others() {
+        use clap_complete::Shell;
+        for (name, shell) in [
+            ("bash", Shell::Bash),
+            ("zsh", Shell::Zsh),
+            ("fish", Shell::Fish),
+            ("powershell", Shell::PowerShell),
+            ("elvish", Shell::Elvish),
+        ] {
+            match Cli::try_parse_from(["keenable", "completion", name]).map(|c| c.command) {
+                Ok(Commands::Completion { shell: got }) => assert_eq!(got, shell),
+                _ => panic!("`completion {name}` should parse"),
+            }
+        }
+        let err = Cli::try_parse_from(["keenable", "completion", "tcsh"])
+            .err()
+            .expect("tcsh is not a supported shell");
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+        assert_eq!(err.exit_code(), 2);
+        let err = Cli::try_parse_from(["keenable", "completion"])
+            .err()
+            .expect("the shell is required");
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 }
