@@ -1,12 +1,13 @@
-## What and why
+## What changed and why
 
-<!-- What changes for a user of the CLI, and why. -->
+<!-- What does this change, and what problem does it solve? Link the issue: "Fixes #123". -->
 
-## Checks
+## Checklist
 
-- [ ] CI is green (`CI` incl. `e2e (linux, fast)`). A red check is fixed in this PR, not merged around.
-- [ ] New or changed behavior has a test: a unit test, or an e2e test in `tests/e2e/` for anything the user sees (output, exit code, flags).
-- [ ] Help text (`after_help`) and README match the change.
+- [ ] CI is green, including `e2e (linux, fast)`. A red check is fixed in this PR, not merged around.
+- [ ] `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass
+- [ ] Tests cover the change (unit test, or a case in `tests/e2e/` for anything the user sees: output, exit code, flags)
+- [ ] User-facing change: `--help`, README and `CHANGELOG.md` ("Unreleased") are updated
 - [ ] User-facing change: docs PR in keenable-external-docs: <!-- link, or "not user-facing" -->
 - [ ] API surface change: keenable-sdk PR or issue: <!-- link, or "none" -->
-- [ ] Nothing user-facing removed or renamed without the maintainer's OK (see CLAUDE.md).
+- [ ] No command, flag or output field is removed or renamed (or the description says so)
