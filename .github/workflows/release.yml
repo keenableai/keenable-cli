@@ -342,6 +342,8 @@ jobs:
       PLAN: ${{ needs.plan.outputs.val }}
       GITHUB_USER: "axo bot"
       GITHUB_EMAIL: "admin+bot@axo.dev"
+      # Hand-added, re-add after `dist generate`: see the push step below.
+      TAP_BRANCH: keenable-cli-${{ fromJson(needs.plan.outputs.val).announcement_tag }}
     if: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease || fromJson(needs.plan.outputs.val).publish_prereleases }}
     steps:
       - uses: actions/checkout@v6
@@ -377,7 +379,12 @@ jobs:
             git add "Formula/${filename}"
             git commit -m "${name} ${version}"
           done
-          git push
+          # Hand-added, re-add after `dist generate`: the tap's main takes
+          # changes only through an approved PR (org ruleset
+          # require-bridge-approval), so the formula goes to a branch, and
+          # tools/release.sh opens and merges the tap PR. --force: a re-run
+          # replaces the branch of the same release.
+          git push --force origin "HEAD:refs/heads/${TAP_BRANCH}"
 
   announce:
     needs:

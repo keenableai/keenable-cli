@@ -7,7 +7,11 @@
 #      release/vX.Y.Z branch and dispatches CI on it)
 #   2. opens the PR as you, waits for that CI run and the approval, and
 #      squash-merges the exact commit it checked
-#   3. waits for the tag job and the dist release workflow, prints the release
+#   3. waits for the tag job and the dist release workflow, printing the link
+#      each time it waits for your approval in the `release` environment
+#      (the GitHub Release, then the Homebrew formula)
+#   4. opens the Homebrew tap PR as you (the workflow pushed the formula to a
+#      keenable-cli-vX.Y.Z branch there), waits for its approval and merges it
 # Nothing is built or pushed from this machine.
 set -euo pipefail
 
@@ -19,7 +23,7 @@ for a in "$@"; do
   case "$a" in
     --yes | -y) yes=1 ;;
     --dry-run) dry=1 ;;
-    -h | --help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) bump=$a ;;
   esac
 done
@@ -151,16 +155,29 @@ gh pr merge "$pr" --repo "$repo" --squash --delete-branch --match-head-commit "$
 
 log "waiting for the dist release of v$next"
 seen=0
+asked=""
 merged=$SECONDS # the 15 min "no run appeared" timeout counts from the merge, not script start
+released=0
 for _ in $(seq 1 360); do
-  runs=$(gh run list --repo "$repo" --workflow release.yml --branch "v$next" --json status,conclusion 2>/dev/null || echo '[]')
+  runs=$(gh run list --repo "$repo" --workflow release.yml --branch "v$next" --json databaseId,status,conclusion,url 2>/dev/null || echo '[]')
   if [ "$(jq '[.[] | select(.conclusion == "success")] | length' <<<"$runs")" != 0 ]; then
-    log "released: https://github.com/$repo/releases/tag/v$next"
-    exit 0
+    released=1
+    break
   fi
   total=$(jq 'length' <<<"$runs")
   if [ "$total" != 0 ]; then
     seen=1
+    # The GitHub Release and the Homebrew formula each wait for an approval
+    # in the protected `release` environment. Say so once per waiting job.
+    waiting=$(jq -r '[.[] | select(.status == "waiting")][0] // empty | "\(.databaseId) \(.url)"' <<<"$runs")
+    if [ -n "$waiting" ]; then
+      run_id=${waiting%% *}
+      job=$(gh run view "$run_id" --repo "$repo" --json jobs --jq '[.jobs[] | select(.status == "waiting")][0].name // empty' 2>/dev/null || true)
+      if [ -n "$job" ] && [ "$asked" != "$job" ]; then
+        log "approve the release environment for '$job': ${waiting#* }"
+        asked=$job
+      fi
+    fi
     # Every run finished and none succeeded (failed, cancelled, timed out).
     if [ "$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")" = 0 ]; then
       die "release.yml did not succeed for v$next ($(jq -r '[.[].conclusion] | join(", ")' <<<"$runs")): https://github.com/$repo/actions/workflows/release.yml"
@@ -170,4 +187,14 @@ for _ in $(seq 1 360); do
   fi
   sleep 10
 done
-die "v$next is not released after 60 min: https://github.com/$repo/actions"
+[ "$released" = 1 ] || die "v$next is not released after 60 min: https://github.com/$repo/actions"
+log "released: https://github.com/$repo/releases/tag/v$next"
+
+# Prereleases don't update Homebrew (release.yml skips the formula job).
+if [[ "$next" == *-* ]]; then
+  exit 0
+fi
+
+# The formula job pushed the new formula to a keenable-cli-vX.Y.Z branch on
+# the tap; land it through a tap PR opened as you.
+"$(dirname "$0")/release-tap-pr.sh" "$next"
