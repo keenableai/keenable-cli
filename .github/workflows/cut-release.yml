@@ -124,7 +124,7 @@ jobs:
             if [ "$(git rev-parse FETCH_HEAD^)" != "$(git rev-parse HEAD)" ] ||
               [ "$(git log -1 --format=%ae FETCH_HEAD)" != "41898282+github-actions[bot]@users.noreply.github.com" ] ||
               [ -n "$extra" ]; then
-              echo "::error::$branch exists but is not one bot release commit on the current main (stale or edited). Delete it (git push origin --delete $branch) and re-run."
+              echo "::error::$branch exists but is not one bot release commit on the current main (stale or edited). Release branches are never deleted: cut the next version instead (tools/release.sh X.Y.Z)."
               exit 1
             fi
             echo "$branch already exists and is ours, resuming"

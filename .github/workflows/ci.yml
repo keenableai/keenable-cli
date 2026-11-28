@@ -80,3 +80,17 @@ jobs:
           restore-keys: cargo-${{ runner.os }}-
       - name: clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+  # Release branches are kept for good: no tooling may delete them, and a
+  # ruleset (.github/rulesets/keep-release-branches.json) must block deletion.
+  release-branches:
+    name: release branches are kept
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/check-release-branches-kept.sh --live
