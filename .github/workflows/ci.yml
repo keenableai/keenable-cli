@@ -59,6 +59,61 @@ jobs:
       - name: audit
         run: cargo audit
 
+  # Line coverage of the Rust tests plus the offline e2e tests (marker
+  # `offline`: configure-mcp, reset, config, help; no key, no network), which
+  # run against the instrumented debug binary. Fails under 80% of lines. The
+  # live-API e2e tests are not instrumented: they need the key and stay in the
+  # e2e job below. Needs no secrets, so fork PRs get it too.
+  coverage:
+    name: coverage (≥ 80% lines)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Add llvm-tools
+        run: rustup component add llvm-tools-preview
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin
+            target
+          key: cargo-cov-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-cov-${{ runner.os }}-
+      - name: Install cargo-llvm-cov
+        run: command -v cargo-llvm-cov >/dev/null 2>&1 || cargo install cargo-llvm-cov --locked
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+      - name: Tests under coverage
+        run: |
+          set -euo pipefail
+          source <(cargo llvm-cov show-env --export-prefix)
+          # The cache restores target/: drop this crate's old executables
+          # (the report reads every one it finds) and old profiles. Compiled
+          # dependencies stay. `cargo llvm-cov clean` refuses this layout.
+          cargo clean -p keenable-cli
+          rm -f target/*.profraw
+          cargo test --locked --all-features
+          cargo build --locked
+          KEENABLE_BIN="$PWD/target/debug/keenable" \
+            uv run --project tests/e2e pytest tests/e2e -m offline -ra --color=yes
+      - name: Report
+        run: |
+          set -euo pipefail
+          source <(cargo llvm-cov show-env --export-prefix)
+          cargo llvm-cov report --lcov --output-path lcov.info
+          { echo '```'; cargo llvm-cov report --summary-only; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cargo llvm-cov report --summary-only --fail-under-lines 80
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lcov
+          path: lcov.info
+          if-no-files-found: ignore
+
   # The e2e suite against the live API, before merge. The nightly (e2e.yml)
   # runs the same suite on every OS plus releases, but only after merge: a
   # regression used to land on main and be found the next morning (#111).

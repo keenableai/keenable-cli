@@ -9,7 +9,11 @@ themselves. Runs under the isolated `mcp` fixture; no live API needed.
 import json
 from pathlib import Path
 
+import pytest
+
 from conftest import MCP_URL
+
+pytestmark = pytest.mark.offline
 
 
 def read_json(path: Path) -> dict:

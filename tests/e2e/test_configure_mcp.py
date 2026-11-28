@@ -30,6 +30,7 @@ def cursor_cfg(home: Path) -> Path:
 # ── Adding the entry ────────────────────────────────────────────────
 
 
+@pytest.mark.offline
 def test_configure_cursor_adds_entry(mcp):
     home = Path(mcp.home)
     (home / ".cursor").mkdir()  # makes Cursor "detected"
@@ -43,6 +44,7 @@ def test_configure_cursor_adds_entry(mcp):
     assert "headers" not in entry  # free tier → no API key embedded
 
 
+@pytest.mark.offline
 def test_configure_is_idempotent(mcp):
     home = Path(mcp.home)
     (home / ".cursor").mkdir()
@@ -56,6 +58,7 @@ def test_configure_is_idempotent(mcp):
     assert "already configured" in res.err.lower()
 
 
+@pytest.mark.offline
 def test_configure_preserves_unrelated_mcp(mcp):
     home = Path(mcp.home)
     (home / ".cursor").mkdir()
@@ -70,6 +73,7 @@ def test_configure_preserves_unrelated_mcp(mcp):
     assert servers["filesystem"]["command"] == "npx"  # untouched
 
 
+@pytest.mark.offline
 def test_configure_removes_duplicate_keenable_entries(mcp):
     home = Path(mcp.home)
     (home / ".cursor").mkdir()
@@ -89,6 +93,7 @@ def test_configure_removes_duplicate_keenable_entries(mcp):
 # ── Per-client formats ──────────────────────────────────────────────
 
 
+@pytest.mark.offline
 def test_configure_claude_code_disables_standard_tools(mcp):
     home = Path(mcp.home)
     (home / ".claude").mkdir()  # detect Claude Code
@@ -104,6 +109,7 @@ def test_configure_claude_code_disables_standard_tools(mcp):
     assert "WebSearch" in deny and "WebFetch" in deny
 
 
+@pytest.mark.offline
 def test_configure_codex_writes_toml(mcp):
     home = Path(mcp.home)
     (home / ".codex").mkdir()
@@ -126,6 +132,7 @@ def test_configure_codex_writes_toml(mcp):
     assert "keenable" not in (home / ".codex" / "config.toml").read_text()
 
 
+@pytest.mark.offline
 def test_configure_devin_writes_url_entry(mcp):
     home = Path(mcp.home)
     devin_dir = home / ".config" / "devin"
@@ -161,6 +168,7 @@ def test_configure_devin_writes_url_entry(mcp):
     assert servers["github"]["command"] == "npx"
 
 
+@pytest.mark.offline
 def test_reset_devin_removes_a_renamed_keenable_entry(mcp):
     home = Path(mcp.home)
     devin_dir = home / ".config" / "devin"
@@ -181,6 +189,7 @@ def test_reset_devin_removes_a_renamed_keenable_entry(mcp):
     assert servers["github"]["command"] == "npx"
 
 
+@pytest.mark.offline
 def test_configure_windsurf_keeps_legacy_path(mcp):
     home = Path(mcp.home)
     (home / ".codeium" / "windsurf").mkdir(parents=True)
@@ -193,6 +202,7 @@ def test_configure_windsurf_keeps_legacy_path(mcp):
     assert not (home / ".config" / "devin").exists()
 
 
+@pytest.mark.offline
 def test_configure_all_detected_clients(mcp):
     home = Path(mcp.home)
     (home / ".cursor").mkdir()
@@ -235,6 +245,7 @@ def test_configure_embeds_stored_api_key(mcp):
 # ── Error / guard paths ─────────────────────────────────────────────
 
 
+@pytest.mark.offline
 def test_configure_no_detected_client_errors(mcp):
     # No client dirs created → nothing detected to configure.
     res = mcp("configure-mcp", "--cursor", "--yes", key=False)
@@ -242,6 +253,7 @@ def test_configure_no_detected_client_errors(mcp):
     assert "no matching clients" in res.err.lower()
 
 
+@pytest.mark.offline
 def test_configure_without_yes_non_tty_exits(mcp):
     home = Path(mcp.home)
     (home / ".cursor").mkdir()

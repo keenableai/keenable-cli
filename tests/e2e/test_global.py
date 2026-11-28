@@ -2,6 +2,10 @@
 
 import re
 
+import pytest
+
+pytestmark = pytest.mark.offline
+
 
 def test_version(kn):
     res = kn("--version", key=False)

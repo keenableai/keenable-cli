@@ -140,13 +140,11 @@ MCP_PUBLIC_URL = "https://api.keenable.ai/mcp-public"
 
 
 @pytest.fixture
-def mcp(tmp_path) -> Runner:
-    """Per-test HOME for configure-mcp / reset tests.
+def kn_offline(tmp_path) -> Runner:
+    """Per-test HOME with a fresh update-check cache, for `offline` tests.
 
-    Pre-seeds the update-check cache so these commands (which trigger a version
-    check) don't make a cache-miss GitHub call on every run — keeping the
-    configure/reset suite offline and fast. The client config files they read
-    and write all live under this home via KEENABLE_HOME.
+    Human-facing commands (config, configure-mcp, reset, login) start a version
+    check; the seeded cache answers it, so they make no GitHub call.
     """
     keen = tmp_path / ".keenable"
     keen.mkdir(parents=True, exist_ok=True)
@@ -155,6 +153,13 @@ def mcp(tmp_path) -> Runner:
         "latest_version": "0.0.0",  # never newer than the installed build → no notice, no fetch
     }))
     return Runner(str(tmp_path))
+
+
+@pytest.fixture
+def mcp(kn_offline) -> Runner:
+    """Per-test HOME for configure-mcp / reset tests. The client config files
+    they read and write all live under this home via KEENABLE_HOME."""
+    return kn_offline
 
 
 @pytest.fixture(scope="session")

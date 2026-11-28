@@ -1,42 +1,48 @@
 """T-37..T-40 — config. Each test gets its own HOME (kn_fresh) so mutable
 config state never bleeds into other tests."""
 
+import pytest
 
-def test_set_get_unset_roundtrip(kn_fresh):
-    res = kn_fresh("config", "set", "default_search_mode", "realtime", key=False)
+
+@pytest.mark.offline
+def test_set_get_unset_roundtrip(kn_offline):
+    res = kn_offline("config", "set", "default_search_mode", "realtime", key=False)
     assert res.code == 0
     assert "default_search_mode = realtime" in res.err
 
-    res = kn_fresh("config", "get", "default_search_mode", key=False)
+    res = kn_offline("config", "get", "default_search_mode", key=False)
     assert res.code == 0
     assert res.out.strip() == "realtime"
 
-    res = kn_fresh("config", "unset", "default_search_mode", key=False)
+    res = kn_offline("config", "unset", "default_search_mode", key=False)
     assert res.code == 0
     assert "default_search_mode unset" in res.err
 
-    res = kn_fresh("config", key=False)
+    res = kn_offline("config", key=False)
     assert "default_search_mode (not set" in res.err
 
 
-def test_list_all(kn_fresh):
-    res = kn_fresh("config", key=False)
+@pytest.mark.offline
+def test_list_all(kn_offline):
+    res = kn_offline("config", key=False)
     assert res.code == 0
     assert "default_search_mode" in res.err
     assert "forced_search_mode" in res.err
     assert "realtime, pro" in res.err
 
 
-def test_invalid_value(kn_fresh):
-    res = kn_fresh("config", "set", "default_search_mode", "bogus", key=False)
+@pytest.mark.offline
+def test_invalid_value(kn_offline):
+    res = kn_offline("config", "set", "default_search_mode", "bogus", key=False)
     assert res.code == 2  # usage error, like clap's
     assert 'Invalid value "bogus"' in res.err
     assert "Allowed: realtime, pro" in res.err
 
 
-def test_unknown_key_is_usage_error(kn_fresh):
+@pytest.mark.offline
+def test_unknown_key_is_usage_error(kn_offline):
     for args in (("set", "nonsense", "1"), ("get", "nonsense"), ("unset", "nonsense")):
-        res = kn_fresh("config", *args, key=False)
+        res = kn_offline("config", *args, key=False)
         assert res.code == 2, args
         assert 'Unknown config key "nonsense"' in res.err
         assert "default_search_mode" in res.err
