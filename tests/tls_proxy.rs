@@ -65,29 +65,44 @@ fn mitm() -> Mitm {
 /// CONNECT targets the proxy has seen, e.g. `api.github.com:443`.
 type Tunnels = Arc<Mutex<Vec<String>>>;
 
+/// Requests seen inside the tunnels: the request line's method and path,
+/// and the `X-API-Key` header if one was sent.
+type Requests = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
 /// Serve CONNECT tunnels forever; each one gets the MITM certificate and a
 /// canned JSON response. Returns the proxy URL and the tunnels it opened.
 async fn spawn_proxy(acceptor: TlsAcceptor) -> (String, Tunnels) {
+    let (url, tunnels, _) = spawn_proxy_with(acceptor, false).await;
+    (url, tunnels)
+}
+
+/// Like `spawn_proxy`, but also returns the requests it answered; with
+/// `reject_keys`, every request carrying an `X-API-Key` gets a 401 (a
+/// revoked key), keyless ones the canned search answer.
+async fn spawn_proxy_with(acceptor: TlsAcceptor, reject_keys: bool) -> (String, Tunnels, Requests) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let tunnels = Tunnels::default();
-    let seen = tunnels.clone();
+    let requests = Requests::default();
+    let (seen, logged) = (tunnels.clone(), requests.clone());
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let acceptor = acceptor.clone();
-            let seen = seen.clone();
+            let (seen, logged) = (seen.clone(), logged.clone());
             tokio::spawn(async move {
-                let _ = handle_tunnel(stream, acceptor, seen).await;
+                let _ = handle_tunnel(stream, acceptor, seen, logged, reject_keys).await;
             });
         }
     });
-    (format!("http://{addr}"), tunnels)
+    (format!("http://{addr}"), tunnels, requests)
 }
 
 async fn handle_tunnel(
     stream: TcpStream,
     acceptor: TlsAcceptor,
     seen: Tunnels,
+    logged: Requests,
+    reject_keys: bool,
 ) -> std::io::Result<()> {
     let mut stream = BufReader::new(stream);
     // CONNECT request head; record the target from the request line.
@@ -110,23 +125,50 @@ async fn handle_tunnel(
     let tls = acceptor.accept(stream.into_inner()).await?;
     let mut tls = BufReader::new(tls);
     let mut content_length = 0usize;
+    let (mut request_line, mut api_key) = (None, None);
     loop {
         line.clear();
         if tls.read_line(&mut line).await? == 0 || line == "\r\n" {
             break;
         }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().unwrap_or(0);
+        if request_line.is_none() {
+            let mut parts = line.split_whitespace();
+            request_line = Some(format!(
+                "{} {}",
+                parts.next().unwrap_or_default(),
+                parts.next().unwrap_or_default()
+            ));
+            continue;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().unwrap_or(0);
+            } else if name.eq_ignore_ascii_case("x-api-key") {
+                api_key = Some(value.trim().to_string());
+            }
         }
     }
     let mut body = vec![0; content_length];
     tls.read_exact(&mut body).await?;
 
-    let payload = format!(r#"{{"results":[{{"url":"{CANNED_RESULT_URL}","title":"ok"}}]}}"#);
+    let rejected = reject_keys && api_key.is_some();
+    logged
+        .lock()
+        .unwrap()
+        .push((request_line.unwrap_or_default(), api_key));
+    let (status, payload) = if rejected {
+        (
+            "401 Unauthorized",
+            r#"{"error":"Authentication failed","message":"Invalid API key"}"#.to_string(),
+        )
+    } else {
+        (
+            "200 OK",
+            format!(r#"{{"results":[{{"url":"{CANNED_RESULT_URL}","title":"ok"}}]}}"#),
+        )
+    };
     let response = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
         payload.len(),
         payload
     );
@@ -373,6 +415,47 @@ async fn configure_mcp_verify_failure_exits_1() {
     assert!(
         dir.join(".cursor/mcp.json").exists(),
         "configured before verifying"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `configure-mcp --verify` alone writes nothing, so clients configured
+/// earlier still send the stored key: when the server rejects it, verify
+/// searches with that key and fails (exit 1, `keenable login`) instead of
+/// passing with a keyless search.
+#[tokio::test]
+async fn configure_mcp_verify_alone_fails_on_a_rejected_stored_key() {
+    let mitm = mitm();
+    let (proxy, _, requests) = spawn_proxy_with(mitm.acceptor, true).await;
+    let dir = temp_dir("verify-revoked");
+    seed_update_cache(&dir);
+    let ca_file = dir.join("proxy-ca.pem");
+    std::fs::write(&ca_file, &mitm.ca_pem).unwrap();
+    std::fs::write(
+        dir.join(".keenable/config.json"),
+        r#"{"api_key":"keen_revoked"}"#,
+    )
+    .unwrap();
+
+    let out =
+        keenable_via_proxy(&proxy, &dir, Some(&ca_file), &["configure-mcp", "--verify"]).await;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("Stored API key is invalid"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("Verify: search failed"), "stderr: {stderr}");
+    assert!(!stderr.contains("Verify: search ok"), "stderr: {stderr}");
+    assert!(stderr.contains("keenable login"), "hint: {stderr}");
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(
+        requests.last(),
+        Some(&(
+            "POST /v1/search".to_string(),
+            Some("keen_revoked".to_string())
+        )),
+        "verify searched with the stored key: {requests:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

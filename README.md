@@ -325,7 +325,7 @@ keenable reset --all                    # Remove Keenable from all clients
 
 Supported clients: Claude Code, Cursor, Devin Desktop (`--devin`, writes `~/.config/devin/mcp_config.json`), Windsurf (`--windsurf`, writes the legacy `~/.codeium/windsurf/mcp_config.json`), Codex, OpenCode.
 
-*(next release)* `--verify` runs one search (`"keenable"`, 1 result) against `https://api.keenable.ai`, the API client configs point at, with the key they get (keyless without one), and prints `Verify: search ok (87 ms)`. A failed search prints the error and its fix, and `configure-mcp` exits 1. `keenable configure-mcp --verify` without client flags checks without configuring anything.
+*(next release)* `--verify` runs one search (`"keenable"`, 1 result) against `https://api.keenable.ai`, the API client configs point at, with the key they get (keyless without one), and prints `Verify: search ok (87 ms)`. A failed search prints the error and its fix, and `configure-mcp` exits 1. `keenable configure-mcp --verify` without client flags checks without configuring anything, with the stored key (the one clients configured earlier still send), so a revoked key fails the check with the `keenable login` fix.
 
 ### Settings
 

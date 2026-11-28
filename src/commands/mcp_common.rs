@@ -230,7 +230,7 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool) {
     if stored.is_some() {
         crate::api::exit_on_bad_cert_file();
     }
-    let api_key: Option<String> = match stored {
+    let api_key: Option<String> = match stored.clone() {
         Some(key) => match validate_api_key_at(DEFAULT_API_BASE_URL, &key).await {
             KeyCheck::Valid => {
                 ui::success("API key is valid");
@@ -272,7 +272,11 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool) {
         show_configure_status(&detected, &not_detected, api_key.as_deref());
         if verify {
             eprintln!();
-            exit_unless_verified(api_key.as_deref()).await;
+            // Nothing was rewritten, so clients configured earlier still
+            // send the stored production key: verify with it, even when the
+            // pre-flight found it rejected (it then fails with the
+            // `keenable login` hint instead of passing keylessly).
+            exit_unless_verified(stored.as_deref()).await;
         }
     } else {
         let is_all = selected_flags.contains(&"all".to_string());
@@ -389,7 +393,9 @@ async fn verify_search(api_key: Option<&str>) -> Result<(), Box<crate::api::ApiE
     }
 }
 
-/// `configure-mcp --verify`: run the verify search and print
+/// `configure-mcp --verify`: run the verify search with `api_key` (after
+/// configuring, the key the clients were just given; in status mode, the
+/// stored production key the clients may still hold) and print
 /// `Verify: search ok (87 ms)`, or the failure with its fix and exit 1.
 async fn exit_unless_verified(api_key: Option<&str>) {
     let started = std::time::Instant::now();

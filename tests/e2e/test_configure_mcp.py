@@ -278,6 +278,23 @@ def test_configure_verify_uses_the_stored_key(mcp):
     assert "Verify: search ok" in res.err
 
 
+def test_configure_verify_alone_fails_on_a_rejected_stored_key(mcp):
+    """Alone, --verify rewrites nothing, so clients configured earlier still
+    send the stored key: a key the API rejects fails verify (exit 1, with the
+    `keenable login` fix) instead of passing with a keyless search."""
+    home = Path(mcp.home)
+    keen = home / ".keenable"
+    keen.mkdir(exist_ok=True)
+    (keen / "config.json").write_text(json.dumps({"api_key": "keen_e2e_revoked_key"}))
+
+    res = mcp("configure-mcp", "--verify", key=False)
+    assert res.code == 1, res.err
+    assert "Stored API key is invalid" in res.err
+    assert "Verify: search failed" in res.err
+    assert "Verify: search ok" not in res.err
+    assert "keenable login" in res.err
+
+
 def test_configure_verify_failure_exits_1(mcp, tmp_path):
     """A verify search that can't be sent (here: an unusable SSL_CERT_FILE)
     fails configure-mcp after the clients were configured."""

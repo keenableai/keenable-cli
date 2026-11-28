@@ -21,7 +21,8 @@ that heading into the version number.
 - `keenable configure-mcp --verify` runs one search against
   `https://api.keenable.ai` after configuring, with the key the clients get,
   and prints `Verify: search ok (87 ms)`; a failed search makes
-  `configure-mcp` exit 1. On its own, `--verify` checks without configuring.
+  `configure-mcp` exit 1. On its own, `--verify` checks without configuring,
+  with the stored key the clients may still hold, so a revoked key fails it.
 - New `keenable status`: the account, key and balance the CLI uses, at a
   glance. Shows where the key comes from (`--api-key`, `KEENABLE_API_KEY` or
   the saved key, masked as `keen_…wxyz`), the user and organization
