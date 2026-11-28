@@ -39,7 +39,12 @@ def test_fetch_stored_copy_only_never_reads_live(kn):
     assert res.code == 8, res.out
     data = res.yaml()
     assert data["code"] == "not_stored", data
-    assert "max_age_hours 0" in data["hint"], data
+    # The CLI has no hint of its own for this 404, so the hint is the server's
+    # fix as sent. Its wording is the backend's: on 2026-11-28 it changed from
+    # "send max_age_hours 0" to "use another URL or search result", which a
+    # check on the text would treat as a CLI failure.
+    assert data["fix"], data
+    assert data["hint"] == data["fix"], data
 
 
 @pytest.mark.semantic  # asserts live LLM extraction output
