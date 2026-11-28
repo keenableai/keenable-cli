@@ -412,21 +412,55 @@ pub async fn validate_api_key(api_key: &str) -> KeyCheck {
 /// `validate_api_key` against a given API base: configure-mcp checks the
 /// production key against production, never against an override.
 pub async fn validate_api_key_at(base: &str, api_key: &str) -> KeyCheck {
-    let client = match api_key_client(api_key) {
-        Ok(c) => c,
-        Err(e) => return KeyCheck::Unreachable(Some(Box::new(e.into()))),
-    };
-    let resp = client
-        .get(api_url_at(base, "/v1/auth/user"))
-        .timeout(std::time::Duration::from_secs(5))
-        .send()
-        .await;
-    match resp {
+    match send_auth_user(base, api_key, KEY_CHECK_TIMEOUT).await {
         Ok(resp) if resp.status().is_success() => KeyCheck::Valid,
         Ok(resp) if resp.status() == 401 || resp.status() == 403 => KeyCheck::Invalid,
         Ok(_) => KeyCheck::Unreachable(None),
-        Err(e) => KeyCheck::Unreachable(Some(Box::new(ApiError::from_transport(&e)))),
+        Err(e) => KeyCheck::Unreachable(Some(e)),
     }
+}
+
+/// Timeout of the key check: a pre-flight, not worth the 60s client timeout.
+const KEY_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `GET path` on `base` with `api_key`, directly (never through the daemon)
+/// and with its own `timeout`. A client that can't be built (an unusable
+/// `SSL_CERT_FILE`) or a transport failure is the error; any HTTP answer,
+/// success or not, is the response.
+pub async fn get_with_key_at(
+    base: &str,
+    path: &str,
+    api_key: &str,
+    timeout: std::time::Duration,
+) -> Result<reqwest::Response, Box<ApiError>> {
+    let client = api_key_client(api_key).map_err(|e| Box::new(ApiError::from(e)))?;
+    client
+        .get(api_url_at(base, path))
+        .timeout(timeout)
+        .send()
+        .await
+        .map_err(|e| Box::new(ApiError::from_transport(&e)))
+}
+
+/// `GET /v1/auth/user`: the one request behind the key check and
+/// `keenable status`.
+async fn send_auth_user(
+    base: &str,
+    api_key: &str,
+    timeout: std::time::Duration,
+) -> Result<reqwest::Response, Box<ApiError>> {
+    get_with_key_at(base, "/v1/auth/user", api_key, timeout).await
+}
+
+/// The identity of `api_key` on `base` (`GET /v1/auth/user`): `user_id`,
+/// `email`, `display_name`, `org_id`, `org_name`. A rejected key (401, 403)
+/// is the API's error, as `handle_response` parses it.
+pub async fn auth_user_at(
+    base: &str,
+    api_key: &str,
+    timeout: std::time::Duration,
+) -> Result<Value, Box<ApiError>> {
+    handle_response(send_auth_user(base, api_key, timeout).await?).await
 }
 
 /// The `X-API-Key` header value for `api_key`; None for a blank key or one
