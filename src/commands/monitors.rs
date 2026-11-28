@@ -564,14 +564,16 @@ fn print_pretty(view: View, data: &Value) {
     ui::header("keenable monitors");
     match view {
         View::Monitor => {
-            print_monitor(data);
+            // The secret first, on stderr: it is shown only once, and a failed
+            // stdout write in print_monitor exits the process.
             if let Some(secret) = data["webhook"]["secret"].as_str() {
-                eprintln!();
                 ui::warning(&format!(
                     "Webhook secret: {} (store it now: it is not shown again)",
                     ui::one_line(secret)
                 ));
+                eprintln!();
             }
+            print_monitor(data);
         }
         View::Monitors => {
             let items = list_of(data);

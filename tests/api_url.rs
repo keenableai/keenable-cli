@@ -60,8 +60,13 @@ async fn serve(stream: TcpStream, seen: Log) -> std::io::Result<()> {
     let mut body = vec![0; content_length];
     stream.read_exact(&mut body).await?;
 
-    let payload =
-        format!(r#"{{"results":[{{"url":"https://stub.example{path}","title":"stub"}}]}}"#);
+    // A fetch of `https://fail.example/` answers with one read page and that
+    // URL as a failed page.
+    let payload = if String::from_utf8_lossy(&body).contains("https://fail.example/") {
+        r#"{"results":[{"url":"https://example.org/","title":"stub"},{"url":"https://fail.example/","error":{"status":404,"error":"Target failed","type":"target_error","code":"target_http_error","message":"The site answered 404 for /private-detail"}}]}"#.to_string()
+    } else {
+        format!(r#"{{"results":[{{"url":"https://stub.example{path}","title":"stub"}}]}}"#)
+    };
     // `/redirect/<port>/...` answers with a redirect to another loopback port.
     let redirect = path
         .strip_prefix("/redirect/")
@@ -106,6 +111,16 @@ fn temp_home(name: &str) -> PathBuf {
         nanos % 1_000_000_000
     ));
     std::fs::create_dir_all(dir.join(".keenable")).unwrap();
+    // A fresh update-check cache, so -p runs never ask GitHub for a release.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        dir.join(".keenable/.update_check"),
+        format!(r#"{{"last_check":{now},"latest_version":"0.0.0"}}"#),
+    )
+    .unwrap();
     dir
 }
 
@@ -914,5 +929,34 @@ async fn json_errors_carry_the_yaml_keys() {
     assert_eq!(error["error"], "Invalid KEENABLE_API_URL");
     assert!(error["message"].is_string() && error["hint"].is_string());
     assert!(text(&out.stderr).starts_with("error: KEENABLE_API_URL"));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn pretty_failed_page_names_the_code_on_stdout_and_the_message_on_stderr() {
+    let (port, _log) = spawn_stub().await;
+    let home = temp_home("pretty-failed-page");
+    let out = keenable(
+        &home,
+        &format!("http://127.0.0.1:{port}"),
+        &[
+            "fetch",
+            "https://example.org/",
+            "https://fail.example/",
+            "-p",
+            "--api-key",
+            "keen_test",
+        ],
+    )
+    .await;
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stdout.contains("https://fail.example/: failed (target_http_error)"),
+        "{stdout}"
+    );
+    // The server's message is a diagnostic: stderr only, never in `-p > file`.
+    assert!(!stdout.contains("private-detail"), "{stdout}");
+    assert!(stderr.contains("private-detail"), "{stderr}");
     std::fs::remove_dir_all(&home).ok();
 }

@@ -16,7 +16,8 @@ that heading into the version number.
 - **Breaking:** with `-p`, the results (search results, fetched pages,
   monitor views) now go to stdout, so `keenable search "q" -p > out.txt` keeps
   them. The header, warnings, hints, errors and the update notice stay on
-  stderr. Styling on stdout only when it is a terminal and `NO_COLOR` is unset.
+  stderr. Styling on stdout only when it is a terminal and `NO_COLOR` is unset or
+  empty (as no-color.org defines it).
 
 ## 0.7.2 - 2026-11-29
 

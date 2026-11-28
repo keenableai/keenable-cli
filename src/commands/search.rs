@@ -1160,11 +1160,10 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
                 let err = page_error(entry);
                 let url = ui::one_line(entry["url"].as_str().unwrap_or(""));
                 // A short line on stdout too, so `-p > file` says which URL
-                // this slot was and that it failed; details stay on stderr.
-                ui::out(&format!(
-                    "   {url}: failed ({})",
-                    ui::one_line(&err.display())
-                ));
+                // this slot was and that it failed: the error code (or title)
+                // only. The message, hint and details stay on stderr.
+                let what = err.code.as_deref().unwrap_or(&err.error);
+                ui::out(&format!("   {url}: failed ({})", ui::one_line(what)));
                 ui::out_blank();
                 ui::error(&format!("{url}: {}", err.display()));
                 if let Some(hint) = err.hint(true) {
