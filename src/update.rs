@@ -56,11 +56,11 @@ pub fn install_hint() -> String {
     }
 }
 
-/// The release notes of `version`, or None unless it is a plain version
-/// such as `0.7.2`, so nothing else from the network ends up in the link.
-pub fn release_notes_url(version: &str) -> Option<String> {
-    let plain = !version.starts_with('v') && parse_version(version).is_some();
-    plain.then(|| format!("https://github.com/{GITHUB_REPO}/releases/tag/v{version}"))
+/// The latest release's notes. GitHub resolves `releases/latest` itself, so
+/// the link never depends on how a tag is spelled and no text from the
+/// network goes into it.
+pub fn release_notes_url() -> String {
+    format!("https://github.com/{GITHUB_REPO}/releases/latest")
 }
 
 async fn fetch_latest_version() -> Option<String> {
@@ -160,14 +160,11 @@ mod tests {
     }
 
     #[test]
-    fn release_notes_link_only_for_plain_versions() {
+    fn release_notes_link_is_the_latest_release() {
         assert_eq!(
-            release_notes_url("0.7.2").as_deref(),
-            Some("https://github.com/keenableai/keenable-cli/releases/tag/v0.7.2")
+            release_notes_url(),
+            "https://github.com/keenableai/keenable-cli/releases/latest"
         );
-        for odd in ["", "v0.7.2", "0.7.2-beta.1", "0.7.2/../../x", "0.7.2 x"] {
-            assert_eq!(release_notes_url(odd), None, "{odd:?}");
-        }
     }
 
     #[test]

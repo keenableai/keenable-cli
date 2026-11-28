@@ -879,9 +879,7 @@ async fn run() {
             ui::one_line(&version)
         ));
         ui::hint(&format!("Run: {}", update::update_hint()));
-        if let Some(url) = update::release_notes_url(&version) {
-            ui::hint(&format!("What's new: {url}"));
-        }
+        ui::hint(&format!("What's new: {}", update::release_notes_url()));
     }
 }
 
