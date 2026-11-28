@@ -154,53 +154,9 @@ log "merging PR #$pr"
 gh pr merge "$pr" --repo "$repo" --squash --delete-branch --match-head-commit "$head"
 
 log "waiting for the dist release of v$next"
-seen=0
-asked=""
-# Make an approval hard to miss: open the page and, on macOS, notify.
-# RELEASE_NO_OPEN=1 only prints the link.
-ask_approval() { # <url> <what>
-  log "your approval: $2 -> $1 (Review deployments, approve)"
-  [ "${RELEASE_NO_OPEN:-}" = 1 ] && return 0
-  if [ "$(uname)" = Darwin ]; then
-    open "$1" >/dev/null 2>&1 || true
-    osascript -e "display notification \"$2\" with title \"keenable-cli v$next waits for your approval\"" >/dev/null 2>&1 || true
-  elif command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "$1" >/dev/null 2>&1 || true
-  fi
-}
-merged=$SECONDS # the 15 min "no run appeared" timeout counts from the merge, not script start
-released=0
-for _ in $(seq 1 360); do
-  runs=$(gh run list --repo "$repo" --workflow release.yml --branch "v$next" --json databaseId,status,conclusion,url 2>/dev/null || echo '[]')
-  if [ "$(jq '[.[] | select(.conclusion == "success")] | length' <<<"$runs")" != 0 ]; then
-    released=1
-    break
-  fi
-  total=$(jq 'length' <<<"$runs")
-  if [ "$total" != 0 ]; then
-    seen=1
-    # The GitHub Release and the Homebrew formula wait together for one
-    # approval in the protected `release` environment. Ask once per wait.
-    waiting=$(jq -r '[.[] | select(.status == "waiting")][0] // empty | "\(.databaseId) \(.url)"' <<<"$runs")
-    if [ -n "$waiting" ]; then
-      run_id=${waiting%% *}
-      jobs=$(gh run view "$run_id" --repo "$repo" --json jobs --jq '[.jobs[] | select(.status == "waiting") | .name] | join(" + ")' 2>/dev/null || true)
-      if [ -n "$jobs" ] && [ "$asked" != "$jobs" ]; then
-        ask_approval "${waiting#* }" "publish v$next ($jobs)"
-        asked=$jobs
-      fi
-    fi
-    # Every run finished and none succeeded (failed, cancelled, timed out).
-    if [ "$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")" = 0 ]; then
-      die "release.yml did not succeed for v$next ($(jq -r '[.[].conclusion] | join(", ")' <<<"$runs")): https://github.com/$repo/actions/workflows/release.yml"
-    fi
-  elif [ "$seen" = 0 ] && [ $((SECONDS - merged)) -gt 900 ]; then
-    die "no release.yml run for v$next after 15 min; the tag job may have failed: https://github.com/$repo/actions/workflows/cut-release.yml"
-  fi
-  sleep 10
-done
-[ "$released" = 1 ] || die "v$next is not released after 60 min: https://github.com/$repo/actions"
-log "released: https://github.com/$repo/releases/tag/v$next"
+# Asks for your one approval (browser + notification) and returns once the
+# release is published.
+"$(dirname "$0")/release-wait.sh" "$next"
 
 # Prereleases don't update Homebrew (release.yml skips the formula job).
 if [[ "$next" == *-* ]]; then

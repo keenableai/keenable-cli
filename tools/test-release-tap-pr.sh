@@ -21,6 +21,8 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 answer() { if [ -n "$jqf" ]; then jq -r "$jqf" <<<"$1"; else printf '%s\n' "$1"; fi; }
 case "$1 $2" in
+  "api -H") cat "$FAKE_DIR/formula.rb" ;;
+  "release view") [ -f "$FAKE_DIR/release_missing" ] && exit 1; answer "$(cat "$FAKE_DIR/release.json")" ;;
   "api repos/"*"/branches/"*) [ -f "$FAKE_DIR/branch_missing" ] && exit 1; answer '{}' ;;
   "api repos/"*"/compare/"*) [ -f "$FAKE_DIR/compare_fails" ] && exit 1; answer "$(cat "$FAKE_DIR/compare.json")" ;;
   "pr list") answer "$(cat "$FAKE_DIR/pr_list.json")" ;;
@@ -39,7 +41,13 @@ resolved=$(PATH="$work/bin:$PATH" command -v gh)
 fails=0
 fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 
+release_ok='{"isDraft":false,"assets":[{"name":"kc-mac.tar.gz"},{"name":"kc-linux.tar.gz"},{"name":"x.sha256"}]}'
+formula_ok='class KeenableCli < Formula
+  url "https://github.com/keenableai/keenable-cli/releases/download/v9.9.9/kc-mac.tar.gz"
+  url "https://github.com/keenableai/keenable-cli/releases/download/v9.9.9/kc-linux.tar.gz"
+end'
 # scenario <name> <want: merge N | refuse> <pr_list json> <compare json> [flag files...]
+# RELEASE_JSON / FORMULA override the published release and the formula text.
 scenario() {
   local name=$1 want=$2 list=$3 compare=$4
   shift 4
@@ -48,6 +56,8 @@ scenario() {
   printf '%s\n' "$list" >"$dir/pr_list.json"
   printf '%s\n' "$compare" >"$dir/compare.json"
   printf '{"mergeStateStatus":"CLEAN","headRefOid":"%s"}\n' "$sha" >"$dir/pr_view.json"
+  printf '%s\n' "${RELEASE_JSON:-$release_ok}" >"$dir/release.json"
+  printf '%s\n' "${FORMULA:-$formula_ok}" >"$dir/formula.rb"
   local f
   for f in "$@"; do touch "$dir/$f"; done
   : >"$dir/calls.log"
@@ -96,5 +106,15 @@ scenario refuses_a_trailing_newline_name refuse "$own_pr" '{"files":[{"status":"
 scenario refuses_no_files refuse "$own_pr" '{"files":[]}'
 scenario fails_closed_when_compare_fails refuse "$own_pr" "$formula_only" compare_fails
 scenario stops_without_the_branch refuse "$own_pr" "$formula_only" branch_missing
+# The tap branch can exist while the GitHub Release failed: never merge then.
+scenario refuses_without_a_published_release refuse "$own_pr" "$formula_only" release_missing
+RELEASE_JSON='{"isDraft":true,"assets":[{"name":"kc-mac.tar.gz"},{"name":"kc-linux.tar.gz"}]}' \
+  scenario refuses_a_draft_release refuse "$own_pr" "$formula_only"
+RELEASE_JSON='{"isDraft":false,"assets":[{"name":"kc-mac.tar.gz"}]}' \
+  scenario refuses_a_missing_archive refuse "$own_pr" "$formula_only"
+FORMULA='url "https://github.com/keenableai/keenable-cli/releases/download/v9.9.8/kc-mac.tar.gz"' \
+  scenario refuses_another_versions_url refuse "$own_pr" "$formula_only"
+grep -qx "release view v9.9.9 --repo keenableai/keenable-cli --json isDraft,assets --jq .*" "$work/opens_and_merges/calls.log" ||
+  fail "the release is not checked before merging"
 
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
