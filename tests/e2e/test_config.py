@@ -1,7 +1,10 @@
 """T-37..T-40 — config. Each test gets its own HOME (kn_fresh) so mutable
 config state never bleeds into other tests."""
 
+import pytest
 
+
+@pytest.mark.offline
 def test_set_get_unset_roundtrip(kn_fresh):
     res = kn_fresh("config", "set", "default_search_mode", "realtime", key=False)
     assert res.code == 0
@@ -19,6 +22,7 @@ def test_set_get_unset_roundtrip(kn_fresh):
     assert "default_search_mode (not set" in res.err
 
 
+@pytest.mark.offline
 def test_list_all(kn_fresh):
     res = kn_fresh("config", key=False)
     assert res.code == 0
@@ -27,6 +31,7 @@ def test_list_all(kn_fresh):
     assert "realtime, pro" in res.err
 
 
+@pytest.mark.offline
 def test_invalid_value(kn_fresh):
     res = kn_fresh("config", "set", "default_search_mode", "bogus", key=False)
     assert res.code == 2  # usage error, like clap's
@@ -34,6 +39,7 @@ def test_invalid_value(kn_fresh):
     assert "Allowed: realtime, pro" in res.err
 
 
+@pytest.mark.offline
 def test_unknown_key_is_usage_error(kn_fresh):
     for args in (("set", "nonsense", "1"), ("get", "nonsense"), ("unset", "nonsense")):
         res = kn_fresh("config", *args, key=False)

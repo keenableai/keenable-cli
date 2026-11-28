@@ -20,6 +20,18 @@ uv run --project tests/e2e pytest tests/e2e -v
 
 Markers: `-m "not latency"` / `-m "not semantic"` / `-m "not install"` to skip the slow/live-index/download groups. Requires the `KEENABLE_API_KEY` repo secret in CI.
 
+`offline` marks e2e tests that need no key and no network (`configure-mcp`, `reset`, `config` file work, help/version). Put it on any new test that never calls the API.
+
+**Coverage:** the `coverage` job in `.github/workflows/ci.yml` runs the Rust tests and `pytest -m offline` against an instrumented debug build with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and fails when lines covered drop under 80%. The per-file table is in the job summary, `lcov.info` in the `lcov` artifact. Live-API e2e tests are not counted. Locally (a full instrumented build: run it on the devbox):
+
+```bash
+source <(cargo llvm-cov show-env --export-prefix)
+rm -f target/*.profraw
+cargo test --all-features && cargo build
+KEENABLE_BIN=$PWD/target/debug/keenable uv run --project tests/e2e pytest tests/e2e -m offline
+cargo llvm-cov report --summary-only
+```
+
 Every PR and push to main also runs the fast part of the suite on Linux (`e2e` job in `.github/workflows/ci.yml`: a debug build, `-m "not semantic and not latency and not install"`, without `test_monitors.py`), so a CLI regression fails its PR instead of the next nightly. Fork and Dependabot PRs get no `KEENABLE_API_KEY` and skip it with a notice; anywhere else a missing key fails the job.
 
 The nightly (`.github/workflows/e2e.yml`, nightly + manual dispatch) always runs a binary with the tests written for it:

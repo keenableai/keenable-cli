@@ -18,6 +18,8 @@ import pytest
 
 from conftest import API_KEY, MCP_PUBLIC_URL, MCP_URL
 
+pytestmark = pytest.mark.offline
+
 
 def read_json(path: Path) -> dict:
     return json.loads(path.read_text())
