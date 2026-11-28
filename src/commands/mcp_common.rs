@@ -1435,15 +1435,29 @@ mod tests {
     struct TempDir(PathBuf);
 
     impl TempDir {
+        /// Creates a new directory with `create_dir`, which fails if the path
+        /// exists, so the guard only ever deletes a directory it made.
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "keenable-mcp-common-{}-{}",
-                std::process::id(),
-                name
-            ));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            TempDir(dir)
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            loop {
+                let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let dir = std::env::temp_dir().join(format!(
+                    "keenable-mcp-common-{}-{}-{}-{}",
+                    std::process::id(),
+                    name,
+                    nanos,
+                    n
+                ));
+                match fs::create_dir(&dir) {
+                    Ok(()) => return TempDir(dir),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("create {}: {e}", dir.display()),
+                }
+            }
         }
     }
 
@@ -1696,9 +1710,11 @@ mod tests {
     fn keenable_entries_finds_named_and_renamed_entries_only() {
         let dir = TempDir::new("entries");
         let path = dir.0.join("mcp.json");
+        // The `keenable` entry points elsewhere (a user's proxy): its name
+        // alone must identify it. `my-search` is matched by its URL alone.
         let config = json!({
             "mcpServers": {
-                "keenable": { "url": mcp_url() },
+                "keenable": { "url": "https://proxy.example.com/mcp" },
                 "my-search": { "url": mcp_url(), "headers": { "X-API-Key": "keen_x" } },
                 "other": { "url": "https://example.com/mcp" }
             }
@@ -1709,6 +1725,11 @@ mod tests {
         let entries = keenable_entries(&ide);
         assert_eq!(entries.len(), 2);
         assert!(has_product_entry(&ide));
+        assert!(
+            entries
+                .iter()
+                .any(|e| extract_url(e).as_deref() == Some("https://proxy.example.com/mcp"))
+        );
         assert!(
             entries
                 .iter()
