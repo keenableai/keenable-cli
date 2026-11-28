@@ -73,7 +73,11 @@ async fn serve(
             break;
         }
         if let Some((name, value)) = line.split_once(':') {
-            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+            // Raw value: only the separator space and the line end go, so a
+            // test sees padding the CLI failed to trim.
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            let value = value.strip_suffix("\r\n").unwrap_or(value);
+            headers.insert(name.trim().to_ascii_lowercase(), value.to_string());
         }
     }
     let len = headers
@@ -120,6 +124,17 @@ impl Home {
         let dir =
             std::env::temp_dir().join(format!("kn-monitors-{name}-{}-{nanos}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
+        // A fresh update-check cache, so -p never asks GitHub for a release.
+        std::fs::create_dir(dir.join(".keenable")).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        std::fs::write(
+            dir.join(".keenable/.update_check"),
+            json!({"last_check": now, "latest_version": "0.0.0"}).to_string(),
+        )
+        .unwrap();
         Home(dir)
     }
 }
@@ -146,6 +161,8 @@ async fn keenable(home: &Path, api_url: &str, args: &[&str]) -> Output {
         "http_proxy",
         "ALL_PROXY",
         "all_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
     ] {
         cmd.env_remove(var);
     }
@@ -392,18 +409,28 @@ async fn pause_resume_update_and_get_send_one_path_segment() {
         ("GET /v1/monitors/mon%2F1", (200, monitor())),
     ]))
     .await;
-    for (args, body) in [
-        (vec!["pause", "mon/1"], Some(json!({"status": "paused"}))),
-        (vec!["resume", "mon/1"], Some(json!({"status": "active"}))),
+    for (args, method, body) in [
+        (
+            vec!["pause", "mon/1"],
+            "PATCH",
+            Some(json!({"status": "paused"})),
+        ),
+        (
+            vec!["resume", "mon/1"],
+            "PATCH",
+            Some(json!({"status": "active"})),
+        ),
         (
             vec!["update", "mon/1", "--no-schedule", "--no-webhook"],
+            "PATCH",
             Some(json!({"schedule": null, "webhook": null})),
         ),
-        (vec!["get", "mon/1"], None),
+        (vec!["get", "mon/1"], "GET", None),
     ] {
         let (out, _, stderr) = monitors(&stub, &args).await;
         assert!(out.status.success(), "{args:?}: {stderr}");
         let last = stub.seen().pop().unwrap();
+        assert_eq!(last.method, method, "{args:?}");
         assert_eq!(last.target, "/v1/monitors/mon%2F1", "{args:?}");
         assert_eq!(last.body, body, "{args:?}");
     }
