@@ -20,7 +20,7 @@ uv run --project tests/e2e pytest tests/e2e -v
 
 Markers: `-m "not latency"` / `-m "not semantic"` / `-m "not install"` to skip the slow/live-index/download groups. Requires the `KEENABLE_API_KEY` repo secret in CI.
 
-`offline` marks e2e tests that need no key and no network (`configure-mcp`, `reset`, `config` file work, help/version). Put it on any new test that never calls the API.
+`offline` marks e2e tests that need no key and no network (`configure-mcp`, `reset`, `config` file work, help/version, `update` without an install receipt). Put it on any new test that never calls the API.
 
 **Coverage:** the `coverage` job in `.github/workflows/ci.yml` runs the Rust tests and `pytest -m offline` against an instrumented debug build with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and fails when lines covered drop under 80%. The per-file table is in the job summary, `lcov.info` in the `lcov` artifact. Live-API e2e tests are not counted. Locally (a full instrumented build: run it on the devbox):
 
