@@ -94,14 +94,18 @@ jobs:
           # scheduled run whose notify job succeeded. A notify job that failed
           # (Slack down, no webhook) delivered nothing, so its transition is
           # sent again by this run. Any API error fails this job (set -e)
-          # rather than guessing, so the next run looks again. Only a history
-          # with no delivered run at all (first runs, or none in the last
-          # 1,000) counts as passing, so a failure then always alerts.
+          # rather than guessing, so the next run looks again. A history with
+          # no runs before this one counts as passing (a failure then alerts).
+          # If none of the last 1,000 runs delivered anything, what Slack
+          # knows is unknown: post the current state either way (at worst a
+          # repeat, never a missed alert or recovery).
           prev=""
+          unknown=false
           for page in $(seq 1 10); do
             ids=$(gh api "repos/$REPO/actions/workflows/smoke.yml/runs?event=schedule&status=completed&per_page=100&page=$page" \
               --jq ".workflow_runs[] | select(.id != $RUN_ID) | .id")
             [ -n "$ids" ] || break
+            [ "$page" = 10 ] && unknown=true
             for id in $ids; do
               jobs=$(gh api "repos/$REPO/actions/runs/$id/jobs" --jq '[.jobs[] | {name, conclusion}]')
               if [ "$(jq -r '.[] | select(.name == "notify") | .conclusion' <<<"$jobs")" = success ]; then
@@ -110,11 +114,12 @@ jobs:
               fi
             done
           done
+          [ -n "$prev" ] && unknown=false
           prev=${prev:-success}
           now=success; [ "$NOW" = success ] || now=failure
           was=success; [ "$prev" = success ] || was=failure
           echo "last delivered: $prev, now: $NOW"
-          if [ "$now" = "$was" ] && [ "$FORCE" != true ]; then
+          if [ "$now" = "$was" ] && [ "$FORCE" != true ] && [ "$unknown" != true ]; then
             echo "No change; no message."
             exit 0
           fi
