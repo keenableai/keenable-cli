@@ -12,6 +12,9 @@ that heading into the version number.
 
 - The update notice links to the latest release's notes
   (`Latest release notes: https://github.com/keenableai/keenable-cli/releases/latest`).
+- Release archives include man pages (`man/man1/keenable.1` and one page per
+  subcommand, such as `keenable-search.1`), generated from the same
+  definitions as `--help`: `man -M ./man keenable` in an unpacked archive.
 - `keenable completion <bash|zsh|fish|powershell|elvish>` prints a shell
   completion script, so Tab completes subcommands and flags. `keenable
   completion --help` shows how to install it for each shell.

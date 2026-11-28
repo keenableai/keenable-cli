@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-monitors-run 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-monitors\-run \- Show one run and its results
+.SH SYNOPSIS
+\fBkeenable monitors run\fR [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-api\-key\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIRUN_ID\fR> 
+.SH DESCRIPTION
+Show one run and its results
+.SH OPTIONS
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-p\fR, \fB\-\-pretty\fR
+Pretty\-print output for humans instead of YAML
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key (overrides stored key)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIID\fR>
+The monitor\*(Aqs id (mon_...)
+.TP
+<\fIRUN_ID\fR>
+The run\*(Aqs id
+.SH EXTRA
+.nf
+Example:
+  keenable monitors run mon_123 run_456 \-p
+.fi

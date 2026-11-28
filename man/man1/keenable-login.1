@@ -1,0 +1,40 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-login 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-login \- Authenticate with Keenable and provision an API key
+.SH SYNOPSIS
+\fBkeenable login\fR [\fB\-\-api\-key\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Authenticate with Keenable and provision an API key
+.SH OPTIONS
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key to save directly (skips browser login); `\-` reads it from stdin
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH EXTRA
+.nf
+Agent\-friendly device flow: shows a code for the user to approve.
+Works on local machines, remote servers, and agent environments.
+
+With \-\-api\-key, saves the key directly (useful for CI and servers).
+
+After login, run: keenable configure\-mcp \-\-all
+
+Examples:
+  keenable login                             Device flow (agent\-friendly)
+  printenv KEENABLE_API_KEY | keenable login \-\-api\-key \-
+                                             Save a key from stdin (stays out of
+                                             the process list and shell history)
+  keenable login \-\-api\-key "$KEY"            Save API key directly (visible to other
+                                             processes; an empty key is refused, exit 1)
+  keenable login \-v                          Show proxy, trusted CAs and full errors
+
+Behind a corporate proxy: set HTTPS_PROXY, and SSL_CERT_FILE to your company\*(Aqs CA bundle
+if it inspects TLS.
+.fi

@@ -253,6 +253,17 @@ enum Commands {
         shell: clap_complete::Shell,
     },
 
+    /// Print the keenable man page (internal: generates the pages in release archives)
+    #[command(
+        hide = true,
+        after_help = "Without --dir, prints the top-level page (keenable.1, roff) to stdout. With --dir, writes\nkeenable.1 plus one page per subcommand (keenable-search.1, keenable-monitors-create.1, ...)\ninto DIR, creating it if needed. Needs no login and no network.\n\nThe repository commits these pages under man/man1; regenerate them after changing any help text.\n\nExamples:\n  keenable man | man -l -              Read the page\n  keenable man --dir man/man1          Regenerate the committed pages"
+    )]
+    Man {
+        /// Write every page into this directory instead of printing keenable.1
+        #[arg(long, value_name = "DIR")]
+        dir: Option<std::path::PathBuf>,
+    },
+
     /// Run the background daemon (internal, auto-started)
     #[command(hide = true)]
     Daemon,
@@ -775,7 +786,10 @@ async fn run(cli: Cli) {
         Commands::Search(args) => args.pretty,
         Commands::Fetch { pretty, .. } => *pretty,
         Commands::Monitors(args) => args.pretty,
-        Commands::Daemon | Commands::Update | Commands::Completion { .. } => false,
+        Commands::Daemon
+        | Commands::Update
+        | Commands::Completion { .. }
+        | Commands::Man { .. } => false,
         _ => true,
     };
     let update_handle =
@@ -881,6 +895,9 @@ async fn run(cli: Cli) {
             commands::update_cmd::update().await;
         }
         Commands::Completion { .. } => unreachable!("handled in main before the runtime"),
+        Commands::Man { dir } => {
+            commands::man::man(dir.as_deref(), Cli::command());
+        }
         Commands::Daemon => {
             daemon::run_daemon().await;
         }

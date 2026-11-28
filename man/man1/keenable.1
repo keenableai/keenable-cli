@@ -1,0 +1,73 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable \- Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP
+.SH SYNOPSIS
+\fBkeenable\fR [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP
+.SH OPTIONS
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+keenable\-login(1)
+Authenticate with Keenable and provision an API key
+.TP
+keenable\-logout(1)
+Remove stored credentials and API key
+.TP
+keenable\-configure\-mcp(1)
+Configure Keenable MCP in your AI clients
+.TP
+keenable\-reset(1)
+Remove Keenable MCP from your AI clients and restore defaults
+.TP
+keenable\-config(1)
+View or modify CLI configuration
+.TP
+keenable\-search(1)
+Search the web (outputs YAML by default, use \-p for pretty output)
+.TP
+keenable\-fetch(1)
+Fetch pages as markdown (outputs YAML by default, use \-p for pretty output)
+.TP
+keenable\-monitors(1)
+Watch the web for news about a topic (outputs YAML by default, use \-p for pretty output)
+.TP
+keenable\-update(1)
+Update keenable to the latest version
+.TP
+keenable\-completion(1)
+Print a shell completion script (bash, zsh, fish, powershell, elvish)
+.SH EXTRA
+.nf
+Get started:
+  keenable search "query"                  Search the web (works without login)
+  keenable search "query" \-p               Same, but pretty\-printed for humans
+  keenable fetch https://example.com \-p    Read a page as markdown (works without login)
+  keenable login                           Authenticate (agent\-friendly device flow)
+  printenv KEENABLE_API_KEY | keenable login \-\-api\-key \-
+                                           Save an API key (CI, servers)
+  keenable configure\-mcp \-\-all             Configure Keenable MCP in all detected clients
+  keenable monitors create "topic" \-\-every 1d   Watch the web for news (needs login)
+  keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish
+
+Network:
+  Trusts the bundled Mozilla roots plus your OS certificate store.
+  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store
+                                (e.g. your TLS\-inspecting proxy\*(Aqs CA)
+  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass
+  keenable search "query" \-p \-v            Show the proxy, trusted CAs and the full error chain
+
+Docs: https://docs.keenable.ai/cli
+Report a bug: https://github.com/keenableai/keenable\-cli/issues/new/choose
+.fi

@@ -1,0 +1,26 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-update 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-update \- Update keenable to the latest version
+.SH SYNOPSIS
+\fBkeenable update\fR [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Update keenable to the latest version
+.SH OPTIONS
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH EXTRA
+.nf
+Downloads and installs the latest release from GitHub.
+Works for installs made with the Keenable installer scripts.
+Homebrew installs: use `brew update && brew upgrade keenable\-cli` instead.
+
+Examples:
+  keenable update       Update to the latest version
+  keenable \-\-version    Show the current version
+.fi

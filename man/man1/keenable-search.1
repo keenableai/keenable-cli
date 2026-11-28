@@ -1,0 +1,93 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-search 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-search \- Search the web (outputs YAML by default, use \-p for pretty output)
+.SH SYNOPSIS
+\fBkeenable search\fR [\fB\-\-mode\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-site\fR] [\fB\-\-exclude\-domain\fR] [\fB\-\-acquired\-after\fR] [\fB\-\-acquired\-before\fR] [\fB\-\-published\-after\fR] [\fB\-\-published\-before\fR] [\fB\-\-snippet\-max\-length\fR] [\fB\-\-max\-results\fR] [\fB\-\-query\-time\fR] [\fB\-\-session\-id\fR] [\fB\-\-objective\fR] [\fB\-\-moderation\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-api\-key\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIQUERY\fR> 
+.SH DESCRIPTION
+Search the web (outputs YAML by default, use \-p for pretty output)
+.SH OPTIONS
+.TP
+\fB\-\-mode\fR \fI<MODE>\fR
+Search mode: "pro" for deeper retrieval, or "realtime" for the fastest response. Without it, `keenable config` default_search_mode applies, then your organization\*(Aqs mode, then "pro". A forced_search_mode set with `keenable config` overrides this flag
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-\-site\fR \fI<SITE>\fR
+Restrict results to a specific site (e.g. "docs.rs")
+.TP
+\fB\-\-exclude\-domain\fR \fI<DOMAIN>\fR
+Never return results from this host or its subdomains. Repeatable, or a comma list (a.com,b.com); at most 1,000 distinct entries. A public suffix with a leading dot (.gov, .co.uk) excludes every host under it; a dot or wildcard on any other host (.un.org, *.un.org) and a bare suffix (com) are rejected, as are paths and IPs. Private\-suffix hosts like github.io are accepted
+.TP
+\fB\-\-acquired\-after\fR \fI<ACQUIRED_AFTER>\fR
+Filter to pages acquired/indexed after this date (YYYY\-MM\-DD, ISO 8601, or relative e.g. 7d, 3mo, 1y)
+.TP
+\fB\-\-acquired\-before\fR \fI<ACQUIRED_BEFORE>\fR
+Filter to pages acquired/indexed before this date (YYYY\-MM\-DD, ISO 8601, or relative e.g. 7d, 3mo, 1y)
+.TP
+\fB\-\-published\-after\fR \fI<PUBLISHED_AFTER>\fR
+Filter to pages published after this date (YYYY\-MM\-DD, ISO 8601, or relative e.g. 7d, 3mo, 1y)
+.TP
+\fB\-\-published\-before\fR \fI<PUBLISHED_BEFORE>\fR
+Filter to pages published before this date (YYYY\-MM\-DD, ISO 8601, or relative e.g. 7d, 3mo, 1y)
+.TP
+\fB\-\-snippet\-max\-length\fR \fI<SNIPPET_MAX_LENGTH>\fR
+Maximum snippet length in characters (API accepts 180\-10000)
+.TP
+\fB\-\-max\-results\fR \fI<MAX_RESULTS>\fR
+Maximum number of results (API accepts 1\-50, default 10)
+.TP
+\fB\-\-query\-time\fR \fI<QUERY_TIME>\fR
+Point\-in\-time search: only pages available on or before this timestamp (YYYY\-MM\-DD, ISO 8601, or relative e.g. 7d, 3mo, 1y)
+.TP
+\fB\-\-session\-id\fR \fI<ID>\fR
+Session ID that groups related searches and fetches (e.g. one agent run)
+.TP
+\fB\-\-objective\fR \fI<TEXT>\fR
+What this search is for: what the query leaves out and what earlier searches found, in one to three sentences (at most 1,000 characters). Keenable uses it together with the query to rank results; use it for multi\-step or ambiguous searches
+.TP
+\fB\-\-moderation\fR \fI<LEVEL>\fR
+Remove results a safety model judges unsafe: "moderate" or "strict" (stricter). Results are removed, never replaced, so a search can return fewer or none. Without it, or with an empty value, no moderation. Only in "pro" and "realtime" modes, and not for a URL query fetched as\-is (the API rejects those, exit 8)
+.TP
+\fB\-p\fR, \fB\-\-pretty\fR
+Pretty\-print output for humans instead of YAML
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key (overrides stored key)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIQUERY\fR>
+Search query
+.SH EXTRA
+.nf
+Works without login (free tier). Log in for higher rate limits.
+
+Examples:
+  keenable search "rust async"                                    YAML output (for agents)
+  keenable search "rust async" \-p                                 Pretty output (for humans)
+  keenable search "AI news" \-\-mode realtime                       Fastest response (default mode: pro)
+  keenable search "AI news" \-\-site techcrunch.com                 Restrict to site
+  keenable search "AI news" \-\-exclude\-domain spam.com,ads.net     Never these domains (repeatable)
+  keenable search "tax forms" \-\-exclude\-domain .gov               Never any host under .gov
+  keenable search "dodgers braves" \-\-published\-after 2026\-01\-01   Date filter (YYYY\-MM\-DD)
+  keenable search "AI news" \-\-acquired\-after 7d                   Relative date (min, h, d, w, mo, y)
+  keenable search "AI news" \-\-acquired\-after 2026\-01\-15T10:30:00Z ISO 8601 datetime
+  keenable search "rust async" \-\-snippet\-max\-length 2000          Longer snippets (180\-10000)
+  keenable search "rust async" \-\-max\-results 25                   More results (1\-50, default 10)
+  keenable search "AI news" \-\-query\-time 2026\-01\-01T00:00:00Z     Point\-in\-time search
+  keenable search "rust async" \-\-session\-id agent\-run\-42           Group related calls in a session
+  keenable search "rust async" \-\-objective "Find the tokio docs page on spawn_blocking"   Say what the search is for (used in ranking)
+  keenable search "query" \-\-moderation strict                     Remove unsafe results (moderate or strict)
+  KEENABLE_API_KEY="$KEY" keenable search "rust async"          Use a specific API key (or \-\-api\-key)
+  keenable search "rust async" \-p \-v                              Show proxy, trusted CAs and full errors
+
+Exit codes:
+  0 success   1 other error   2 invalid arguments   3 authentication or permission
+  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network
+  8 invalid request   9 server error (retry later)
+On an error, YAML mode prints the structured error on stdout and a one\-line summary on stderr.
+.fi

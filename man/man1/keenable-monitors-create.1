@@ -1,0 +1,77 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-monitors-create 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-monitors\-create \- Create a monitor
+.SH SYNOPSIS
+\fBkeenable monitors create\fR [\fB\-\-name\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-max\-results\fR] [\fB\-\-include\-domain\fR] [\fB\-\-exclude\-domain\fR] [\fB\-\-text\fR] [\fB\-\-every\fR] [\fB\-\-cron\fR] [\fB\-\-timezone\fR] [\fB\-\-once\fR] [\fB\-\-webhook\fR] [\fB\-\-event\fR] [\fB\-\-metadata\fR] [\fB\-\-idempotency\-key\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-api\-key\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIQUERY\fR> 
+.SH DESCRIPTION
+Create a monitor
+.SH OPTIONS
+.TP
+\fB\-\-name\fR \fI<NAME>\fR
+A name for the monitor
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-\-max\-results\fR \fI<MAX_RESULTS>\fR
+Results a run returns at most (1\-100, default 10)
+.TP
+\fB\-\-include\-domain\fR \fI<DOMAIN>\fR
+Only results on these sites. Repeatable, or a comma list
+.TP
+\fB\-\-exclude\-domain\fR \fI<DOMAIN>\fR
+Never results on these sites. Repeatable, or a comma list
+.TP
+\fB\-\-text\fR
+Also return each result\*(Aqs page text (first 6,000 characters, kept 3 days)
+.TP
+\fB\-\-every\fR \fI<INTERVAL>\fR
+Run at this interval, from 1h to 90d (e.g. 6h, 1d, 7d)
+.TP
+\fB\-\-cron\fR \fI<EXPR>\fR
+Run on this five\-field cron expression, at most hourly (e.g. "0 9 * * 1\-5")
+.TP
+\fB\-\-timezone\fR \fI<TZ>\fR
+IANA time zone for \-\-cron (default UTC)
+.TP
+\fB\-\-once\fR \fI<WHEN>\fR
+Run once: "now", a delay such as 2h, or a timestamp such as 2026\-12\-01T12:00:00Z
+.TP
+\fB\-\-webhook\fR \fI<URL>\fR
+Send events to this public HTTPS address
+.TP
+\fB\-\-event\fR \fI<EVENT>\fR
+Webhook events to send (default: the monitor.* and monitor.run.* events, monitor.result.found and monitor.result.changed, and monitor.page.changed once a page is attached; listing events sends only those). Repeatable, or a comma list
+.TP
+\fB\-\-metadata\fR \fI<KEY=VALUE>\fR
+Your own tag, echoed in every webhook (key=value, repeatable)
+.TP
+\fB\-\-idempotency\-key\fR \fI<KEY>\fR
+Make a retry safe: within 24 hours the same key and body return the monitor the first call created
+.TP
+\fB\-p\fR, \fB\-\-pretty\fR
+Pretty\-print output for humans instead of YAML
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key (overrides stored key)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIQUERY\fR>
+The topic in plain words, e.g. "new open\-weights LLM releases"
+.SH EXTRA
+.nf
+The monitor starts empty: it matches only pages crawled after it is created.
+Without a schedule, runs happen only with `keenable monitors trigger`.
+The answer carries webhook.secret (whsec_...) once: store it to check signatures.
+
+Examples:
+  keenable monitors create "new open\-weights LLM releases" \-\-every 1d
+  keenable monitors create "Series A rounds in robotics" \-\-cron "0 9 * * 1\-5" \-\-timezone Europe/Paris
+  keenable monitors create "Rust releases" \-\-include\-domain blog.rust\-lang.org \-\-max\-results 5
+  keenable monitors create "CVE in OpenSSL" \-\-webhook https://example.com/hook      Each result as it is found
+  keenable monitors create "q" \-\-idempotency\-key run\-42      Safe to retry: the same key returns the same monitor
+.fi

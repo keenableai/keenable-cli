@@ -1,0 +1,55 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-monitors-list 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-monitors\-list \- List your organization\*(Aqs monitors, newest first
+.SH SYNOPSIS
+\fBkeenable monitors list\fR [\fB\-\-status\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-name\fR] [\fB\-\-limit\fR] [\fB\-\-cursor\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-api\-key\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+List your organization\*(Aqs monitors, newest first
+.SH OPTIONS
+.TP
+\fB\-\-status\fR \fI<STATUS>\fR
+Only monitors with this status
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+active
+.IP \(bu 2
+paused
+.IP \(bu 2
+disabled
+.IP \(bu 2
+completed
+.RE
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-\-name\fR \fI<NAME>\fR
+Only monitors whose name contains this
+.TP
+\fB\-\-limit\fR \fI<LIMIT>\fR
+How many to return (1\-100, default 50)
+.TP
+\fB\-\-cursor\fR \fI<CURSOR>\fR
+next_cursor of the previous page
+.TP
+\fB\-p\fR, \fB\-\-pretty\fR
+Pretty\-print output for humans instead of YAML
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key (overrides stored key)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH EXTRA
+.nf
+Examples:
+  keenable monitors list
+  keenable monitors list \-\-status active \-p
+  keenable monitors list \-\-name robotics \-\-limit 5
+.fi
