@@ -58,6 +58,8 @@ jobs:
         run: command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit --locked
       - name: audit
         run: cargo audit
+      - name: release script tests
+        run: bash tools/test-release-tap-pr.sh
 
   # Line coverage of the Rust tests plus the offline e2e tests (marker
   # `offline`: configure-mcp, reset, config, help; no key, no network), which
