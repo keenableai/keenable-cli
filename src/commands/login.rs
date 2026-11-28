@@ -22,11 +22,23 @@ const LEGACY_AGENT_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:agent_co
 const SLOW_DOWN_STEP_SECS: u64 = 5;
 const MAX_SERVER_ERROR_RETRIES: u32 = 3;
 const EXPIRED_MESSAGE: &str = "Code expired. Please run `keenable login` again.";
+/// `login --complete` doesn't know when its code was issued, so it waits at
+/// most the default code lifetime: a code is never valid longer than that
+/// after `--non-interactive` printed it, unless the server set a longer one.
+const COMPLETE_MAX_WAIT_SECS: u64 = 600;
+/// `login --complete` gives up after this many polls in a row that got no
+/// HTTP answer: an agent waits on the command, so a dead network must fail
+/// (exit 7) instead of holding it for the code's whole lifetime.
+const MAX_TRANSPORT_ERRORS: u32 = 3;
+const DEFAULT_EXPIRES_IN: u64 = 600;
+const DEFAULT_INTERVAL: u64 = 5;
 
 struct DeviceCode {
     device_code: String,
     user_code: String,
     verification_uri: String,
+    /// The link with the code already in it (RFC 8628), when the server sends one.
+    verification_uri_complete: Option<String>,
     expires_in: u64,
     interval: u64,
 }
@@ -85,6 +97,54 @@ fn is_web_link(link: &str) -> bool {
     }
 }
 
+/// The sign-in link to show: `verification_uri_complete` when it is a web
+/// link (it already carries the code), else `verification_uri`. None when
+/// neither is a web link: a link from the server is never handed on unless
+/// it is a web page.
+fn browser_url(code: &DeviceCode) -> Option<String> {
+    code.verification_uri_complete
+        .iter()
+        .chain(std::iter::once(&code.verification_uri))
+        .map(|link| crate::ui::one_line(link))
+        .find(|link| is_web_link(link))
+}
+
+/// The command that finishes a `--non-interactive` login, as argv.
+fn next_step(device_code: &str) -> Vec<String> {
+    ["keenable", "login", "--complete", device_code]
+        .map(String::from)
+        .to_vec()
+}
+
+/// What `login --non-interactive` prints: everything an agent needs to show
+/// the person the link and code, and the command that collects the key.
+/// Err (the reason) when the server's sign-in link is not a web page.
+fn handshake_json(code: &DeviceCode) -> Result<serde_json::Value, &'static str> {
+    let browser_url = browser_url(code).ok_or(NOT_A_WEB_LINK)?;
+    Ok(serde_json::json!({
+        "browser_url": browser_url,
+        "verification_code": code.user_code,
+        "expires_in": code.expires_in,
+        "interval": code.interval,
+        "next_step": next_step(&code.device_code),
+    }))
+}
+
+const NOT_A_WEB_LINK: &str = "The server sent a sign-in link that is not a web page; not using it";
+const USE_A_KEY_HINT: &str =
+    "Save a key from https://keenable.ai/console instead: keenable login --api-key -";
+
+const LOGIN_FAILED: &str = "Login failed";
+
+/// A failed login as an error with a message: `Login failed: <why>`.
+fn login_failed(why: impl Into<String>) -> ApiError {
+    ApiError {
+        error: LOGIN_FAILED.into(),
+        message: Some(why.into()),
+        ..Default::default()
+    }
+}
+
 fn login_error(msg: impl Into<String>) -> ApiError {
     ApiError {
         error: msg.into(),
@@ -107,15 +167,18 @@ async fn request_code(client: &Client, label: &str) -> Result<DeviceCode, Box<Ap
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        let detail = serde_json::from_str::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|v| error_detail(&v))
-            .unwrap_or(body);
-        return Err(Box::new(ApiError {
+        let parsed = serde_json::from_str::<serde_json::Value>(&body).ok();
+        let detail = parsed.as_ref().and_then(error_detail).unwrap_or(body);
+        let err = ApiError {
             status: status.as_u16(),
             error: format!("HTTP {}", status),
             message: Some(detail),
             ..Default::default()
+        };
+        // `type` and `code` for `--non-interactive`'s JSON error and exit code.
+        return Err(Box::new(match parsed {
+            Some(v) => err.with_v1_fields(&v),
+            None => err,
         }));
     }
 
@@ -138,16 +201,24 @@ async fn request_code(client: &Client, label: &str) -> Result<DeviceCode, Box<Ap
             .as_str()
             .ok_or_else(|| login_error("Missing verification_uri"))?
             .to_string(),
-        expires_in: data["expires_in"].as_u64().unwrap_or(600),
-        interval: data["interval"].as_u64().unwrap_or(5),
+        verification_uri_complete: data["verification_uri_complete"]
+            .as_str()
+            .map(str::to_string),
+        expires_in: data["expires_in"].as_u64().unwrap_or(DEFAULT_EXPIRES_IN),
+        interval: data["interval"].as_u64().unwrap_or(DEFAULT_INTERVAL),
     })
 }
 
 #[derive(Debug, PartialEq)]
 enum PollStep {
     Done(String),
-    Wait { interval: u64, next_wait: u64 },
+    Wait {
+        interval: u64,
+        next_wait: u64,
+    },
     UseLegacyGrant,
+    /// The code expired (or the server never issued it).
+    Expired,
     Fail(String),
 }
 
@@ -268,23 +339,86 @@ fn classify_poll(
             }
         }
         Some("access_denied") => PollStep::Fail("Authorization was denied.".to_string()),
-        Some("expired_token") => PollStep::Fail(EXPIRED_MESSAGE.to_string()),
+        Some("expired_token") => PollStep::Expired,
         Some(e) => PollStep::Fail(unknown_error_message(e, body)),
         None => keep,
     }
 }
 
+/// How `poll_for_token` runs: for the interactive `keenable login`, or for
+/// `keenable login --complete`, which an agent runs after the person
+/// approved (or while they do).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PollMode {
+    Interactive,
+    Complete,
+}
+
+impl PollMode {
+    /// The first poll: the interactive flow just showed the code, so it
+    /// waits one interval; `--complete` runs later and asks at once.
+    fn first_wait(self, interval: u64) -> u64 {
+        match self {
+            PollMode::Interactive => interval,
+            PollMode::Complete => 0,
+        }
+    }
+
+    /// Polls in a row without an HTTP answer before giving up. The
+    /// interactive flow keeps polling: the person is mid-authorization in
+    /// the browser, and a dropped poll must not abort the whole flow.
+    fn max_transport_errors(self) -> Option<u32> {
+        match self {
+            PollMode::Interactive => None,
+            PollMode::Complete => Some(MAX_TRANSPORT_ERRORS),
+        }
+    }
+
+    /// The message when the server says the code expired.
+    fn expired_message(self) -> &'static str {
+        match self {
+            PollMode::Interactive => EXPIRED_MESSAGE,
+            PollMode::Complete => "The device code expired, or Keenable never issued it.",
+        }
+    }
+
+    /// The message when the wait ran out before the server answered.
+    fn timeout_message(self) -> &'static str {
+        match self {
+            PollMode::Interactive => EXPIRED_MESSAGE,
+            PollMode::Complete => "No approval within 10 minutes. The device code has expired.",
+        }
+    }
+}
+
+/// Poll until the person approves and the server returns the key. A failure
+/// is a `Login failed` error with the reason (plus the server's `type`,
+/// `code`, `fix` and `docs_url` when it sent them), or, for `--complete`, a
+/// transport error when the network stays down.
 async fn poll_for_token(
     client: &Client,
     device_code: &str,
     interval: u64,
     expires_in: u64,
-) -> Result<String, String> {
+    mode: PollMode,
+) -> Result<String, Box<ApiError>> {
     let deadline = std::time::Instant::now() + Duration::from_secs(expires_in);
     let mut interval = interval.max(1); // a server-sent 0 must not busy-poll
-    let mut next_wait = interval;
+    let mut next_wait = mode.first_wait(interval);
     let mut legacy = false;
     let mut server_errors = 0;
+    let mut transport_errors = 0;
+
+    let failed = |why: &str, status: u16, body: Option<&serde_json::Value>| {
+        let err = ApiError {
+            status,
+            ..login_failed(why)
+        };
+        Box::new(match body {
+            Some(body) => err.with_v1_fields(body),
+            None => err,
+        })
+    };
 
     loop {
         // A server-sent Retry-After must not keep login waiting past the code's lifetime.
@@ -293,7 +427,7 @@ async fn poll_for_token(
             Some(wait) => tokio::time::sleep(wait).await,
             None => {
                 tokio::time::sleep(remaining).await;
-                return Err(EXPIRED_MESSAGE.to_string());
+                return Err(failed(mode.timeout_message(), 0, None));
             }
         }
         next_wait = interval;
@@ -312,8 +446,7 @@ async fn poll_for_token(
             })
         };
 
-        // The user is mid-authorization in the browser; a dropped poll must
-        // not abort the whole flow — keep polling until the code expires.
+        // A dropped poll keeps polling (see `PollMode::max_transport_errors`).
         let resp = match client
             .post(api_url("/v1/auth/agent/token"))
             .json(&payload)
@@ -321,8 +454,19 @@ async fn poll_for_token(
             .send()
             .await
         {
-            Ok(r) => r,
-            Err(_) => continue,
+            Ok(r) => {
+                transport_errors = 0;
+                r
+            }
+            Err(e) => {
+                transport_errors += 1;
+                match mode.max_transport_errors() {
+                    Some(max) if transport_errors >= max => {
+                        return Err(Box::new(ApiError::from_transport(&e)));
+                    }
+                    _ => continue,
+                }
+            }
         };
 
         let status = resp.status().as_u16();
@@ -335,7 +479,9 @@ async fn poll_for_token(
 
         // A backend that keeps failing must not hang login until the code expires.
         match server_error_failure(status, body.as_ref()) {
-            Some(message) if server_errors >= MAX_SERVER_ERROR_RETRIES => return Err(message),
+            Some(message) if server_errors >= MAX_SERVER_ERROR_RETRIES => {
+                return Err(failed(&message, status, body.as_ref()));
+            }
             Some(_) => server_errors += 1,
             None => server_errors = 0,
         }
@@ -354,8 +500,14 @@ async fn poll_for_token(
                 legacy = true;
                 next_wait = 0;
             }
-            PollStep::UseLegacyGrant => return Err(grant_rejected_message(body.as_ref())),
-            PollStep::Fail(message) => return Err(message),
+            PollStep::UseLegacyGrant => {
+                let message = grant_rejected_message(body.as_ref());
+                return Err(failed(&message, status, body.as_ref()));
+            }
+            PollStep::Expired => {
+                return Err(failed(mode.expired_message(), status, body.as_ref()));
+            }
+            PollStep::Fail(message) => return Err(failed(&message, status, body.as_ref())),
         }
     }
 }
@@ -460,8 +612,8 @@ pub async fn login(api_key: Option<&str>) {
     // or an app URL scheme.
     let link = ui::one_line(&code.verification_uri);
     if !is_web_link(&link) {
-        ui::error("The server sent a sign-in link that is not a web page; not using it");
-        ui::hint("Save a key from https://keenable.ai/console instead: keenable login --api-key -");
+        ui::error(NOT_A_WEB_LINK);
+        ui::hint(USE_A_KEY_HINT);
         eprintln!();
         std::process::exit(1);
     }
@@ -472,15 +624,26 @@ pub async fn login(api_key: Option<&str>) {
         link.cyan(),
         ui::one_line(&code.user_code).yellow().bold()
     ));
+    // Not switched on by itself: agents that run `keenable login` today and
+    // wait for it must keep getting the blocking flow.
+    if !std::io::stdin().is_terminal() {
+        ui::sub_hint(AGENT_FLOW_HINT);
+    }
 
     // Step 3: Poll for approval
     let step_lines = ui::step("Waiting for approval...");
-    let api_key = match poll_for_token(&client, &code.device_code, code.interval, code.expires_in)
-        .await
+    let api_key = match poll_for_token(
+        &client,
+        &code.device_code,
+        code.interval,
+        code.expires_in,
+        PollMode::Interactive,
+    )
+    .await
     {
         Ok(key) => key,
         Err(e) => {
-            ui::error(&ui::printable(&e));
+            ui::error(&ui::printable(e.message.as_deref().unwrap_or(&e.error)));
             ui::hint(
                 "Run keenable login again, or save a key from https://keenable.ai/console with: keenable login --api-key -",
             );
@@ -496,6 +659,150 @@ pub async fn login(api_key: Option<&str>) {
     ui::success("Logged in");
 
     ui::hint(&format!("Next: {}", "keenable configure-mcp".cyan()));
+    eprintln!();
+}
+
+const AGENT_FLOW_HINT: &str = "Agents: keenable login --non-interactive prints the code as JSON and exits; then run keenable login --complete <code>";
+const NEW_CODE_HINT: &str = "Run keenable login --non-interactive for a new code, or save a key from https://keenable.ai/console with: keenable login --api-key -";
+
+/// The JSON error `--non-interactive` and `--complete` print: the keys of
+/// search's YAML errors (`error`, `type`, `code`, `message`, `fix`, ...,
+/// `cause`) plus `hint`.
+fn agent_error_json(err: &ApiError, hint: &str) -> serde_json::Value {
+    let mut out = err.to_yaml_value();
+    if let serde_json::Value::Object(map) = &mut out {
+        map.insert("hint".into(), hint.into());
+    }
+    out
+}
+
+/// Print one line of JSON on stdout.
+fn print_json_line(value: &serde_json::Value) {
+    crate::ui::stdout(&format!("{value}\n"));
+}
+
+/// Fail an agent-mode login: the JSON error on stdout, a one-line `error:`
+/// summary on stderr, and exit with `exit`.
+fn exit_agent_error(err: &ApiError, hint: &str, exit: i32) -> ! {
+    print_json_line(&agent_error_json(err, hint));
+    crate::ui::error_line(&err.display());
+    std::process::exit(exit);
+}
+
+/// An invalid `KEENABLE_API_URL`, for `--non-interactive` / `--complete`:
+/// the error as JSON, like their other failures.
+pub fn exit_invalid_api_base_json(msg: &str) -> ! {
+    let err = ApiError {
+        error: format!("Invalid {API_URL_ENV}"),
+        message: Some(msg.to_string()),
+        ..Default::default()
+    };
+    let hint = format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}.");
+    exit_agent_error(&err, &hint, 1)
+}
+
+/// The local checks both agent steps run before any request, reported as
+/// JSON: a bad SSL_CERT_FILE (not a network blip), a config.json that
+/// can't be written (so no key is provisioned that can't be saved). Returns
+/// the HTTP client.
+fn agent_preflight() -> Client {
+    if let Err(e) = crate::net::check_cert_file() {
+        let err = ApiError::from(e);
+        let hint = err.transport_hint.clone().unwrap_or_default();
+        exit_agent_error(&err, &hint, 1);
+    }
+    if let Some(why) = config::config_write_error() {
+        exit_agent_error(&login_failed(why), config::CONFIG_ERROR_HINT, 1);
+    }
+    crate::api::bare_client().unwrap_or_else(|e| {
+        let err = ApiError::from(e);
+        let hint = err.transport_hint.clone().unwrap_or_default();
+        exit_agent_error(&err, &hint, 1)
+    })
+}
+
+/// `keenable login --non-interactive`: step 1 of the agent login. Requests
+/// a device code, prints the link, the code and the command that finishes
+/// the login as one line of JSON, and exits without waiting or opening a
+/// browser.
+pub async fn login_start() {
+    use crate::ui;
+
+    ui::header("keenable login");
+    let client = agent_preflight();
+
+    let label = format!("{}-cli", machine_name());
+    let code = match request_code(&client, &label).await {
+        Ok(c) => c,
+        Err(e) => {
+            let hint = e
+                .transport_hint
+                .clone()
+                .unwrap_or_else(|| format!("Try again later. {USE_A_KEY_HINT}"));
+            exit_agent_error(&e, &hint, e.exit_code());
+        }
+    };
+    let handshake = match handshake_json(&code) {
+        Ok(h) => h,
+        Err(why) => exit_agent_error(&login_failed(why), USE_A_KEY_HINT, 1),
+    };
+    print_json_line(&handshake);
+
+    ui::step_done("Requested device code");
+    ui::hint(&format!(
+        "Open {} and enter code {}, then run: keenable login --complete {}",
+        handshake["browser_url"].as_str().unwrap_or_default(),
+        ui::one_line(&code.user_code),
+        ui::one_line(&code.device_code)
+    ));
+    eprintln!();
+}
+
+/// `keenable login --complete <DEVICE_CODE>`: step 2 of the agent login.
+/// Polls until the person approves (at most 10 minutes), saves the key
+/// like the interactive flow, and prints `{"ok":true}`.
+pub async fn login_complete(device_code: &str) {
+    use crate::ui;
+
+    ui::header("keenable login");
+    let device_code = device_code.trim();
+    if device_code.is_empty() {
+        exit_agent_error(
+            &login_failed("The device code is empty"),
+            "Pass the device code from the next_step that keenable login --non-interactive printed",
+            1,
+        );
+    }
+    let client = agent_preflight();
+
+    let step_lines = ui::step("Waiting for approval...");
+    let api_key = match poll_for_token(
+        &client,
+        device_code,
+        DEFAULT_INTERVAL,
+        COMPLETE_MAX_WAIT_SECS,
+        PollMode::Complete,
+    )
+    .await
+    {
+        Ok(key) => key,
+        // No HTTP answer: a network error (exit 7) with its own fix.
+        Err(e) if e.transport => {
+            let hint = e.transport_hint.clone().unwrap_or_else(|| {
+                "Check the network, then run the same keenable login --complete again".into()
+            });
+            exit_agent_error(&e, &hint, e.exit_code());
+        }
+        Err(e) => exit_agent_error(&e, NEW_CODE_HINT, 1),
+    };
+    ui::step_done_replace("Approved", step_lines);
+
+    // Saved and the daemon restarted exactly as the interactive flow does.
+    save_key(&api_key);
+    daemon::kill_daemon();
+    print_json_line(&serde_json::json!({ "ok": true }));
+    ui::success("Logged in");
+    ui::hint(&format!("Next: {}", "keenable configure-mcp --all".cyan()));
     eprintln!();
 }
 
@@ -578,6 +885,108 @@ mod tests {
     }
     use serde_json::json;
 
+    fn device_code(uri: &str, complete: Option<&str>) -> DeviceCode {
+        DeviceCode {
+            device_code: "dev_123".into(),
+            user_code: "ABCD-EFGH".into(),
+            verification_uri: uri.into(),
+            verification_uri_complete: complete.map(String::from),
+            expires_in: 600,
+            interval: 5,
+        }
+    }
+
+    #[test]
+    fn next_step_is_the_complete_command_with_the_device_code() {
+        assert_eq!(
+            next_step("dev_123"),
+            ["keenable", "login", "--complete", "dev_123"]
+        );
+    }
+
+    #[test]
+    fn handshake_has_the_link_code_timing_and_next_step() {
+        let code = device_code(
+            "https://app.keenable.ai/link",
+            Some("https://app.keenable.ai/link?code=ABCD-EFGH"),
+        );
+        let v = handshake_json(&code).unwrap();
+        assert_eq!(
+            v.to_string(),
+            r#"{"browser_url":"https://app.keenable.ai/link?code=ABCD-EFGH","verification_code":"ABCD-EFGH","expires_in":600,"interval":5,"next_step":["keenable","login","--complete","dev_123"]}"#
+        );
+    }
+
+    #[test]
+    fn handshake_falls_back_to_verification_uri() {
+        let link = "https://app.keenable.ai/link";
+        for complete in [
+            None,
+            Some("file:///etc/passwd"),
+            Some("http://keenable.ai/x"),
+        ] {
+            let v = handshake_json(&device_code(link, complete)).unwrap();
+            assert_eq!(v["browser_url"], link, "{complete:?}");
+        }
+        let local = "http://127.0.0.1:3000/link";
+        assert_eq!(
+            handshake_json(&device_code(local, None)).unwrap()["browser_url"],
+            local
+        );
+    }
+
+    #[test]
+    fn handshake_refuses_a_link_that_is_not_a_web_page() {
+        for (uri, complete) in [
+            ("http://app.keenable.ai/link", None),
+            ("file:///etc/passwd", None),
+            ("javascript:alert(1)", Some("ms-msdt:/id")),
+            (
+                "http://app.keenable.ai/link",
+                Some("http://app.keenable.ai/link?code=X"),
+            ),
+        ] {
+            assert_eq!(
+                handshake_json(&device_code(uri, complete)),
+                Err(NOT_A_WEB_LINK),
+                "{uri}"
+            );
+        }
+    }
+
+    #[test]
+    fn browser_url_drops_control_characters() {
+        let code = device_code("https://app.keenable.ai/link\u{1b}]0;x\u{7}", None);
+        let link = browser_url(&code).unwrap();
+        assert!(!link.chars().any(char::is_control), "{link:?}");
+    }
+
+    #[test]
+    fn agent_errors_use_the_yaml_error_keys_plus_hint() {
+        let err = login_failed("Authorization was denied.").with_v1_fields(&json!({
+            "code": "device_code_denied",
+            "type": "invalid_request_error",
+        }));
+        assert_eq!(
+            agent_error_json(&err, "Run it again").to_string(),
+            r#"{"error":"Login failed","type":"invalid_request_error","code":"device_code_denied","message":"Authorization was denied.","hint":"Run it again"}"#
+        );
+    }
+
+    #[test]
+    fn complete_asks_at_once_and_stops_on_a_dead_network() {
+        assert_eq!(PollMode::Interactive.first_wait(5), 5);
+        assert_eq!(PollMode::Complete.first_wait(5), 0);
+        assert_eq!(PollMode::Interactive.max_transport_errors(), None);
+        assert_eq!(
+            PollMode::Complete.max_transport_errors(),
+            Some(MAX_TRANSPORT_ERRORS)
+        );
+        // The interactive flow keeps its messages.
+        assert_eq!(PollMode::Interactive.expired_message(), EXPIRED_MESSAGE);
+        assert_eq!(PollMode::Interactive.timeout_message(), EXPIRED_MESSAGE);
+    }
+
     fn wait(interval: u64, next_wait: u64) -> PollStep {
         PollStep::Wait {
             interval,
@@ -643,7 +1052,7 @@ mod tests {
         for status in [200, 400] {
             assert_eq!(
                 classify_poll(status, None, Some(&json!({"error": "expired_token"})), 5),
-                PollStep::Fail(EXPIRED_MESSAGE.into())
+                PollStep::Expired
             );
             assert_eq!(
                 classify_poll(status, None, Some(&json!({"error": "access_denied"})), 5),

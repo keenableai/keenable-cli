@@ -25,6 +25,12 @@ that heading into the version number.
   `--max-age-hours`, not just `0` (#145).
 - **Breaking:** `keenable config` exits 2 (a usage error) instead of 1 for an
   unknown key or a value that isn't allowed.
+- `keenable login --non-interactive` and `keenable login --complete <DEVICE_CODE>`
+  log an agent in in two steps: the first prints the sign-in link, the code
+  and the next command as one line of JSON and exits; the second waits for the
+  approval, saves the key and prints `{"ok":true}`. Failures are a JSON error
+  on stdout. Plain `keenable login` is unchanged, and points at the two-step
+  flow on stderr when stdin isn't a terminal.
 - The CLI is now MIT licensed. `--help` links to the docs and the issue
   tracker, and the top-level help shows `fetch` and `monitors`.
 

@@ -234,8 +234,18 @@ keenable login                          # Device-code login (opens browser)
 printenv KEENABLE_API_KEY | keenable login --api-key -
                                         # Save a key from stdin (CI, servers)
 keenable login --api-key <KEY>          # Save API key directly
+keenable login --non-interactive        # Agents, step 1: print the link and code as JSON, exit
+keenable login --complete <DEVICE_CODE> # Agents, step 2: wait for approval, save the key
 keenable logout                         # Remove the key for the current API address
 ```
+
+Agents that can't keep one command running while a person approves can log in in two steps (next release). `keenable login --non-interactive` requests a device code, prints one line of JSON on stdout and exits without opening a browser:
+
+```json
+{"browser_url":"https://app.keenable.ai/link?code=ABCD-EFGH","verification_code":"ABCD-EFGH","expires_in":600,"interval":5,"next_step":["keenable","login","--complete","<DEVICE_CODE>"]}
+```
+
+Show the person `browser_url` and `verification_code`, then run `next_step`. `keenable login --complete <DEVICE_CODE>` waits for the approval (at most 10 minutes), saves the key like `keenable login` and prints `{"ok":true}`. The device code is short-lived (`expires_in` seconds) and single-use. On failure, both steps print a JSON error with `error`, `message` and `hint` (plus `type`, `code`, `fix` and `docs_url` when the API sent them) on stdout and an `error: …` line on stderr, and exit 1 for an expired, denied or invalid code or a local error, 7 for a network error. `--non-interactive` also exits 4, 8 or 9 when the API refuses the code request (rate limited, invalid request, server error). Plain `keenable login` still waits for the approval in one command; when stdin isn't a terminal, it points at the two-step flow on stderr.
 
 Prefer `--api-key -`: a key passed as an argument is visible to other processes on the machine and lands in shell history. The key is stored in `~/.keenable/config.json` (mode 0600, in a 0700 directory). `configure-mcp` also writes it into each configured client's MCP config; `logout` lists those clients, and `keenable reset --all` removes it from them.
 

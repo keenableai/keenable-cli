@@ -86,17 +86,20 @@ fn parse_config_for_write(content: Option<&str>) -> Result<Value, String> {
     }
 }
 
-fn read_config_for_write() -> Value {
+/// config.json parsed for a read-modify-write, or `(path, reason)` when a
+/// write must not go ahead.
+fn load_config_for_write() -> Result<Value, (PathBuf, String)> {
     let path = config_file();
     let content = match fs::read_to_string(&path) {
         Ok(c) => Some(c),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => exit_config_error(&path, &format!("it could not be read ({e})")),
+        Err(e) => return Err((path, format!("it could not be read ({e})"))),
     };
-    match parse_config_for_write(content.as_deref()) {
-        Ok(v) => v,
-        Err(why) => exit_config_error(&path, &why),
-    }
+    parse_config_for_write(content.as_deref()).map_err(|why| (path, why))
+}
+
+fn read_config_for_write() -> Value {
+    load_config_for_write().unwrap_or_else(|(path, why)| exit_config_error(&path, &why))
 }
 
 /// Exit 1 now if a later write to config.json would be refused, before a
@@ -105,9 +108,24 @@ pub fn ensure_config_writable() {
     read_config_for_write();
 }
 
+/// Like `ensure_config_writable`, for callers that report the error
+/// themselves (`login --non-interactive` / `--complete` print it as JSON):
+/// the message `ensure_config_writable` would print, or None.
+pub fn config_write_error() -> Option<String> {
+    load_config_for_write()
+        .err()
+        .map(|(path, why)| config_error_message(&path, &why))
+}
+
+pub const CONFIG_ERROR_HINT: &str = "Fix the file, or delete it and run keenable login again.";
+
+fn config_error_message(path: &Path, why: &str) -> String {
+    format!("Not changing {}: {}", path.display(), why)
+}
+
 fn exit_config_error(path: &Path, why: &str) -> ! {
-    crate::ui::error(&format!("Not changing {}: {}", path.display(), why));
-    crate::ui::hint("Fix the file, or delete it and run keenable login again.");
+    crate::ui::error(&config_error_message(path, why));
+    crate::ui::hint(CONFIG_ERROR_HINT);
     eprintln!();
     std::process::exit(1);
 }

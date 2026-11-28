@@ -72,12 +72,22 @@ enum ConfigAction {
 enum Commands {
     /// Authenticate with Keenable and provision an API key
     #[command(
-        after_help = "Agent-friendly device flow: shows a code for the user to approve.\nWorks on local machines, remote servers, and agent environments.\n\nWith --api-key, saves the key directly (useful for CI and servers).\n\nAfter login, run: keenable configure-mcp --all\n\nExamples:\n  keenable login                             Device flow (agent-friendly)\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                             Save a key from stdin (stays out of\n                                             the process list and shell history)\n  keenable login --api-key \"$KEY\"            Save API key directly (visible to other\n                                             processes; an empty key is refused, exit 1)\n  keenable login -v                          Show proxy, trusted CAs and full errors\n\nBehind a corporate proxy: set HTTPS_PROXY, and SSL_CERT_FILE to your company's CA bundle\nif it inspects TLS."
+        after_help = "Agent-friendly device flow: shows a code for the user to approve.\nWorks on local machines, remote servers, and agent environments.\n\nWith --api-key, saves the key directly (useful for CI and servers).\n\nAgents that can't wait on one command can log in in two steps:\n  1. keenable login --non-interactive prints one line of JSON and exits:\n     {\"browser_url\": ..., \"verification_code\": ..., \"expires_in\": 600, \"interval\": 5,\n      \"next_step\": [\"keenable\", \"login\", \"--complete\", \"<DEVICE_CODE>\"]}\n     Show the person browser_url and verification_code.\n  2. Run next_step: it waits (up to 10 minutes) for the approval, saves the key\n     and prints {\"ok\":true}.\n  The device code is short-lived (expires_in seconds) and single-use: a code that\n  expired or was already used needs a new --non-interactive.\n  On failure, both steps print a JSON error ({\"error\", \"message\", \"hint\", ...}) on\n  stdout and a one-line summary on stderr. Exit codes: 1 expired, denied or invalid\n  code, or a local error; 7 network; --non-interactive also exits 4 rate limited,\n  8 invalid request or 9 server error when the API refuses the code request.\n\nAfter login, run: keenable configure-mcp --all\n\nExamples:\n  keenable login                             Device flow (agent-friendly)\n  keenable login --non-interactive           Agent step 1: print the link and code as JSON\n  keenable login --complete <DEVICE_CODE>    Agent step 2: wait for approval, save the key\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                             Save a key from stdin (stays out of\n                                             the process list and shell history)\n  keenable login --api-key \"$KEY\"            Save API key directly (visible to other\n                                             processes; an empty key is refused, exit 1)\n  keenable login -v                          Show proxy, trusted CAs and full errors\n\nBehind a corporate proxy: set HTTPS_PROXY, and SSL_CERT_FILE to your company's CA bundle\nif it inspects TLS."
     )]
     Login {
         /// API key to save directly (skips browser login); `-` reads it from stdin
         #[arg(long = "api-key")]
         api_key: Option<String>,
+        /// Request a device code, print it as one line of JSON and exit (agent step 1)
+        #[arg(long = "non-interactive", conflicts_with_all = ["api_key", "complete"])]
+        non_interactive: bool,
+        /// Wait for approval of this device code and save the key (agent step 2)
+        #[arg(
+            long = "complete",
+            value_name = "DEVICE_CODE",
+            conflicts_with = "api_key"
+        )]
+        complete: Option<String>,
     },
 
     /// Remove stored credentials and API key
@@ -722,6 +732,16 @@ fn check_api_base(command: &Commands) {
         Commands::Search(args) => !args.pretty,
         Commands::Fetch { pretty, .. } => !*pretty,
         Commands::Monitors(args) => !args.pretty,
+        Commands::Login {
+            non_interactive,
+            complete,
+            ..
+        } if *non_interactive || complete.is_some() => {
+            if let Err(msg) = api::resolved_api_base() {
+                commands::login::exit_invalid_api_base_json(msg);
+            }
+            return;
+        }
         Commands::Login { .. } | Commands::ConfigureMcp { .. } | Commands::Daemon => false,
         _ => return,
     };
@@ -759,6 +779,12 @@ async fn run() {
         Commands::Search(args) => args.pretty,
         Commands::Fetch { pretty, .. } => *pretty,
         Commands::Monitors(args) => args.pretty,
+        // The agent login steps: their output is for a program.
+        Commands::Login {
+            non_interactive,
+            complete,
+            ..
+        } if *non_interactive || complete.is_some() => false,
         Commands::Daemon | Commands::Update => false,
         _ => true,
     };
@@ -766,7 +792,19 @@ async fn run() {
         wants_update_check.then(|| tokio::spawn(async { update::check_for_update().await }));
 
     match cli.command {
-        Commands::Login { api_key } => {
+        Commands::Login {
+            non_interactive: true,
+            ..
+        } => {
+            commands::login::login_start().await;
+        }
+        Commands::Login {
+            complete: Some(device_code),
+            ..
+        } => {
+            commands::login::login_complete(&device_code).await;
+        }
+        Commands::Login { api_key, .. } => {
             commands::login::login(api_key.as_deref()).await;
         }
         Commands::Logout => {
