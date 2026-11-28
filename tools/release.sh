@@ -156,6 +156,18 @@ gh pr merge "$pr" --repo "$repo" --squash --delete-branch --match-head-commit "$
 log "waiting for the dist release of v$next"
 seen=0
 asked=""
+# Make an approval hard to miss: open the page and, on macOS, notify.
+# RELEASE_NO_OPEN=1 only prints the link.
+ask_approval() { # <url> <what>
+  log "your approval: $2 -> $1 (Review deployments, approve)"
+  [ "${RELEASE_NO_OPEN:-}" = 1 ] && return 0
+  if [ "$(uname)" = Darwin ]; then
+    open "$1" >/dev/null 2>&1 || true
+    osascript -e "display notification \"$2\" with title \"keenable-cli v$next waits for your approval\"" >/dev/null 2>&1 || true
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$1" >/dev/null 2>&1 || true
+  fi
+}
 merged=$SECONDS # the 15 min "no run appeared" timeout counts from the merge, not script start
 released=0
 for _ in $(seq 1 360); do
@@ -167,15 +179,15 @@ for _ in $(seq 1 360); do
   total=$(jq 'length' <<<"$runs")
   if [ "$total" != 0 ]; then
     seen=1
-    # The GitHub Release and the Homebrew formula each wait for an approval
-    # in the protected `release` environment. Say so once per waiting job.
+    # The GitHub Release and the Homebrew formula wait together for one
+    # approval in the protected `release` environment. Ask once per wait.
     waiting=$(jq -r '[.[] | select(.status == "waiting")][0] // empty | "\(.databaseId) \(.url)"' <<<"$runs")
     if [ -n "$waiting" ]; then
       run_id=${waiting%% *}
-      job=$(gh run view "$run_id" --repo "$repo" --json jobs --jq '[.jobs[] | select(.status == "waiting")][0].name // empty' 2>/dev/null || true)
-      if [ -n "$job" ] && [ "$asked" != "$job" ]; then
-        log "approve the release environment for '$job': ${waiting#* }"
-        asked=$job
+      jobs=$(gh run view "$run_id" --repo "$repo" --json jobs --jq '[.jobs[] | select(.status == "waiting") | .name] | join(" + ")' 2>/dev/null || true)
+      if [ -n "$jobs" ] && [ "$asked" != "$jobs" ]; then
+        ask_approval "${waiting#* }" "publish v$next ($jobs)"
+        asked=$jobs
       fi
     fi
     # Every run finished and none succeeded (failed, cancelled, timed out).

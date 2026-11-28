@@ -1,5 +1,15 @@
 # Release Process
 
+## TL;DR
+
+```bash
+tools/release.sh patch      # or minor (new features, or breaking: we stay below 1.0.0), or major
+```
+
+It prints the next version and asks once. Then it runs on its own. **One approval:** when the release is built, your browser opens the run page (and macOS shows a notification): click **Review deployments → Approve**. That publishes the GitHub Release and the Homebrew formula; the script then lands the Homebrew tap PR and prints where the release is. Users upgrade with `keenable update` or `brew update && brew upgrade keenable-cli`.
+
+Don't use the **Release build (runs from the tag)** workflow's Run button to release: it only re-runs a release that failed, by tag.
+
 ## Cutting a release (automated)
 
 One command, from any machine with `gh` logged in:
@@ -10,7 +20,7 @@ tools/release.sh patch      # or minor, major, or an exact version like 0.6.0
 
 It runs the **Cut release** workflow (bumps `Cargo.toml` + `Cargo.lock` on a `release/vX.Y.Z` branch and runs CI), opens the PR as you, waits for checks and the Qodo approval, squash-merges it, and waits for the release. The push to `main` tags `vX.Y.Z` and dispatches the release workflow below on that tag.
 
-**You approve twice while it waits.** The release workflow's `host` job (the GitHub Release) and its `publish-homebrew-formula` job each wait for an approval in the protected `release` environment (reviewers: KGKallasmaa, ilya-bogin-keenable). The script prints the run link each time; approve on that page ("Review deployments").
+**You approve once while it waits.** The release workflow's `host` job (the GitHub Release) and its `publish-homebrew-formula` job both use the protected `release` environment (reviewers: KGKallasmaa, ilya-bogin-keenable) and wait for it at the same moment, so one approval covers both. The script opens the run page in your browser (and notifies on macOS); `RELEASE_NO_OPEN=1` only prints the link.
 
 **Homebrew goes through a tap PR.** The tap's `main` takes changes only through an approved PR (org ruleset `require-bridge-approval`), so the formula job pushes the new formula to a `keenable-cli-vX.Y.Z` branch on `keenableai/homebrew-tap`, and the script opens the tap PR as you, waits for its approval (keenable-review approves it) and squash-merges it. If the script stopped before that, run `tools/release-tap-pr.sh X.Y.Z`: it does the same for that version (it only merges a PR from the tap's own branch whose head commit changes nothing but `Formula/keenable-cli.rb`). `tools/test-release-tap-pr.sh` tests it against a fake `gh`, in CI's lint job. Users upgrade with `brew update && brew upgrade keenable-cli`. Pass `--yes` to skip the confirmation, `--dry-run` to see the version only.
 

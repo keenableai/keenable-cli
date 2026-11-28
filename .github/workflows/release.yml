@@ -13,7 +13,9 @@
 # Note that the GitHub Release will be created with a generated
 # title/body based on your changelogs.
 
-name: Release
+# Hand-edited name, re-add after `dist generate`. Releases start with
+# tools/release.sh patch|minor|major, never from this workflow's button.
+name: Release build (runs from the tag)
 permissions:
   "contents": "write"
 
@@ -49,7 +51,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag, for example v0.5.1
+        description: "Only to re-run a release that failed: its tag, for example v0.7.1. To make a new release, run tools/release.sh patch|minor|major"
         required: true
         type: string
   push:
@@ -328,9 +330,14 @@ jobs:
           gh release create "${{ needs.plan.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
 
   publish-homebrew-formula:
+    # Hand-edited, re-add after `dist generate`: needs the same jobs as `host`
+    # instead of `host` itself, so both wait for the `release` approval at the
+    # same moment and one click approves both. The formula only goes to a
+    # branch here; tools/release.sh merges the tap PR after the release is out.
     needs:
       - plan
-      - host
+      - build-local-artifacts
+      - build-global-artifacts
     runs-on: "ubuntu-22.04"
     # Hand-added (allow-dirty = ["ci"]), re-add after `dist generate`: the
     # write deploy key for keenableai/homebrew-tap is a secret of the `release`
