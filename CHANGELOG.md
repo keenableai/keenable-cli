@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.7.1 - 2026-11-28
+
 - `keenable search --moderation <moderate|strict>` removes results a safety
   model judges unsafe at that level (#144).
 - Search responses can carry `warnings` (deprecated request parameters). YAML
