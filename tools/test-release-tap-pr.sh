@@ -2,7 +2,7 @@
 # Tests for tools/release-tap-pr.sh against a fake `gh`: canned JSON per call,
 # filtered with the script's own --jq expressions (so the real jq filters
 # run), and a log of every call. Needs bash and jq. Run: tools/test-release-tap-pr.sh
-set -uo pipefail
+set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -32,50 +32,69 @@ esac
 FAKE
 chmod +x "$work/bin/gh"
 
+# Never fall through to a real, logged-in gh: the scenarios must run the fake.
+resolved=$(PATH="$work/bin:$PATH" command -v gh)
+[ "$resolved" = "$work/bin/gh" ] || { echo "setup: gh resolves to $resolved, not the fake" >&2; exit 1; }
+
 fails=0
-# scenario <name> <expected exit 0|1> <expect merge yes|no> <pr_list> <compare> [flag files...]
+fail() { echo "FAIL $1"; fails=$((fails + 1)); }
+
+# scenario <name> <want: merge N | refuse> <pr_list json> <compare json> [flag files...]
 scenario() {
-  local name=$1 want_code=$2 want_merge=$3 list=$4 compare=$5
-  shift 5
+  local name=$1 want=$2 list=$3 compare=$4
+  shift 4
   local dir="$work/$name"
   mkdir -p "$dir"
-  echo "$list" >"$dir/pr_list.json"
-  echo "$compare" >"$dir/compare.json"
-  echo "{\"mergeStateStatus\":\"CLEAN\",\"headRefOid\":\"$sha\"}" >"$dir/pr_view.json"
+  printf '%s\n' "$list" >"$dir/pr_list.json"
+  printf '%s\n' "$compare" >"$dir/compare.json"
+  printf '{"mergeStateStatus":"CLEAN","headRefOid":"%s"}\n' "$sha" >"$dir/pr_view.json"
+  local f
   for f in "$@"; do touch "$dir/$f"; done
   : >"$dir/calls.log"
-  FAKE_DIR=$dir PATH="$work/bin:$PATH" RELEASE_TAP_PAUSE=0 RELEASE_TAP_TRIES=2 \
-    bash "$here/release-tap-pr.sh" 9.9.9 >"$dir/out" 2>&1
-  local code=$?
-  local merged=no
-  grep -q "^pr merge 42 .*--match-head-commit $sha" "$dir/calls.log" && merged=yes
-  grep -q "^pr merge 7 .*--match-head-commit $sha" "$dir/calls.log" && merged=yes
-  if [ "$code" = "$want_code" ] && [ "$merged" = "$want_merge" ]; then
+  local code=0
+  if FAKE_DIR=$dir PATH="$work/bin:$PATH" RELEASE_TAP_PAUSE=0 RELEASE_TAP_TRIES=2 \
+    bash "$here/release-tap-pr.sh" 9.9.9 >"$dir/out" 2>&1; then code=0; else code=$?; fi
+  local ok=1
+  if [ "$want" = refuse ]; then
+    [ "$code" = 1 ] || ok=0
+    ! grep -q "^pr merge" "$dir/calls.log" || ok=0
+  else
+    [ "$code" = 0 ] || ok=0
+    grep -qx "pr merge $want --repo keenableai/homebrew-tap --squash --delete-branch --match-head-commit $sha" "$dir/calls.log" || ok=0
+    [ "$(grep -c "^pr merge" "$dir/calls.log")" = 1 ] || ok=0
+  fi
+  if [ "$ok" = 1 ]; then
     echo "ok   $name"
   else
-    echo "FAIL $name: exit $code (want $want_code), merged $merged (want $want_merge)"
+    fail "$name: exit $code, want $want"
     sed 's/^/     /' "$dir/out" "$dir/calls.log"
-    fails=$((fails + 1))
   fi
 }
 
 formula_only='{"files":[{"status":"modified","filename":"Formula/keenable-cli.rb"}]}'
 own_pr='[{"number":7,"isCrossRepository":false}]'
 
-scenario opens_and_merges 0 yes '[]' "$formula_only"
-scenario reuses_its_own_pr 0 yes "$own_pr" "$formula_only"
-# A fork's PR with the same head name is not ours: open our own (#42).
-scenario ignores_a_fork_pr 0 yes '[{"number":5,"isCrossRepository":true}]' "$formula_only"
-grep -q "^pr create" "$work/ignores_a_fork_pr/calls.log" || { echo "FAIL ignores_a_fork_pr: no PR opened"; fails=$((fails + 1)); }
-grep -q "^pr list .*--base main" "$work/opens_and_merges/calls.log" || { echo "FAIL pr list without --base main"; fails=$((fails + 1)); }
-scenario refuses_an_extra_file 1 no "$own_pr" \
-  '{"files":[{"status":"modified","filename":"Formula/keenable-cli.rb"},{"status":"added","filename":"x.sh"}]}'
-scenario refuses_a_deleted_formula 1 no "$own_pr" '{"files":[{"status":"removed","filename":"Formula/keenable-cli.rb"}]}'
-scenario refuses_a_lookalike_name 1 no "$own_pr" '{"files":[{"status":"modified","filename":"Formula/keenable-cliXrb"}]}'
-scenario fails_closed_when_compare_fails 1 no "$own_pr" "$formula_only" compare_fails
-scenario stops_without_the_branch 1 no "$own_pr" "$formula_only" branch_missing
-# The files checked are those of the pinned head commit, and that commit is merged.
-grep -q "^api repos/keenableai/homebrew-tap/compare/main...$sha" "$work/reuses_its_own_pr/calls.log" ||
-  { echo "FAIL compare is not pinned to the head commit"; fails=$((fails + 1)); }
+scenario opens_and_merges 42 '[]' "$formula_only"
+grep -q "^pr create" "$work/opens_and_merges/calls.log" || fail "opens_and_merges: no PR opened"
+grep -q "^pr list .*--base main" "$work/opens_and_merges/calls.log" || fail "pr list without --base main"
 
-[ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
+scenario reuses_its_own_pr 7 "$own_pr" "$formula_only"
+! grep -q "^pr create" "$work/reuses_its_own_pr/calls.log" || fail "reuses_its_own_pr: opened a duplicate PR"
+# The files checked are those of the pinned head commit, and that commit is merged.
+grep -qx "api repos/keenableai/homebrew-tap/compare/main...$sha --jq .*" "$work/reuses_its_own_pr/calls.log" ||
+  fail "compare is not pinned to the head commit"
+
+# A fork's PR with the same head name is not ours: open our own (#42).
+scenario ignores_a_fork_pr 42 '[{"number":5,"isCrossRepository":true}]' "$formula_only"
+
+scenario refuses_an_extra_file refuse "$own_pr" \
+  '{"files":[{"status":"modified","filename":"Formula/keenable-cli.rb"},{"status":"added","filename":"x.sh"}]}'
+scenario refuses_a_deleted_formula refuse "$own_pr" '{"files":[{"status":"removed","filename":"Formula/keenable-cli.rb"}]}'
+scenario refuses_a_lookalike_name refuse "$own_pr" '{"files":[{"status":"modified","filename":"Formula/keenable-cliXrb"}]}'
+# A trailing newline in the name must not pass for the formula.
+scenario refuses_a_trailing_newline_name refuse "$own_pr" '{"files":[{"status":"modified","filename":"Formula/keenable-cli.rb\n"}]}'
+scenario refuses_no_files refuse "$own_pr" '{"files":[]}'
+scenario fails_closed_when_compare_fails refuse "$own_pr" "$formula_only" compare_fails
+scenario stops_without_the_branch refuse "$own_pr" "$formula_only" branch_missing
+
+if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

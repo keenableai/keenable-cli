@@ -52,8 +52,11 @@ done
 # only that commit. A failed request stops here (no fallback).
 head=$(gh pr view "$pr" --repo "$tap" --json headRefOid --jq .headRefOid)
 [ -n "$head" ] || die "could not read the head of tap PR #$pr"
-changed=$(gh api "repos/$tap/compare/main...$head" --jq '[.files[] | .status + " " + .filename] | join(", ")')
-[ "$changed" = "modified $formula" ] ||
-  die "tap PR #$pr at ${head:0:7} changes [$changed], not only $formula; review it, then merge by hand"
+# The check runs inside jq, on the exact file list; bash only sees true or
+# false (command substitution would strip a filename's trailing newlines).
+only_formula=$(gh api "repos/$tap/compare/main...$head" \
+  --jq '(.files | length) == 1 and .files[0].status == "modified" and .files[0].filename == "'"$formula"'"')
+[ "$only_formula" = true ] ||
+  die "tap PR #$pr at ${head:0:7} changes more than $formula, or not that file alone; review it, then merge by hand"
 gh pr merge "$pr" --repo "$tap" --squash --delete-branch --match-head-commit "$head"
 log "Homebrew: keenable-cli $version is on the tap (brew update && brew upgrade keenable-cli)"
