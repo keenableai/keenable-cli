@@ -91,7 +91,10 @@ jobs:
         run: |
           set -euo pipefail
           source <(cargo llvm-cov show-env --export-prefix)
-          # Profiles land in target/, which the cache restores: drop old runs.
+          # The cache restores target/: drop this crate's old executables
+          # (the report reads every one it finds) and old profiles. Compiled
+          # dependencies stay. `cargo llvm-cov clean` refuses this layout.
+          cargo clean -p keenable-cli
           rm -f target/*.profraw
           cargo test --locked --all-features
           cargo build --locked

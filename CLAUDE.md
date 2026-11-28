@@ -26,7 +26,7 @@ Markers: `-m "not latency"` / `-m "not semantic"` / `-m "not install"` to skip t
 
 ```bash
 source <(cargo llvm-cov show-env --export-prefix)
-rm -f target/*.profraw
+cargo clean -p keenable-cli && rm -f target/*.profraw
 cargo test --all-features && cargo build
 KEENABLE_BIN=$PWD/target/debug/keenable uv run --project tests/e2e pytest tests/e2e -m offline
 cargo llvm-cov report --summary-only
