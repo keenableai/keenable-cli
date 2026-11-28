@@ -716,13 +716,17 @@ pub async fn search(
         && !SEARCH_MODES.contains(&m)
         && m != "standard"
     {
-        ui::error(&format!(
-            "Invalid mode \"{}\". Must be \"{}\".",
-            m,
-            SEARCH_MODES.join("\" or \"")
-        ));
-        eprintln!();
-        std::process::exit(1);
+        // Through handle_api_error, so YAML and JSON get the error object too.
+        let err = ApiError {
+            error: format!(
+                "Invalid mode \"{}\". Must be \"{}\".",
+                m,
+                SEARCH_MODES.join("\" or \"")
+            ),
+            transport_hint: Some(format!("Pass --mode {}.", SEARCH_MODES.join(" or --mode "))),
+            ..Default::default()
+        };
+        handle_api_error((err, false), output);
     }
 
     let effective_mode = resolve_mode(mode).map(|m| {

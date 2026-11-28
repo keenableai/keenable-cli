@@ -118,6 +118,7 @@ def test_free_tier_pretty_goes_to_stdout(kn_fresh):
         assert expected in res.out
 
 
+@pytest.mark.offline
 def test_free_tier_json_conflicts_with_pretty(kn_fresh):
     for args in (("search", "q"), ("fetch", "https://example.com")):
         res = kn_fresh(*args, "--json", "-p", key=False)
@@ -125,6 +126,7 @@ def test_free_tier_json_conflicts_with_pretty(kn_fresh):
         assert res.out == ""
 
 
+@pytest.mark.offline
 def test_free_tier_refusal_in_json(kn_fresh):
     # Refused before any request: the same error object as YAML, as JSON.
     yaml_res = kn_fresh("fetch", "https://example.com", "--links", "5", key=False)

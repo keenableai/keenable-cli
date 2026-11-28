@@ -66,9 +66,10 @@ def test_json_and_yaml_carry_the_same_fields(kn):
             assert field in r, f"result missing {field}: {list(r)}"
 
 
+@pytest.mark.offline
 def test_json_conflicts_with_pretty(kn):
     for args in (["--json", "-p"], ["--pretty", "--json"]):
-        res = kn("search", "rust async", *args)
+        res = kn("search", "rust async", *args, key=False)
         assert res.code == 2, args
         assert res.out == ""
         assert "cannot be used with" in res.err
@@ -162,10 +163,25 @@ def test_no_mode_flag_uses_server_default(kn):
     print(f"\nServer default mode: {data['mode']}")
 
 
+@pytest.mark.offline
 def test_invalid_mode(kn):
-    res = kn("search", "x", "--mode", "bogus")
+    # Refused before any request, so no key is needed.
+    res = kn("search", "x", "--mode", "bogus", key=False)
     assert res.code == 1
     assert 'Invalid mode "bogus". Must be "realtime" or "pro".' in res.err
+
+
+@pytest.mark.offline
+def test_invalid_mode_in_json_and_yaml(kn):
+    # Scripts get the error object on stdout, like any other error.
+    yaml_res = kn("search", "x", "--mode", "bogus", key=False)
+    json_res = kn("search", "x", "--mode", "bogus", "--json", key=False)
+    assert yaml_res.code == json_res.code == 1
+    data = json_res.json()
+    assert data["error"] == 'Invalid mode "bogus". Must be "realtime" or "pro".'
+    assert "--mode realtime" in data["hint"]
+    assert data == yaml_res.yaml()
+    assert json_res.err.startswith("error: Invalid mode")
 
 
 def test_mode_standard_legacy_alias(kn):
