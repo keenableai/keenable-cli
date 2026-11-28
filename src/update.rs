@@ -56,6 +56,13 @@ pub fn install_hint() -> String {
     }
 }
 
+/// The latest release's notes. GitHub resolves `releases/latest` itself, so
+/// the link never depends on how a tag is spelled and no text from the
+/// network goes into it.
+pub fn release_notes_url() -> String {
+    format!("https://github.com/{GITHUB_REPO}/releases/latest")
+}
+
 async fn fetch_latest_version() -> Option<String> {
     let client = crate::net::client_builder()
         .ok()?
@@ -150,6 +157,14 @@ mod tests {
     fn shorter_version_compares_lexicographically() {
         // [0,2] > [0,1,20]: the minor bump wins regardless of patch length.
         assert!(is_newer("0.2", "0.1.20"));
+    }
+
+    #[test]
+    fn release_notes_link_is_the_latest_release() {
+        assert_eq!(
+            release_notes_url(),
+            "https://github.com/keenableai/keenable-cli/releases/latest"
+        );
     }
 
     #[test]
