@@ -124,12 +124,17 @@ struct Home(PathBuf);
 
 impl Home {
     fn new(name: &str) -> Self {
+        // The counter keeps parallel tests apart; pid and time keep runs apart.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("kn-login-{name}-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "kn-login-{name}-{}-{nanos}-{n}",
+            std::process::id()
+        ));
         std::fs::create_dir(&dir).unwrap();
         std::fs::create_dir(dir.join("empty-path")).unwrap();
         // A fresh update-check cache, so login never asks GitHub for a release.
@@ -171,6 +176,10 @@ async fn keenable(home: &Home, api_url: &str, args: &[&str], stdin: &str) -> Out
         .env("KEENABLE_API_URL", api_url)
         .env("KEENABLE_APP_TITLE", "keenable-cli-test")
         .env("NO_COLOR", "1")
+        // The stub is on loopback: bypass any proxy, including the macOS and
+        // Windows system proxy the system-proxy feature reads.
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost")
         // No browser opener can be found.
         .env("PATH", home.0.join("empty-path"))
         .stdin(std::process::Stdio::piped())
@@ -189,6 +198,8 @@ async fn keenable(home: &Home, api_url: &str, args: &[&str], stdin: &str) -> Out
         "BROWSER",
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
+        // Forces colour even with NO_COLOR set.
+        "CLICOLOR_FORCE",
     ] {
         cmd.env_remove(var);
     }
