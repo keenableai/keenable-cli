@@ -391,6 +391,38 @@ impl PollMode {
     }
 }
 
+/// The fields of the token response that say which key was issued, for
+/// `--complete`'s success JSON: never `api_key` or `access_token`.
+const IDENTITY_FIELDS: [&str; 3] = ["org_id", "key_id", "label"];
+
+/// What the token endpoint returned on approval: the key, plus the
+/// non-secret `IDENTITY_FIELDS` it sent.
+struct Token {
+    api_key: String,
+    identity: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The `IDENTITY_FIELDS` the token response holds as non-blank strings.
+/// Anything else (absent, null, another type) is left out, never invented.
+fn token_identity(body: Option<&serde_json::Value>) -> serde_json::Map<String, serde_json::Value> {
+    IDENTITY_FIELDS
+        .iter()
+        .filter_map(|field| {
+            let value = body?.get(*field)?.as_str()?;
+            (!value.trim().is_empty()).then(|| (field.to_string(), value.into()))
+        })
+        .collect()
+}
+
+/// What `login --complete` prints on success: `ok` plus the identity the
+/// token response carried.
+fn complete_json(identity: &serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    out.insert("ok".into(), true.into());
+    out.extend(identity.clone());
+    serde_json::Value::Object(out)
+}
+
 /// Poll until the person approves and the server returns the key. A failure
 /// is a `Login failed` error with the reason (plus the server's `type`,
 /// `code`, `fix` and `docs_url` when it sent them), or, for `--complete`, a
@@ -401,7 +433,7 @@ async fn poll_for_token(
     interval: u64,
     expires_in: u64,
     mode: PollMode,
-) -> Result<String, Box<ApiError>> {
+) -> Result<Token, Box<ApiError>> {
     let deadline = std::time::Instant::now() + Duration::from_secs(expires_in);
     let mut interval = interval.max(1); // a server-sent 0 must not busy-poll
     let mut next_wait = mode.first_wait(interval);
@@ -487,7 +519,12 @@ async fn poll_for_token(
         }
 
         match classify_poll(status, retry_after, body.as_ref(), interval) {
-            PollStep::Done(key) => return Ok(key),
+            PollStep::Done(key) => {
+                return Ok(Token {
+                    api_key: key,
+                    identity: token_identity(body.as_ref()),
+                });
+            }
             PollStep::Wait {
                 interval: new_interval,
                 next_wait: wait,
@@ -641,7 +678,7 @@ pub async fn login(api_key: Option<&str>) {
     )
     .await
     {
-        Ok(key) => key,
+        Ok(token) => token.api_key,
         Err(e) => {
             ui::error(&ui::printable(e.message.as_deref().unwrap_or(&e.error)));
             ui::hint(
@@ -664,6 +701,25 @@ pub async fn login(api_key: Option<&str>) {
 
 const AGENT_FLOW_HINT: &str = "Agents: keenable login --non-interactive prints the code as JSON and exits; then run keenable login --complete <code>";
 const NEW_CODE_HINT: &str = "Run keenable login --non-interactive for a new code, or save a key from https://keenable.ai/console with: keenable login --api-key -";
+const RETRY_COMPLETE_HINT: &str = "Keenable's login service is failing; the device code is still valid until it expires. Run the same keenable login --complete again later";
+
+/// How a failed `--complete` exits, and the hint it prints. A network error
+/// or a server error that persists says nothing about the code, so it keeps
+/// the CLI's exit code (7, 9) and a hint to run the same command again;
+/// anything else (expired, denied, already used, invalid) needs a new code
+/// and exits 1.
+fn complete_failure(err: &ApiError) -> (i32, String) {
+    if err.transport {
+        let hint = err.transport_hint.clone().unwrap_or_else(|| {
+            "Check the network, then run the same keenable login --complete again".into()
+        });
+        return (err.exit_code(), hint);
+    }
+    if err.status >= 500 {
+        return (err.exit_code(), RETRY_COMPLETE_HINT.into());
+    }
+    (1, NEW_CODE_HINT.into())
+}
 
 /// The JSON error `--non-interactive` and `--complete` print: the keys of
 /// search's YAML errors (`error`, `type`, `code`, `message`, `fix`, ...,
@@ -760,7 +816,8 @@ pub async fn login_start() {
 
 /// `keenable login --complete <DEVICE_CODE>`: step 2 of the agent login.
 /// Polls until the person approves (at most 10 minutes), saves the key
-/// like the interactive flow, and prints `{"ok":true}`.
+/// like the interactive flow, and prints `{"ok":true}` plus the `org_id`,
+/// `key_id` and `label` the token response carried.
 pub async fn login_complete(device_code: &str) {
     use crate::ui;
 
@@ -776,7 +833,7 @@ pub async fn login_complete(device_code: &str) {
     let client = agent_preflight();
 
     let step_lines = ui::step("Waiting for approval...");
-    let api_key = match poll_for_token(
+    let token = match poll_for_token(
         &client,
         device_code,
         DEFAULT_INTERVAL,
@@ -785,22 +842,18 @@ pub async fn login_complete(device_code: &str) {
     )
     .await
     {
-        Ok(key) => key,
-        // No HTTP answer: a network error (exit 7) with its own fix.
-        Err(e) if e.transport => {
-            let hint = e.transport_hint.clone().unwrap_or_else(|| {
-                "Check the network, then run the same keenable login --complete again".into()
-            });
-            exit_agent_error(&e, &hint, e.exit_code());
+        Ok(token) => token,
+        Err(e) => {
+            let (exit, hint) = complete_failure(&e);
+            exit_agent_error(&e, &hint, exit);
         }
-        Err(e) => exit_agent_error(&e, NEW_CODE_HINT, 1),
     };
     ui::step_done_replace("Approved", step_lines);
 
     // Saved and the daemon restarted exactly as the interactive flow does.
-    save_key(&api_key);
+    save_key(&token.api_key);
     daemon::kill_daemon();
-    print_json_line(&serde_json::json!({ "ok": true }));
+    print_json_line(&complete_json(&token.identity));
     ui::success("Logged in");
     ui::hint(&format!("Next: {}", "keenable configure-mcp --all".cyan()));
     eprintln!();
@@ -971,6 +1024,57 @@ mod tests {
             agent_error_json(&err, "Run it again").to_string(),
             r#"{"error":"Login failed","type":"invalid_request_error","code":"device_code_denied","message":"Authorization was denied.","hint":"Run it again"}"#
         );
+    }
+
+    #[test]
+    fn complete_prints_the_identity_but_never_the_key() {
+        let body = json!({
+            "api_key": "keen_secret",
+            "access_token": "keen_secret",
+            "token_type": "Bearer",
+            "key_id": "key_1",
+            "org_id": "org_1",
+            "label": "agent on build-01",
+        });
+        assert_eq!(
+            complete_json(&token_identity(Some(&body))).to_string(),
+            r#"{"ok":true,"org_id":"org_1","key_id":"key_1","label":"agent on build-01"}"#
+        );
+        // Unknown, null, blank or non-string fields are left out.
+        let sparse = json!({"api_key": "keen_x", "org_id": null, "key_id": 7, "label": " "});
+        assert_eq!(
+            complete_json(&token_identity(Some(&sparse))),
+            json!({"ok": true})
+        );
+        assert_eq!(complete_json(&token_identity(None)), json!({"ok": true}));
+    }
+
+    #[test]
+    fn complete_keeps_a_valid_code_on_network_and_server_errors() {
+        // A server error that persists: exit 9, run the same command again.
+        let unavailable = ApiError {
+            status: 503,
+            ..login_failed("Authorization error: Service unavailable")
+        }
+        .with_v1_fields(&json!({"type": "api_error", "code": "device_login_unavailable"}));
+        let (exit, hint) = complete_failure(&unavailable);
+        assert_eq!(exit, 9);
+        assert!(hint.contains("same keenable login --complete"), "{hint}");
+        assert!(!hint.contains("--non-interactive"), "{hint}");
+        // An older server without a v1 type: still 9 from the status.
+        let untyped = ApiError {
+            status: 500,
+            ..login_failed("Authorization error: Internal server error")
+        };
+        assert_eq!(complete_failure(&untyped).0, 9);
+        // An expired, denied or used code needs a new one.
+        let expired = ApiError {
+            status: 400,
+            ..login_failed("The device code expired, or Keenable never issued it.")
+        };
+        assert_eq!(complete_failure(&expired), (1, NEW_CODE_HINT.to_string()));
+        // The wait ran out: no status, not a transport error.
+        assert_eq!(complete_failure(&login_failed("timeout")).0, 1);
     }
 
     #[test]

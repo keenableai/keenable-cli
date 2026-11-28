@@ -255,7 +255,7 @@ async fn complete_polls_until_approved_then_saves_the_key() {
             (400, pending.to_string()),
             (
                 200,
-                r#"{"api_key":"keen_agent","access_token":"keen_agent"}"#.to_string(),
+                r#"{"api_key":"keen_agent","access_token":"keen_agent","token_type":"Bearer","key_id":"key_1","org_id":"org_1","label":"box-cli"}"#.to_string(),
             ),
         ]),
         ..Default::default()
@@ -265,7 +265,11 @@ async fn complete_polls_until_approved_then_saves_the_key() {
 
     let out = keenable(&home, port, &["login", "--complete", "dev_123"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(json_line(&out), serde_json::json!({"ok": true}));
+    // The identity the token response carried, never the key itself.
+    assert_eq!(
+        json_line(&out),
+        serde_json::json!({"ok": true, "org_id": "org_1", "key_id": "key_1", "label": "box-cli"})
+    );
     let stderr = text(&out.stderr);
     assert!(stderr.contains("keenable configure-mcp --all"), "{stderr}");
 
@@ -386,4 +390,38 @@ async fn complete_gives_up_on_a_dead_network_with_exit_7() {
     let v = json_line(&out);
     assert_eq!(v["error"], "Request failed");
     assert!(v["hint"].is_string(), "{v}");
+}
+
+#[tokio::test]
+async fn complete_keeps_the_code_when_the_login_service_keeps_failing() {
+    let unavailable = r#"{"error":"Service unavailable","type":"api_error","code":"device_login_unavailable","message":"Keenable's login store didn't respond."}"#;
+    let (port, stub) = spawn_stub(Stub {
+        token: VecDeque::from([(503, unavailable.to_string())]),
+        ..Default::default()
+    })
+    .await;
+    let home = temp_home("agent-complete-503");
+
+    let out = keenable(&home, port, &["login", "--complete", "dev_123"]).await;
+    // A server error (9), not "get a new code" (1): the code is still valid.
+    assert_eq!(out.status.code(), Some(9), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert_eq!(v["code"], "device_login_unavailable");
+    let hint = v["hint"].as_str().unwrap();
+    assert!(hint.contains("same keenable login --complete"), "{hint}");
+    assert!(!hint.contains("--non-interactive"), "{hint}");
+    assert!(read_config(&home).get("api_keys").is_none());
+    // A few retries, then it gives up.
+    assert_eq!(stub.lock().unwrap().seen.len(), 4);
+}
+
+#[tokio::test]
+async fn non_interactive_exits_with_the_status_code_for_a_missing_endpoint() {
+    // A KEENABLE_API_URL with a wrong path prefix: the stub answers 404.
+    let (port, _stub) = spawn_stub(Stub::default()).await;
+    let home = temp_home("agent-404");
+
+    let out = keenable(&home, port, &["login", "--non-interactive"]).await;
+    assert_eq!(out.status.code(), Some(6), "{}", text(&out.stderr));
+    assert!(json_line(&out)["error"].is_string());
 }
