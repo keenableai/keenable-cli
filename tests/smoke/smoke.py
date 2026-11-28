@@ -47,9 +47,10 @@ RETRY_PAUSE_S = int(os.environ.get("SMOKE_RETRY_PAUSE_S", "20"))
 # hitting one says nothing about our service. Every other rate limit
 # (Keenable-side search_rate_limited, fetch_rate_limited, ...) is a failure.
 SHARED_IP_LIMITS = ("public_rate_limit_hourly", "public_rate_limit_per_second")
-# Every CLI call runs under this empty home, so no stored key or running daemon
-# of the person running the script can turn a keyless check into a keyed one.
-CLI_HOME = tempfile.mkdtemp(prefix="keenable-smoke-")
+# Every CLI call runs under an empty temporary home (set in main, removed at
+# exit), so no stored key or running daemon of the person running the script
+# can turn a keyless check into a keyed one.
+CLI_HOME = ""
 MCP_DEADLINE_S = 60
 MCP_MAX_BYTES = 5 * 1024 * 1024
 
@@ -125,43 +126,58 @@ OPENER = urllib.request.build_opener(NoRedirect)
 
 
 def check_mcp_base() -> None:
-    """The key only goes over https, or plain http to this machine (tests)."""
-    url = urllib.parse.urlsplit(MCP_BASE)
-    if url.scheme == "https":
+    """The key only goes over https, or plain http to this machine (tests).
+
+    The value is never echoed: it may hold a user or password.
+    """
+    problem = "KEENABLE_MCP_BASE must be https://host[/path], or http:// to localhost or a loopback IP"
+    try:
+        url = urllib.parse.urlsplit(MCP_BASE)
+        host = url.hostname or ""
+    except ValueError:
+        raise SystemExit(problem + "; the value given is not a valid URL") from None
+    if url.username is not None or url.password is not None:
+        raise SystemExit(problem + ", without a user or password")
+    if url.scheme == "https" and host:
         return
-    host = url.hostname or ""
     try:
         loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
     except ValueError:
         loopback = False
     if not (url.scheme == "http" and loopback):
-        raise SystemExit(f"KEENABLE_MCP_BASE must be https (or http to loopback): {MCP_BASE}")
+        raise SystemExit(problem)
 
 
 def sse_message(res, want_id: int) -> dict:
     """Read SSE events as they arrive; stop at the answer to want_id.
 
     A server may keep the stream open after answering (heartbeats), so never
-    read to the end. Bounded by MCP_DEADLINE_S and MCP_MAX_BYTES.
+    read to the end. Reads small chunks (never a whole line, which could be
+    endless) and checks MCP_DEADLINE_S and MCP_MAX_BYTES after every one.
     """
-    deadline, seen, data = time.monotonic() + MCP_DEADLINE_S, 0, []
-    while time.monotonic() < deadline and seen < MCP_MAX_BYTES:
-        raw = res.readline()
-        if not raw:
+    deadline, seen, buf, data = time.monotonic() + MCP_DEADLINE_S, 0, b"", []
+    while True:
+        if time.monotonic() >= deadline or seen >= MCP_MAX_BYTES:
             break
-        seen += len(raw)
-        line = raw.decode("utf-8", "replace").rstrip("\r\n")
-        if line.startswith("data:"):
-            data.append(line[5:].lstrip(" "))
-        elif not line and data:
-            try:
-                msg = json.loads("\n".join(data))
-            except json.JSONDecodeError:
-                msg = None
-            data = []
-            if isinstance(msg, dict) and msg.get("id") == want_id:
-                return msg
-    raise AssertionError(f"no answer to MCP request {want_id} in the event stream")
+        chunk = res.read1(min(4096, MCP_MAX_BYTES - seen))
+        if not chunk:
+            break
+        seen += len(chunk)
+        buf += chunk
+        *lines, buf = buf.split(b"\n")
+        for raw in lines:
+            line = raw.decode("utf-8", "replace").rstrip("\r")
+            if line.startswith("data:"):
+                data.append(line[5:].lstrip(" "))
+            elif not line and data:
+                try:
+                    msg = json.loads("\n".join(data))
+                except json.JSONDecodeError:
+                    msg = None
+                data = []
+                if isinstance(msg, dict) and msg.get("id") == want_id:
+                    return msg
+    raise AssertionError(f"no answer to MCP request {want_id} within {MCP_DEADLINE_S} s / {MCP_MAX_BYTES} bytes")
 
 
 def mcp_post(url: str, headers: dict, msg: dict) -> tuple[dict | None, dict]:
@@ -262,6 +278,13 @@ def main() -> int:
         print("KEENABLE_API_KEY must be set", file=sys.stderr)
         return 2
     check_mcp_base()
+    global CLI_HOME
+    with tempfile.TemporaryDirectory(prefix="keenable-smoke-") as home:
+        CLI_HOME = home
+        return run_checks()
+
+
+def run_checks() -> int:
     cli_version = subprocess.run([BIN, "--version"], capture_output=True, text=True).stdout.strip()
     tested = f"{cli_version or 'keenable (unknown version)'} · keenable (Python SDK) {version('keenable')}"
     print(tested)

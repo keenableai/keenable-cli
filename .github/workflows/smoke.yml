@@ -84,24 +84,31 @@ jobs:
           FORCE: ${{ inputs.test_alert }}
         run: |
           set -euo pipefail
+          # A missing webhook fails the job: a notify job that delivered nothing
+          # must not count as "Slack knows" for the next run.
           if [ -z "$SLACK_WEBHOOK_URL" ]; then
-            echo "::warning::SLACK_WEBHOOK_URL not set — skipping"
-            exit 0
+            echo "::error::SLACK_WEBHOOK_URL is not set; nothing can be delivered."
+            exit 1
           fi
           # What Slack last heard: the smoke result of the latest earlier
           # scheduled run whose notify job succeeded. A notify job that failed
-          # (Slack down) delivered nothing, so its transition is sent again
-          # by this run. Unknown (first run, API error) counts as passing, so
-          # a failure always alerts.
+          # (Slack down, no webhook) delivered nothing, so its transition is
+          # sent again by this run. Any API error fails this job (set -e)
+          # rather than guessing, so the next run looks again. Only a history
+          # with no delivered run at all (first runs, or none in the last
+          # 1,000) counts as passing, so a failure then always alerts.
           prev=""
-          ids=$(gh api "repos/$REPO/actions/workflows/smoke.yml/runs?event=schedule&status=completed&per_page=30" \
-            --jq ".workflow_runs[] | select(.id != $RUN_ID) | .id" || true)
-          for id in $ids; do
-            jobs=$(gh api "repos/$REPO/actions/runs/$id/jobs" --jq '[.jobs[] | {name, conclusion}]' || echo '[]')
-            if [ "$(jq -r '.[] | select(.name == "notify") | .conclusion' <<<"$jobs")" = success ]; then
-              prev=$(jq -r '.[] | select(.name == "smoke") | .conclusion' <<<"$jobs")
-              break
-            fi
+          for page in $(seq 1 10); do
+            ids=$(gh api "repos/$REPO/actions/workflows/smoke.yml/runs?event=schedule&status=completed&per_page=100&page=$page" \
+              --jq ".workflow_runs[] | select(.id != $RUN_ID) | .id")
+            [ -n "$ids" ] || break
+            for id in $ids; do
+              jobs=$(gh api "repos/$REPO/actions/runs/$id/jobs" --jq '[.jobs[] | {name, conclusion}]')
+              if [ "$(jq -r '.[] | select(.name == "notify") | .conclusion' <<<"$jobs")" = success ]; then
+                prev=$(jq -r '.[] | select(.name == "smoke") | .conclusion' <<<"$jobs")
+                break 2
+              fi
+            done
           done
           prev=${prev:-success}
           now=success; [ "$NOW" = success ] || now=failure
