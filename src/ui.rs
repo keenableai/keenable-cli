@@ -200,6 +200,61 @@ pub fn stdout(text: &str) {
     }
 }
 
+// ── Pretty result text on stdout ────────────────────────────────────
+
+/// Whether pretty lines on stdout may carry ANSI styling: only when stdout
+/// is a terminal and `NO_COLOR` is unset (or empty). The `colored` crate
+/// already turns styling off when stdout is not a terminal; this also
+/// covers `CLICOLOR_FORCE`, so `-p | cat` and `-p > file` never get escape
+/// bytes on stdout. Styling on stderr is left to `colored` as before.
+fn stdout_styled() -> bool {
+    static STYLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *STYLED.get_or_init(|| {
+        std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+    })
+}
+
+/// `text` without ANSI escape sequences (CSI `ESC [ … letter`, and any
+/// other `ESC x` pair).
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        // `ESC [` starts a CSI sequence, which ends at its final letter;
+        // any other character after ESC is dropped with it.
+        if chars.next() == Some('[') {
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Print one line of pretty result text (a search result, a fetched page,
+/// a monitor) on stdout, so `-p > file` keeps the results. Styling stays
+/// only when stdout is a terminal (see `stdout_styled`). Text from the API
+/// or a web page must already have gone through `printable` / `one_line`.
+/// Headers, warnings, hints and errors stay on stderr.
+pub fn out(line: &str) {
+    if stdout_styled() {
+        stdout(&format!("{line}\n"));
+    } else {
+        stdout(&format!("{}\n", strip_ansi(line)));
+    }
+}
+
+/// An empty line of pretty result text on stdout.
+pub fn out_blank() {
+    stdout("\n");
+}
+
 fn write_or_drop(out: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {
     match out.write_all(text.as_bytes()).and_then(|_| out.flush()) {
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
@@ -324,6 +379,14 @@ mod one_line_tests {
         let page = "Title\u{1b}]0;pwned\u{7}\n\tline \u{9b}2J\u{202e}txt.exe\u{2066}";
         assert_eq!(super::printable(page), "Title]0;pwned\n\tline 2Jtxt.exe");
         assert_eq!(super::printable("plain ünïcode 👀"), "plain ünïcode 👀");
+    }
+
+    #[test]
+    fn strip_ansi_removes_styling_and_keeps_text() {
+        let styled = "\u{1b}[1mTitle\u{1b}[0m \u{1b}[36mhttps://a.com\u{1b}[0m \u{1b}7x";
+        assert_eq!(super::strip_ansi(styled), "Title https://a.com x");
+        assert_eq!(super::strip_ansi("plain ünïcode 👀"), "plain ünïcode 👀");
+        assert_eq!(super::strip_ansi("cut \u{1b}"), "cut ");
     }
 
     #[test]

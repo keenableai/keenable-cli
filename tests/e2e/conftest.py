@@ -57,6 +57,29 @@ class Result:
         assert isinstance(data, dict), f"stdout is not a YAML map:\n{self.out[:500]}"
         return data
 
+    def json(self) -> dict:
+        """stdout of a `--json` run: exactly one line holding a JSON object."""
+        # Count "\n" only: str.splitlines() also splits on U+2028/U+2029/U+0085,
+        # which serde_json leaves unescaped inside strings taken from page text.
+        assert self.out.endswith("\n") and self.out.count("\n") == 1, (
+            f"--json is one line:\n{self.out[:500]}"
+        )
+        data = json.loads(self.out)
+        assert isinstance(data, dict), f"stdout is not a JSON object:\n{self.out[:500]}"
+        return data
+
+
+ESC = "\x1b"
+
+
+def assert_pretty_on_stdout(res: Result) -> None:
+    """A successful `-p` run: the results on stdout, with no escape bytes
+    (stdout is a pipe here), and the 👀 header on stderr."""
+    assert res.code == 0, res.err
+    assert res.out.strip(), "pretty results belong on stdout"
+    assert ESC not in res.out, "no ANSI styling on a piped stdout"
+    assert "keenable" in res.err
+
 
 class Runner:
     """Runs the keenable binary under an isolated HOME."""

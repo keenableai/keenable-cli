@@ -8,6 +8,7 @@ use crate::config;
 use crate::constants::SEARCH_MODES;
 use crate::daemon::{self, DaemonRequest};
 use crate::net;
+use crate::output::{Output, print_machine};
 use crate::ui;
 
 pub struct SearchFilters {
@@ -190,7 +191,7 @@ const BLANK_ENV_KEY_WARNING: &str = "KEENABLE_API_KEY is set but empty; ignoring
 
 /// The key override for this command. A blank --api-key exits 1 in the
 /// command's own output format; a blank KEENABLE_API_KEY warns on stderr.
-pub(crate) fn key_override_or_exit(flag: Option<&str>, human: bool) -> Option<String> {
+pub(crate) fn key_override_or_exit(flag: Option<&str>, output: Output) -> Option<String> {
     let env = std::env::var("KEENABLE_API_KEY").ok();
     match key_override(flag, env.as_deref()) {
         KeyOverride::Key(key) => Some(key),
@@ -199,7 +200,7 @@ pub(crate) fn key_override_or_exit(flag: Option<&str>, human: bool) -> Option<St
             ui::warning(BLANK_ENV_KEY_WARNING);
             None
         }
-        KeyOverride::BlankFlag => handle_api_error((blank_flag_key(), false), human),
+        KeyOverride::BlankFlag => handle_api_error((blank_flag_key(), false), output),
     }
 }
 
@@ -379,16 +380,6 @@ fn dates_line(item: &Value) -> Option<String> {
         }
     }
     (!dates.is_empty()).then(|| dates.join("  "))
-}
-
-pub(crate) fn print_yaml(data: &Value) {
-    match serde_yaml::to_string(data) {
-        Ok(yaml) => ui::stdout(&yaml),
-        Err(_) => ui::stdout(&format!(
-            "{}\n",
-            serde_json::to_string_pretty(data).unwrap_or_default()
-        )),
-    }
 }
 
 /// A failed daemon round-trip that a direct request should retry: the
@@ -605,19 +596,19 @@ fn credits_remaining_line(data: &Value) -> Option<String> {
     ))
 }
 
-/// Display an ApiError according to output mode (human vs YAML).
+/// Display an ApiError according to output mode (pretty, YAML or JSON).
 /// The next step comes from `ApiError::hint`, worded for the auth state the
-/// request was sent with (a structured `hint` field in YAML mode). The API's
-/// request id is shown too, so users can quote it to support.
-pub(crate) fn handle_api_error((err, authenticated): (ApiError, bool), human: bool) -> ! {
-    report_api_error(&err, authenticated, human);
+/// request was sent with (a structured `hint` field in YAML and JSON mode).
+/// The API's request id is shown too, so users can quote it to support.
+pub(crate) fn handle_api_error((err, authenticated): (ApiError, bool), output: Output) -> ! {
+    report_api_error(&err, authenticated, output);
     std::process::exit(err.exit_code());
 }
 
-fn report_api_error(err: &ApiError, authenticated: bool, human: bool) {
+fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
     let hint = err.hint(authenticated);
 
-    if human {
+    if output.is_human() {
         ui::error(&err.display());
         err.print_cause();
         if let Some(hint) = &hint {
@@ -635,9 +626,10 @@ fn report_api_error(err: &ApiError, authenticated: bool, human: bool) {
         }
         eprintln!();
     } else {
-        // YAML error output for agents (retry_after, request_id, cause and
-        // the v1 type/code/fix/docs_url are already fields; `hint` keeps the
-        // CLI's wording and repeats `fix` only where the CLI has no hint)
+        // YAML or JSON error output for agents (retry_after, request_id,
+        // cause and the v1 type/code/fix/docs_url are already fields; `hint`
+        // keeps the CLI's wording and repeats `fix` only where the CLI has no
+        // hint). Both formats carry the same keys.
         if net::verbose() && err.chain.len() > 1 {
             ui::info("Error chain:");
             for (i, msg) in err.chain.iter().enumerate() {
@@ -648,7 +640,7 @@ fn report_api_error(err: &ApiError, authenticated: bool, human: bool) {
         if let Some(hint) = hint {
             val["hint"] = Value::String(hint);
         }
-        print_yaml(&val);
+        print_machine(&val, output);
         // One line on stderr too, so a script that reads only stderr (or
         // only checks it) sees the failure; the exit code says which kind.
         ui::error_line(&err.display());
@@ -716,7 +708,7 @@ pub async fn search(
     mode: Option<&str>,
     filters: SearchFilters,
     options: SearchOptions,
-    human: bool,
+    output: Output,
     api_key: Option<&str>,
 ) {
     // Validate --mode flag if provided ("standard" is a legacy alias for "realtime")
@@ -750,12 +742,12 @@ pub async fn search(
         ..Default::default()
     };
 
-    let api_key = key_override_or_exit(api_key, human);
+    let api_key = key_override_or_exit(api_key, output);
     let api_key = api_key.as_deref();
     match execute(&req, api_key).await {
         Ok(mut data) => {
             fold_description_into_snippet(&mut data);
-            if human {
+            if output.is_human() {
                 ui::header(&format!("keenable search \"{}\"", query));
                 if let Some(warning) = response_warning(&data) {
                     ui::warning(&ui::printable(warning));
@@ -770,6 +762,8 @@ pub async fn search(
                 }
                 let results = data["results"].as_array().filter(|r| !r.is_empty());
                 if let Some(results) = results {
+                    // The results go to stdout (so `-p > file` keeps them);
+                    // the header, warnings and hints stay on stderr.
                     for (i, result) in results.iter().enumerate() {
                         // Titles, URLs and snippets come from web pages:
                         // never let them drive the terminal.
@@ -780,15 +774,15 @@ pub async fn search(
                         let snippet_truncated: String = snippet_flat.chars().take(200).collect();
 
                         let num = format!("{:>2}.", i + 1).dimmed();
-                        eprintln!("   {} {}", num, title.bold());
-                        eprintln!("      {}", url.cyan());
+                        ui::out(&format!("   {} {}", num, title.bold()));
+                        ui::out(&format!("      {}", url.cyan()));
                         if !snippet_truncated.is_empty() {
-                            eprintln!("      {}", snippet_truncated.dimmed());
+                            ui::out(&format!("      {}", snippet_truncated.dimmed()));
                         }
                         if let Some(dates) = dates_line(result) {
-                            eprintln!("      {}", ui::one_line(&dates).dimmed());
+                            ui::out(&format!("      {}", ui::one_line(&dates).dimmed()));
                         }
-                        eprintln!();
+                        ui::out_blank();
                     }
                 } else {
                     ui::info("No results found.");
@@ -803,9 +797,9 @@ pub async fn search(
             for warning in response_warnings(&data) {
                 ui::warning_line(&warning);
             }
-            print_yaml(&data);
+            print_machine(&data, output);
         }
-        Err(e) => handle_api_error(*e, human),
+        Err(e) => handle_api_error(*e, output),
     }
 }
 
@@ -1004,34 +998,40 @@ fn lowest_credits_line(pages: &[Value]) -> Option<String> {
         .and_then(credits_remaining_line)
 }
 
+/// One fetched page in pretty mode: the page itself (title, URL, dates,
+/// content, structured answer, links, images) on stdout; warnings and hints
+/// about it on stderr.
 fn print_page(page: &Value) {
     let title = ui::one_line(page["title"].as_str().unwrap_or("Untitled"));
     let url = ui::one_line(page["url"].as_str().unwrap_or(""));
     let content = ui::printable(page["content"].as_str().unwrap_or(""));
-    eprintln!("   {} {}", title.bold(), url.cyan());
+    ui::out(&format!("   {} {}", title.bold(), url.cyan()));
     if let Some(dates) = dates_line(page) {
-        eprintln!("   {}", ui::one_line(&dates).dimmed());
+        ui::out(&format!("   {}", ui::one_line(&dates).dimmed()));
     }
     for (key, label) in [("image", "image"), ("favicon", "favicon")] {
         if let Some(url) = page[key].as_str().filter(|u| !u.is_empty()) {
-            eprintln!("   {}", format!("{label}: {}", ui::one_line(url)).dimmed());
+            ui::out(&format!(
+                "   {}",
+                format!("{label}: {}", ui::one_line(url)).dimmed()
+            ));
         }
     }
     if page["stale"].as_bool() == Some(true) {
         ui::warning("Older stored copy: a fresh read failed.");
     }
-    eprintln!("   {}", "─".repeat(60).dimmed());
+    ui::out(&format!("   {}", "─".repeat(60).dimmed()));
     for line in content.lines() {
-        eprintln!("   {}", line);
+        ui::out(&format!("   {}", line));
     }
-    eprintln!();
+    ui::out_blank();
     if let Some(structured) = page.get("structured").filter(|v| !v.is_null()) {
-        eprintln!("   {}", "Structured".bold());
+        ui::out(&format!("   {}", "Structured".bold()));
         let text = serde_json::to_string_pretty(structured).unwrap_or_default();
         for line in ui::printable(&text).lines() {
-            eprintln!("   {}", line);
+            ui::out(&format!("   {}", line));
         }
-        eprintln!();
+        ui::out_blank();
     }
     if let Some(err) = page.get("answer_error").filter(|v| v.is_object()) {
         let message = err["message"].as_str().unwrap_or("no answer");
@@ -1045,7 +1045,10 @@ fn print_page(page: &Value) {
         let Some(items) = page[key].as_array().filter(|a| !a.is_empty()) else {
             continue;
         };
-        eprintln!("   {}", format!("{label} ({})", items.len()).bold());
+        ui::out(&format!(
+            "   {}",
+            format!("{label} ({})", items.len()).bold()
+        ));
         for item in items {
             let url = ui::one_line(item["url"].as_str().unwrap_or(""));
             match item[text_key]
@@ -1053,11 +1056,11 @@ fn print_page(page: &Value) {
                 .map(ui::one_line)
                 .filter(|t| !t.is_empty())
             {
-                Some(text) => eprintln!("   {}  {}", url.cyan(), text.dimmed()),
-                None => eprintln!("   {}", url.cyan()),
+                Some(text) => ui::out(&format!("   {}  {}", url.cyan(), text.dimmed())),
+                None => ui::out(&format!("   {}", url.cyan())),
             }
         }
-        eprintln!();
+        ui::out_blank();
     }
     if page["truncated"].as_bool() == Some(true) {
         ui::hint("Content was truncated; pass a larger --max-chars for more.");
@@ -1065,9 +1068,9 @@ fn print_page(page: &Value) {
     }
 }
 
-fn print_single_page(page: &Value, human: bool) {
-    if !human {
-        print_yaml(page);
+fn print_single_page(page: &Value, output: Output) {
+    if output.is_machine() {
+        print_machine(page, output);
         return;
     }
     ui::header("keenable fetch");
@@ -1086,15 +1089,15 @@ fn missing_results() -> ApiError {
     }
 }
 
-pub async fn fetch(urls: &[String], options: FetchOptions, human: bool, api_key: Option<&str>) {
-    let api_key = key_override_or_exit(api_key, human);
+pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_key: Option<&str>) {
+    let api_key = key_override_or_exit(api_key, output);
     let keyed = api_key.is_some() || !matches!(config::stored_key(), config::StoredKey::None);
     let api_key = api_key.as_deref();
 
     if !keyed {
         let needs = options.needs_key(urls);
         if !needs.is_empty() {
-            report_api_error(&key_required(&needs), false, human);
+            report_api_error(&key_required(&needs), false, output);
             std::process::exit(EXIT_INVALID_ARGUMENTS);
         }
         let Some(url) = urls.first() else {
@@ -1102,29 +1105,29 @@ pub async fn fetch(urls: &[String], options: FetchOptions, human: bool, api_key:
         };
         let mut data = match execute(&options.keyless_request(url), api_key).await {
             Ok(data) => data,
-            Err(e) => handle_api_error(*e, human),
+            Err(e) => handle_api_error(*e, output),
         };
         let Some(page) = data
             .get_mut("results")
             .and_then(Value::as_array_mut)
             .and_then(|r| r.first_mut())
         else {
-            handle_api_error((missing_results(), false), human);
+            handle_api_error((missing_results(), false), output);
         };
         if is_page_error(page) {
-            handle_api_error((page_error(page), false), human);
+            handle_api_error((page_error(page), false), output);
         }
         normalize_page(page);
-        print_single_page(page, human);
+        print_single_page(page, output);
         return;
     }
 
     let mut data = match execute(&options.keyed_request(urls), api_key).await {
         Ok(data) => data,
-        Err(e) => handle_api_error(*e, human),
+        Err(e) => handle_api_error(*e, output),
     };
     let Some(results) = data.get_mut("results").and_then(Value::as_array_mut) else {
-        handle_api_error((missing_results(), true), human);
+        handle_api_error((missing_results(), true), output);
     };
     for entry in results.iter_mut().filter(|e| !is_page_error(e)) {
         normalize_page(entry);
@@ -1133,9 +1136,9 @@ pub async fn fetch(urls: &[String], options: FetchOptions, human: bool, api_key:
 
     if let [only] = results {
         if is_page_error(only) {
-            handle_api_error((page_error(only), true), human);
+            handle_api_error((page_error(only), true), output);
         }
-        print_single_page(only, human);
+        print_single_page(only, output);
         return;
     }
 
@@ -1146,13 +1149,23 @@ pub async fn fetch(urls: &[String], options: FetchOptions, human: bool, api_key:
         .collect();
     let all_failed = !results.is_empty() && errors.len() == results.len();
 
-    if human {
+    if output.is_human() {
         ui::header(&format!("keenable fetch ({} URLs)", results.len()));
         for (i, entry) in results.iter().enumerate() {
-            eprintln!("   {}", format!("[{}/{}]", i + 1, results.len()).dimmed());
+            ui::out(&format!(
+                "   {}",
+                format!("[{}/{}]", i + 1, results.len()).dimmed()
+            ));
             if is_page_error(entry) {
                 let err = page_error(entry);
                 let url = ui::one_line(entry["url"].as_str().unwrap_or(""));
+                // A short line on stdout too, so `-p > file` says which URL
+                // this slot was and that it failed; details stay on stderr.
+                ui::out(&format!(
+                    "   {url}: failed ({})",
+                    ui::one_line(&err.display())
+                ));
+                ui::out_blank();
                 ui::error(&format!("{url}: {}", err.display()));
                 if let Some(hint) = err.hint(true) {
                     ui::hint(&ui::printable(&hint));
@@ -1171,7 +1184,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, human: bool, api_key:
             eprintln!();
         }
     } else {
-        print_yaml(&data);
+        print_machine(&data, output);
         if all_failed {
             ui::error_line(&format!("all {} URLs failed", errors.len()));
         }
