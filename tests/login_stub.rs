@@ -21,6 +21,8 @@ use tokio::net::{TcpListener, TcpStream};
 #[derive(Clone, Debug)]
 struct Seen {
     route: String,
+    // Read only by the Linux-only device-flow tests.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     body: Option<Value>,
 }
 
@@ -130,6 +132,17 @@ impl Home {
             std::env::temp_dir().join(format!("kn-login-{name}-{}-{nanos}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         std::fs::create_dir(dir.join("empty-path")).unwrap();
+        // A fresh update-check cache, so login never asks GitHub for a release.
+        std::fs::create_dir(dir.join(".keenable")).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        std::fs::write(
+            dir.join(".keenable/.update_check"),
+            json!({"last_check": now, "latest_version": "0.0.0"}).to_string(),
+        )
+        .unwrap();
         Home(dir)
     }
 
@@ -162,7 +175,9 @@ async fn keenable(home: &Home, api_url: &str, args: &[&str], stdin: &str) -> Out
         .env("PATH", home.0.join("empty-path"))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        // A hung login must not outlive the test that timed out on it.
+        .kill_on_drop(true);
     for var in [
         "KEENABLE_API_KEY",
         "HTTPS_PROXY",
@@ -172,6 +187,8 @@ async fn keenable(home: &Home, api_url: &str, args: &[&str], stdin: &str) -> Out
         "ALL_PROXY",
         "all_proxy",
         "BROWSER",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
     ] {
         cmd.env_remove(var);
     }
@@ -210,6 +227,7 @@ fn code(link: &str) -> (u16, Value) {
     )
 }
 
+#[cfg(target_os = "linux")]
 fn pending() -> (u16, Value) {
     (400, json!({"error": "authorization_pending"}))
 }
@@ -282,17 +300,25 @@ async fn device_flow_falls_back_to_the_legacy_grant_once() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn device_flow_stops_on_a_second_grant_rejection() {
-    let rejected = (400, json!({"error": "unsupported_grant_type"}));
     let stub = Stub::start(vec![
         (CODE, vec![code("https://127.0.0.1/verify")]),
-        (TOKEN, vec![rejected]),
+        (
+            TOKEN,
+            vec![
+                (400, json!({"error": "unsupported_grant_type"})),
+                (
+                    400,
+                    json!({"error": "unsupported_grant_type", "error_description": "Upgrade the CLI."}),
+                ),
+            ],
+        ),
     ])
     .await;
     let home = Home::new("rejected");
     let out = keenable(&home, &stub.base, &["login"], "").await;
     assert_eq!(out.status.code(), Some(1));
     assert!(
-        text(&out.stderr).contains("the server rejected the login request"),
+        text(&out.stderr).contains("the server rejected the login request. Upgrade the CLI."),
         "{}",
         text(&out.stderr)
     );
@@ -416,9 +442,15 @@ async fn an_invalid_key_is_not_saved() {
 
 #[tokio::test]
 async fn a_key_is_saved_when_the_server_is_unreachable() {
+    // Keep the port: accept and drop every connection, so no other test's
+    // server can answer in its place.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    drop(listener);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
     let home = Home::new("unreachable");
     let out = keenable(&home, &base, &["login", "--api-key", "keen_maybe"], "").await;
     let stderr = text(&out.stderr);
