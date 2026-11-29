@@ -295,6 +295,7 @@ def test_configure_verify_alone_fails_on_a_rejected_stored_key(mcp):
     assert "keenable login" in res.err
 
 
+@pytest.mark.offline
 def test_configure_verify_failure_exits_1(mcp, tmp_path):
     """A verify search that can't be sent (here: an unusable SSL_CERT_FILE)
     fails configure-mcp after the clients were configured."""

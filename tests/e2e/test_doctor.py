@@ -14,6 +14,8 @@ they are left as they were (the remote checks still run).
 import json
 from pathlib import Path
 
+import pytest
+
 from conftest import API_KEY
 
 CHECKS = [
@@ -116,6 +118,7 @@ def test_doctor_invalid_key_fails(mcp):
     assert "keen_invalid_e2e_0000000000000000" not in res.out + res.err
 
 
+@pytest.mark.offline
 def test_doctor_bad_ssl_cert_file_fails(mcp, tmp_path):
     bad = tmp_path / "bad.pem"
     bad.write_text("not a certificate\n")
@@ -139,6 +142,7 @@ def test_doctor_bad_ssl_cert_file_fails(mcp, tmp_path):
     assert "checks failed" in res.err
 
 
+@pytest.mark.offline
 def test_doctor_invalid_api_url_is_a_failed_check(mcp):
     res = mcp("doctor", "--json", key=False, env={"KEENABLE_API_URL": "http://example.com"})
     assert res.code == 1, res.out + res.err
