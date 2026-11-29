@@ -121,7 +121,15 @@ scenario one_ask_for_a_long_wait 0 1 "$waiting" "$waiting" "$waiting" "$done_ok"
 scenario asks_once_when_jobs_are_unreadable 0 1 "$waiting" "$waiting" "$done_ok" -- fail fail "$idle"
 # A transient gh error in the middle of one wait never asks twice.
 scenario one_ask_when_jobs_turn_unreadable 0 1 "$waiting" "$waiting" "$done_ok" -- "$host" fail "$idle"
-scenario one_ask_when_jobs_turn_readable 0 1 "$waiting" "$waiting" "$waiting" "$done_ok" -- fail "$host" "$host" "$idle"
+# Unreadable, then readable: the jobs may be a new approval, so it asks
+# again; a second tab beats a silent wait.
+scenario asks_again_when_jobs_turn_readable 0 2 "$waiting" "$waiting" "$waiting" "$done_ok" -- fail "$host" "$host" "$idle"
+# An ask made while unreadable, then you approve host and the Homebrew job
+# waits (with or without an idle poll between): it is asked for.
+scenario asks_for_the_next_job_after_an_unreadable_wait 0 2 "$waiting" "$running" "$waiting" "$done_ok" -- fail "$idle" "$brew" "$idle"
+scenario asks_for_the_next_job_right_after_an_unreadable_wait 0 2 "$waiting" "$waiting" "$done_ok" -- fail "$brew" "$idle"
+# Unreadable at the start of a new wait after an announced one: it asks.
+scenario asks_when_a_later_wait_is_unreadable 0 2 "$waiting" "$running" "$waiting" "$done_ok" -- "$host" "$idle" fail "$idle"
 scenario no_ask_without_a_wait 0 0 "$running" "$done_ok" -- "$idle" "$idle"
 scenario fails_when_the_run_fails 1 0 "$running" "$done_bad" -- "$idle" "$idle"
 NO_OPEN=1 scenario no_open_only_prints 0 1 "$waiting" "$done_ok" -- "$host" "$idle"

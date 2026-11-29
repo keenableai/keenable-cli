@@ -43,8 +43,7 @@ ask_approval() { # <url> <what>
 }
 
 announced=" " # ids of the waiting jobs already asked for, space-separated
-asked_run=""   # run already asked for (by either path)
-covered_run="" # run asked for while its jobs were unreadable
+in_wait=0 # 1 while a wait you were asked about goes on; 0 once nothing waits
 seen=0
 start=$SECONDS
 for _ in $(seq 1 "$tries"); do
@@ -70,22 +69,20 @@ for _ in $(seq 1 "$tries"); do
           names="${names:+$names + }${job#* }"
           case "$announced" in *" $id "*) fresh=0 ;; esac
         done <<<"$jobs"
-        # Jobs first seen right after an ask made without them were part of
-        # that ask: record them, don't ask again.
-        [ "$covered_run" = "$run_id" ] && fresh=0
-        covered_run=""
-        if [ "$fresh" = 1 ]; then
-          ask_approval "${waiting#* }" "publish v$version ($names)"
-          asked_run=$run_id
-        fi
+        # After an ask made while the jobs were unreadable, the jobs seen now
+        # may be that approval or a new one; ask again rather than risk a
+        # silent wait (a second tab beats a release that stalls).
+        [ "$fresh" = 1 ] && ask_approval "${waiting#* }" "publish v$version ($names)"
         while IFS= read -r job; do announced="$announced${job%% *} "; done <<<"$jobs"
-      elif [ "$asked_run" != "$run_id" ]; then
-        # Jobs unreadable (e.g. a transient gh error): ask once for the run,
-        # unless this run was asked for already.
+        in_wait=1
+      elif [ "$in_wait" = 0 ]; then
+        # Jobs unreadable (e.g. a transient gh error) at the start of a wait:
+        # ask without them. Mid-wait, the ask already happened.
         ask_approval "${waiting#* }" "publish v$version"
-        asked_run=$run_id
-        covered_run=$run_id
+        in_wait=1
       fi
+    else
+      in_wait=0 # nothing waits: the next wait is a new approval
     fi
     # Every run finished and none succeeded (failed, cancelled, timed out).
     if [ "$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")" = 0 ]; then
