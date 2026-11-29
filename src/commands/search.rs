@@ -866,15 +866,20 @@ fn looks_like_host(raw: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// `url` for an error message: `user:password@` (with or without a scheme)
-/// becomes `***@`.
+/// `url` for an error message: everything before an `@` (before any `?` or
+/// `#`) may be a user and password, so it becomes `***@`, after any
+/// `scheme://` or `//`. A path with an `@` is masked too, which is fine in
+/// an error message.
 fn shown_url(url: &str) -> String {
-    if url.contains("://") {
-        return crate::api::redact_userinfo(url);
-    }
-    let authority_end = url.find(['/', '?', '#']).unwrap_or(url.len());
-    match url[..authority_end].rfind('@') {
-        Some(at) => format!("***@{}", &url[at + 1..]),
+    let start = url
+        .find("://")
+        .map(|i| i + 3)
+        .or_else(|| url.starts_with("//").then_some(2))
+        .unwrap_or(0);
+    let rest = &url[start..];
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    match rest[..end].rfind('@') {
+        Some(at) => format!("{}***@{}", &url[..start], &rest[at + 1..]),
         None => url.to_string(),
     }
 }
@@ -1304,6 +1309,8 @@ mod tests {
                 "https://alice:secret@exa mple.com",
                 "https://***@exa mple.com",
             ),
+            ("//alice:secret@example.com/file", "//***@example.com/file"),
+            ("alice:sec/ret@example.com", "***@example.com"),
         ] {
             let msg = check_fetch_url(url).unwrap_err();
             assert!(!msg.contains("secret") && !msg.contains("alice"), "{msg}");

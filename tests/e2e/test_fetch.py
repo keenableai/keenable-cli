@@ -258,12 +258,15 @@ def test_a_non_url_is_a_usage_error(kn_fresh, arg, why):
 
 @pytest.mark.offline
 @pytest.mark.parametrize("stdin", [False, True])
-def test_credentials_in_a_rejected_url_are_not_shown(kn_fresh, stdin):
-    url = "ftp://alice:secret@example.com/file"
+@pytest.mark.parametrize("url, shown", [
+    ("ftp://alice:secret@example.com/file", "ftp://***@example.com/file"),
+    ("//alice:secret@example.com/file", "//***@example.com/file"),
+])
+def test_credentials_in_a_rejected_url_are_not_shown(kn_fresh, stdin, url, shown):
     args, inp = (["-"], url + "\n") if stdin else ([url], None)
     res = kn_fresh("fetch", *args, key=False, input=inp)
     assert res.code == 2, res.err
-    assert "ftp://***@example.com/file" in res.err
+    assert shown in res.err
     assert "secret" not in res.err and "alice" not in res.err
 
 
