@@ -604,13 +604,15 @@ fn daemon_error(resp: daemon::DaemonResponse) -> ApiError {
 
 /// A Money value's `amount` as exact decimal text: a string `amount`
 /// (backend #947 on), else `amount_decimal` (older servers, which send the
-/// amount as a number next to it). A numeric `amount` alone is not read: the
-/// response is decoded through f64, so its digits may no longer be the ones
-/// the server sent. None for anything that isn't a plain decimal, so server
-/// text never reaches the terminal unchecked.
+/// amount as a number next to it), else a whole-number `amount`, which JSON
+/// decoding keeps exactly. A fractional numeric `amount` alone is not read:
+/// it is decoded through f64, so its digits may no longer be the ones the
+/// server sent. None for anything that isn't a plain decimal, so server text
+/// never reaches the terminal unchecked.
 fn money_amount(money: &Value) -> Option<String> {
     let text = match (&money["amount"], &money["amount_decimal"]) {
         (Value::String(s), _) | (_, Value::String(s)) => s.clone(),
+        (Value::Number(n), _) if !n.is_f64() => n.to_string(),
         _ => return None,
     };
     let digits = text.strip_prefix('-').unwrap_or(&text);
@@ -1290,6 +1292,10 @@ fn missing_results() -> ApiError {
     malformed_response("The response has no `results` list.")
 }
 
+fn not_a_page() -> ApiError {
+    malformed_response("The fetched result is not a page object.")
+}
+
 pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_key: Option<&str>) {
     let api_key = key_override_or_exit(api_key, output);
     let keyed = api_key.is_some() || !matches!(config::stored_key(), config::StoredKey::None);
@@ -1318,6 +1324,9 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
         if is_page_error(page) {
             handle_api_error((page_error(page), false), output);
         }
+        if !page.is_object() {
+            handle_api_error((not_a_page(), false), output);
+        }
         normalize_page(page);
         print_single_page(page, output);
         return;
@@ -1340,8 +1349,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
             handle_api_error((page_error(only), true), output);
         }
         let Some(page) = single_page_with_call_usage(data) else {
-            let err = malformed_response("The fetched result is not a page object.");
-            handle_api_error((err, true), output);
+            handle_api_error((not_a_page(), true), output);
         };
         print_single_page(&page, output);
         return;
@@ -1511,8 +1519,12 @@ mod tests {
             "balance": {"amount": 399.996, "amount_decimal": "399.996", "currency": "usd"},
         }});
         assert_eq!(line(a), want("$399.996"));
-        // A numeric amount alone is not read: decoded through f64, its digits
-        // may not be the server's (0.30000000000000001 reads as 0.3).
+        // A whole-number amount is exact, so it is read without amount_decimal.
+        let whole: Value =
+            serde_json::from_str(r#"{"usage": {"balance": {"amount": 12}}}"#).unwrap();
+        assert_eq!(line(whole), want("$12"));
+        // A fractional numeric amount alone is not read: decoded through f64,
+        // its digits may not be the server's (0.30000000000000001 reads as 0.3).
         let raw = r#"{"usage": {"balance": {"amount": 0.30000000000000001, "currency": "usd"}}}"#;
         let bare: Value = serde_json::from_str(raw).unwrap();
         assert_eq!(line(bare), None);
