@@ -57,7 +57,7 @@ fn error_detail(body: &serde_json::Value) -> Option<String> {
 }
 
 /// The first non-empty line of `input`, trimmed: the API key for
-/// `login --api-key -`.
+/// `login --api-key -`, or the device code for `login --complete -`.
 fn read_key(input: impl std::io::BufRead) -> Result<String, &'static str> {
     for line in input.lines() {
         let line = line.map_err(|_| "Could not read the API key from stdin")?;
@@ -123,13 +123,6 @@ fn next_step(code: &DeviceCode, now: u64) -> Vec<String> {
         "--expires-at".into(),
         now.saturating_add(code.expires_in).to_string(),
     ]
-}
-
-/// Now, in Unix seconds.
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// What `login --non-interactive` prints: everything an agent needs to show
@@ -411,6 +404,13 @@ impl PollMode {
         }
     }
 
+    /// Whether a 5xx without a JSON `error` (a gateway's page) counts toward
+    /// `MAX_SERVER_ERROR_RETRIES`: for `--complete`, so a valid code exits 9
+    /// rather than waiting out its lifetime and reading as expired.
+    fn counts_every_server_error(self) -> bool {
+        matches!(self, PollMode::Complete { .. })
+    }
+
     /// The message when the server says the code expired.
     fn expired_message(self) -> &'static str {
         match self {
@@ -469,7 +469,7 @@ async fn poll_for_token(
     device_code: &str,
     mode: PollMode,
 ) -> Result<Token, Box<ApiError>> {
-    let (interval, expires_in) = mode.timing(unix_now());
+    let (interval, expires_in) = mode.timing(crate::update::now_epoch());
     let deadline = std::time::Instant::now() + Duration::from_secs(expires_in);
     let mut interval = interval.max(1); // a server-sent 0 must not busy-poll
     let mut next_wait = mode.first_wait(interval);
@@ -547,10 +547,9 @@ async fn poll_for_token(
         let body: Option<serde_json::Value> = resp.json().await.ok();
 
         // A backend that keeps failing must not hang login until the code
-        // expires. `--complete` also counts a 5xx without a JSON error (a
-        // gateway's HTML page), so it exits 9, not "expired", for a valid code.
+        // expires (see `PollMode::counts_every_server_error`).
         let server_error = server_error_failure(status, body.as_ref()).or_else(|| {
-            (matches!(mode, PollMode::Complete { .. }) && status >= 500)
+            (mode.counts_every_server_error() && status >= 500)
                 .then(|| format!("Authorization error: HTTP {status}"))
         });
         match server_error {
@@ -773,7 +772,7 @@ fn print_json_line(value: &serde_json::Value) {
 /// with `exit`.
 fn exit_agent_error(err: &ApiError, hint: &str, exit: i32) -> ! {
     print_json_line(&err.to_value_with_hint(Some(hint.to_string())));
-    crate::ui::error_line(&err.display());
+    crate::ui::error_line(&err.summary_line());
     std::process::exit(exit);
 }
 
@@ -838,7 +837,7 @@ pub async fn login_start() {
     let Some(link) = browser_url(&code) else {
         exit_agent_error(&login_failed(NOT_A_WEB_LINK), USE_A_KEY_HINT, 1);
     };
-    print_json_line(&handshake_json(&code, &link, unix_now()));
+    print_json_line(&handshake_json(&code, &link, crate::update::now_epoch()));
 
     ui::step_done("Requested device code");
     // Never the device code: it redeems the key once approved, and stderr
@@ -861,13 +860,20 @@ pub async fn login_complete(device_code: &str, interval: Option<u64>, expires_at
     use crate::ui;
 
     ui::header("keenable login");
-    let device_code = device_code.trim();
+    const CODE_HINT: &str = "Pass the device code from the next_step that keenable login --non-interactive printed, or pipe it in with --complete -";
+    // `-` reads the code from stdin, out of the process list (like
+    // `--api-key -`). It never waits for typing.
+    let from_stdin = (device_code == "-").then(|| {
+        let code = (!std::io::stdin().is_terminal())
+            .then(|| read_key(std::io::stdin().lock()).ok())
+            .flatten();
+        code.unwrap_or_else(|| {
+            exit_agent_error(&login_failed("No device code on stdin"), CODE_HINT, 1)
+        })
+    });
+    let device_code = from_stdin.as_deref().unwrap_or(device_code).trim();
     if device_code.is_empty() {
-        exit_agent_error(
-            &login_failed("The device code is empty"),
-            "Pass the device code from the next_step that keenable login --non-interactive printed",
-            1,
-        );
+        exit_agent_error(&login_failed("The device code is empty"), CODE_HINT, 1);
     }
     let client = agent_preflight();
 

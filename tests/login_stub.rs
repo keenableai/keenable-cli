@@ -915,3 +915,30 @@ async fn complete_refuses_before_polling_when_the_config_dir_cannot_be_written()
     assert!(v["hint"].as_str().unwrap().contains("writable"), "{v}");
     assert!(stub.seen(TOKEN).is_empty());
 }
+
+#[tokio::test]
+async fn complete_reads_the_device_code_from_stdin() {
+    let approved = json!({"api_key": "keen_agent"});
+    let stub = Stub::start(vec![(TOKEN, vec![(200, approved)])]).await;
+    let home = Home::new("agent-complete-stdin");
+
+    let out = keenable(
+        &home,
+        &stub.base,
+        &["login", "--complete", "-"],
+        "\n dev_piped \n",
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        stub.seen(TOKEN)[0].body.as_ref().unwrap()["device_code"],
+        "dev_piped"
+    );
+
+    // Nothing on stdin: a JSON error, no request.
+    let stub = Stub::start(vec![]).await;
+    let out = keenable(&home, &stub.base, &["login", "--complete", "-"], "").await;
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_line(&out)["message"], "No device code on stdin");
+    assert!(stub.seen(TOKEN).is_empty());
+}
