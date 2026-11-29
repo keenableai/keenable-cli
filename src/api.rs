@@ -243,21 +243,20 @@ impl ApiError {
         Value::Object(map)
     }
 
-    /// The structured error agents get (`to_yaml_value`), plus `hint` when
-    /// there is one.
-    pub fn to_value_with_hint(&self, hint: Option<String>) -> Value {
-        let mut val = self.to_yaml_value();
-        if let Some(hint) = hint {
-            val["hint"] = Value::String(hint);
-        }
-        val
-    }
-
     /// The machine-output error object: `to_yaml_value` plus the next step
     /// (`hint`) and, where adding credits or getting a key is the fix,
     /// `billing_url`. YAML and JSON carry the same keys, in this order.
     pub fn to_machine_value(&self, authenticated: bool) -> Value {
-        let mut val = self.to_value_with_hint(self.hint(authenticated));
+        self.to_machine_value_with_hint(authenticated, self.hint(authenticated))
+    }
+
+    /// `to_machine_value` with the caller's own `hint` (the agent login
+    /// steps name their own next step).
+    pub fn to_machine_value_with_hint(&self, authenticated: bool, hint: Option<String>) -> Value {
+        let mut val = self.to_yaml_value();
+        if let Some(hint) = hint {
+            val["hint"] = Value::String(hint);
+        }
         if let Some(url) = self.billing_url(authenticated) {
             val["billing_url"] = Value::String(url);
         }

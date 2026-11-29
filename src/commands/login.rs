@@ -31,6 +31,8 @@ const COMPLETE_MAX_WAIT_SECS: u64 = DEFAULT_EXPIRES_IN;
 /// (exit 7) instead of holding it for the code's whole lifetime.
 const MAX_TRANSPORT_ERRORS: u32 = 3;
 const DEFAULT_EXPIRES_IN: u64 = 600;
+/// The longest any login waits for approval, whatever lifetime it is given.
+const MAX_WAIT_SECS: u64 = 24 * 60 * 60;
 const DEFAULT_INTERVAL: u64 = 5;
 
 struct DeviceCode {
@@ -292,7 +294,7 @@ fn classify_poll(
     let retry_after = retry_after.or_else(|| body.and_then(body_retry_after));
 
     if status == 429 {
-        let backed_off = interval + SLOW_DOWN_STEP_SECS;
+        let backed_off = interval.saturating_add(SLOW_DOWN_STEP_SECS);
         return PollStep::Wait {
             interval: backed_off,
             next_wait: retry_after.unwrap_or(backed_off).max(backed_off),
@@ -337,7 +339,9 @@ fn classify_poll(
             }
         }
         Some("slow_down") => {
-            let interval = (interval + SLOW_DOWN_STEP_SECS).max(server_interval);
+            let interval = interval
+                .saturating_add(SLOW_DOWN_STEP_SECS)
+                .max(server_interval);
             PollStep::Wait {
                 interval,
                 next_wait: interval,
@@ -439,13 +443,19 @@ struct Token {
     identity: serde_json::Map<String, serde_json::Value>,
 }
 
-/// The `IDENTITY_FIELDS` the token response holds as non-blank strings.
+/// The `IDENTITY_FIELDS` the token response holds as non-blank strings,
+/// with any copy of the issued `key` masked (a full key is never printed).
 /// Anything else (absent, null, another type) is left out, never invented.
-fn token_identity(body: Option<&serde_json::Value>) -> serde_json::Map<String, serde_json::Value> {
+fn token_identity(
+    body: Option<&serde_json::Value>,
+    key: &str,
+) -> serde_json::Map<String, serde_json::Value> {
+    let scrubber = crate::commands::status::Scrubber::new(key);
     IDENTITY_FIELDS
         .iter()
         .filter_map(|field| {
-            let value = body?.get(*field)?.as_str()?;
+            let mut value = body?.get(*field)?.as_str()?.to_string();
+            scrubber.text(&mut value);
             (!value.trim().is_empty()).then(|| (field.to_string(), value.into()))
         })
         .collect()
@@ -470,7 +480,9 @@ async fn poll_for_token(
     mode: PollMode,
 ) -> Result<Token, Box<ApiError>> {
     let (interval, expires_in) = mode.timing(crate::update::now_epoch());
-    let deadline = std::time::Instant::now() + Duration::from_secs(expires_in);
+    // Capped, so an absurd lifetime (a typo'd --expires-at) can't overflow
+    // the deadline.
+    let deadline = std::time::Instant::now() + Duration::from_secs(expires_in.min(MAX_WAIT_SECS));
     let mut interval = interval.max(1); // a server-sent 0 must not busy-poll
     let mut next_wait = mode.first_wait(interval);
     let mut legacy = false;
@@ -513,19 +525,41 @@ async fn poll_for_token(
             })
         };
 
-        // A dropped poll keeps polling (see `PollMode::max_transport_errors`).
-        // A poll that stalls must not run past the deadline either.
+        // A poll that stalls must not run past the deadline: its timeout
+        // (body included) is the time left, at most 10s.
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let resp = match client
+        if remaining.is_zero() {
+            return Err(failed(mode.timeout_message(), 0, None));
+        }
+        let sent = client
             .post(api_url("/v1/auth/agent/token"))
             .json(&payload)
-            .timeout(remaining.clamp(Duration::from_secs(1), Duration::from_secs(10)))
+            .timeout(remaining.min(Duration::from_secs(10)))
             .send()
-            .await
-        {
-            Ok(r) => {
+            .await;
+        // A response whose body never arrives is as much a dropped poll as
+        // one that never connects.
+        let answer = match sent {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse::<u64>().ok());
+                resp.bytes().await.map(|raw| (status, retry_after, raw))
+            }
+            Err(e) => Err(e),
+        };
+        // A dropped poll keeps polling (see `PollMode::max_transport_errors`),
+        // unless the deadline cut it short: then the code has expired.
+        let (status, retry_after, raw) = match answer {
+            Ok(answer) => {
                 transport_errors = 0;
-                r
+                answer
+            }
+            Err(_) if std::time::Instant::now() >= deadline => {
+                return Err(failed(mode.timeout_message(), 0, None));
             }
             Err(e) => {
                 transport_errors += 1;
@@ -537,14 +571,7 @@ async fn poll_for_token(
                 }
             }
         };
-
-        let status = resp.status().as_u16();
-        let retry_after = resp
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok());
-        let body: Option<serde_json::Value> = resp.json().await.ok();
+        let body: Option<serde_json::Value> = serde_json::from_slice(&raw).ok();
 
         // A backend that keeps failing must not hang login until the code
         // expires (see `PollMode::counts_every_server_error`).
@@ -563,8 +590,8 @@ async fn poll_for_token(
         match classify_poll(status, retry_after, body.as_ref(), interval) {
             PollStep::Done(key) => {
                 return Ok(Token {
+                    identity: token_identity(body.as_ref(), &key),
                     api_key: key,
-                    identity: token_identity(body.as_ref()),
                 });
             }
             PollStep::Wait {
@@ -771,7 +798,9 @@ fn print_json_line(value: &serde_json::Value) {
 /// YAML errors plus `hint`), a one-line `error:` summary on stderr, and exit
 /// with `exit`.
 fn exit_agent_error(err: &ApiError, hint: &str, exit: i32) -> ! {
-    print_json_line(&err.to_value_with_hint(Some(hint.to_string())));
+    // Sent without a key, so a keyless 429 carries `billing_url` like
+    // search's.
+    print_json_line(&err.to_machine_value_with_hint(false, Some(hint.to_string())));
     crate::ui::error_line(&err.summary_line());
     std::process::exit(exit);
 }
@@ -1099,9 +1128,32 @@ mod tests {
             "type": "invalid_request_error",
         }));
         assert_eq!(
-            err.to_value_with_hint(Some("Run it again".into()))
+            err.to_machine_value_with_hint(false, Some("Run it again".into()))
                 .to_string(),
             r#"{"error":"Login failed","type":"invalid_request_error","code":"device_code_denied","message":"Authorization was denied.","hint":"Run it again"}"#
+        );
+        // A keyless 429 adds billing_url after hint, as search's errors do.
+        let limited = ApiError {
+            status: 429,
+            error: "Too many requests".into(),
+            ..Default::default()
+        }
+        .with_v1_fields(
+            &json!({"type": "rate_limit_error", "billing_url": "https://keenable.ai/b"}),
+        );
+        let v = limited.to_machine_value_with_hint(false, Some("Later".into()));
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys.last().map(|k| k.as_str()), Some("billing_url"), "{v}");
+        assert_eq!(v["hint"], "Later");
+    }
+
+    #[test]
+    fn backoff_never_overflows() {
+        let max = u64::MAX;
+        assert_eq!(classify_poll(429, None, None, max), wait(max, max));
+        assert_eq!(
+            classify_poll(400, None, Some(&json!({"error": "slow_down"})), max),
+            wait(max, max)
         );
     }
 
@@ -1116,16 +1168,25 @@ mod tests {
             "label": "agent on build-01",
         });
         assert_eq!(
-            complete_json(token_identity(Some(&body))).to_string(),
+            complete_json(token_identity(Some(&body), "keen_secret")).to_string(),
             r#"{"ok":true,"org_id":"org_1","key_id":"key_1","label":"agent on build-01"}"#
         );
         // Unknown, null, blank or non-string fields are left out.
         let sparse = json!({"api_key": "keen_x", "org_id": null, "key_id": 7, "label": " "});
         assert_eq!(
-            complete_json(token_identity(Some(&sparse))),
+            complete_json(token_identity(Some(&sparse), "keen_x")),
             json!({"ok": true})
         );
-        assert_eq!(complete_json(token_identity(None)), json!({"ok": true}));
+        assert_eq!(
+            complete_json(token_identity(None, "keen_x")),
+            json!({"ok": true})
+        );
+        // A server that echoes the key in an identity field: masked.
+        let key = "keen_abcdefghijklmnopwxyz";
+        let echo = json!({"api_key": key, "key_id": key, "label": format!("cli {key}")});
+        let out = complete_json(token_identity(Some(&echo), key)).to_string();
+        assert!(!out.contains(key), "{out}");
+        assert!(out.contains("keen_…wxyz"), "{out}");
     }
 
     #[test]
