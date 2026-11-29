@@ -49,7 +49,7 @@ def test_keyless_fetch_from_stdin_takes_one_url(kn_fresh):
     # The public endpoint is IP-rate-limited: a 429 (exit 4) still shows
     # the one stdin URL went out keyless; tests/api_url.rs checks the body.
     if res.code == 4:
-        assert "increase your limits" in res.yaml().get("hint", ""), res.out
+        assert "for a higher limit" in res.yaml().get("hint", ""), res.out
         return
     assert res.code == 0, res.err
     assert res.yaml()["title"] == "Example Domain"

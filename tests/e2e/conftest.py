@@ -18,6 +18,7 @@ import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
@@ -36,6 +37,22 @@ EXAMPLE_BODY = "This domain is for use in documentation examples"
 
 # Every monitor or URL this suite makes up is named with this prefix.
 E2E_PREFIX = "keenable-cli-e2e-"
+
+
+# Proxy variables a test clears so a request goes direct.
+PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+              "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
+
+
+def seed_update_cache(home) -> None:
+    """Write a fresh update-check cache under `home`, so a human-facing
+    command (which starts a version check) makes no GitHub call."""
+    keen = Path(home) / ".keenable"
+    keen.mkdir(parents=True, exist_ok=True)
+    (keen / ".update_check").write_text(json.dumps({
+        "last_check": int(time.time()),
+        "latest_version": "0.0.0",  # never newer than the installed build → no notice, no fetch
+    }))
 
 
 def e2e_name() -> str:
@@ -180,12 +197,7 @@ def kn_offline(tmp_path) -> Runner:
     Human-facing commands (config, configure-mcp, reset, login) start a version
     check; the seeded cache answers it, so they make no GitHub call.
     """
-    keen = tmp_path / ".keenable"
-    keen.mkdir(parents=True, exist_ok=True)
-    (keen / ".update_check").write_text(json.dumps({
-        "last_check": int(time.time()),
-        "latest_version": "0.0.0",  # never newer than the installed build → no notice, no fetch
-    }))
+    seed_update_cache(tmp_path)
     return Runner(str(tmp_path))
 
 

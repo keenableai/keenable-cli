@@ -236,7 +236,14 @@ error on stdout (`error`, `type`, `code`, `message`, `fix`, `retry_after`, `hint
 and a one-line summary on stderr; `--json` prints the same error object as one
 line of JSON *(next release)*. With `-p`, errors go only to stderr; from the next
 release the results of a successful call go to stdout (the header, warnings and
-hints stay on stderr). The exit code
+hints stay on stderr).
+
+*(next release)* A wait of a minute or more also reads as minutes and hours
+(`Retry after 10m 22s (622s)`), in the hint and in the stderr summary of a
+`429` (`error: Rate limit exceeded: … Retry after 10m 22s (622s)`). Out of
+credits (exit 5) and a keyless rate limit add `billing_url`
+(https://keenable.ai/console, or the link the API sent) after `hint`; `-p`
+shows it as `Add credits: …` when credits are out. The exit code
 says what failed, so a script does not need to parse the output:
 
 | Code | Meaning |
