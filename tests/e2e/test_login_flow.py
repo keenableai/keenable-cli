@@ -142,12 +142,14 @@ def test_complete_with_a_bogus_code_fails_with_a_json_error(tmp_path):
     ("--complete", "dev", "--api-key", "keen_x"),
     ("--non-interactive", "--complete", "dev"),
 ])
+@pytest.mark.offline
 def test_agent_login_flags_conflict(tmp_path, args):
     """Offline: clap rejects the combination before any request (exit 2)."""
     res = Runner(str(tmp_path))("login", *args, key=False)
     assert res.code == 2, res.out + res.err
 
 
+@pytest.mark.offline
 def test_agent_login_reports_a_bad_api_url_as_json(tmp_path):
     """Offline: an invalid KEENABLE_API_URL stops before any request, with
     the error as one JSON line like every other agent-login failure."""
