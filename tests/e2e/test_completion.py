@@ -4,10 +4,12 @@ Local only (no API call, no key): each script is checked by the shell that
 reads it when that shell is installed, and skipped otherwise.
 """
 
+import os
+import shutil
 import subprocess
 
 import pytest
-from conftest import needs, requires_posix
+from conftest import requires_posix
 
 pytestmark = pytest.mark.offline
 
@@ -21,8 +23,17 @@ SHELLS = ("bash", "zsh", "fish", "powershell", "elvish")
 def script_file(kn, shell, tmp_path):
     res = kn("completion", shell, key=False)
     assert res.code == 0, res.err
-    path = tmp_path / f"keenable.{shell}"
+    # PowerShell only runs a file as a script when it ends in .ps1.
+    ext = "ps1" if shell == "powershell" else shell
+    path = tmp_path / f"keenable.{ext}"
     path.write_text(res.out, encoding="utf-8")
+    return path
+
+
+def needs(shell):
+    path = shutil.which(shell)
+    if not path:
+        pytest.skip(f"{shell} is not installed")
     return path
 
 
@@ -88,34 +99,69 @@ def test_bash_completes_flags_after_a_positional(kn, tmp_path):
 
 
 # Runs wherever pwsh is installed (GitHub's Linux, macOS and Windows runners
-# have it). `TabExpansion2` is what PowerShell calls on Tab.
+# have it). `TabExpansion2` is what PowerShell calls on Tab. PowerShell only
+# runs a native completer for a command it can resolve, so `keenable` must be
+# on PATH; `$ErrorActionPreference = 'Stop'` turns an error while loading the
+# script into a non-zero exit instead of silently empty completions.
 @pytest.mark.parametrize(
-    "line,expected,absent",
+    "line,cursor,expected,absent",
     [
-        ("keenable ", "search", "daemon"),
+        ("keenable ", None, "search", "daemon"),
         # A positional (the query) before the flag: clap_complete's own loop
         # looked up `keenable;search;rust` and offered nothing.
-        ("keenable search rust --pre", "--pretty", None),
-        ("keenable -v monitors cre", "create", None),
-        ("keenable monitors get abc --js", "--json", None),
+        ("keenable search rust --pre", None, "--pretty", None),
+        ("keenable -v monitors cre", None, "create", None),
+        ("keenable monitors get abc --js", None, "--json", None),
+        # The cursor on the empty word between the two spaces: the words to
+        # its right must not count, so this completes top-level subcommands.
+        ("keenable  monitors create", 9, "search", "--every"),
     ],
 )
-def test_powershell_completes(kn, tmp_path, line, expected, absent):
+def test_powershell_completes(kn, tmp_path, line, cursor, expected, absent):
     pwsh = needs("pwsh")
     path = script_file(kn, "powershell", tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    exe = "keenable.exe" if os.name == "nt" else "keenable"
+    src = shutil.which(kn.bin)
+    assert src, f"keenable binary not found: {kn.bin}"
+    shutil.copy(src, bin_dir / exe)
     probe = (
+        "$ErrorActionPreference = 'Stop'; "
         f". '{path}'; "
-        f"(TabExpansion2 -inputScript '{line}' -cursorColumn {len(line)}).CompletionMatches"
+        "if (-not (Get-Command keenable -CommandType Application)) { throw 'keenable not on PATH' }; "
+        f"(TabExpansion2 -inputScript '{line}' -cursorColumn {len(line) if cursor is None else cursor}).CompletionMatches"
         " | ForEach-Object { $_.CompletionText }"
     )
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
     res = subprocess.run(
-        [pwsh, "-NoProfile", "-NonInteractive", "-Command", probe], capture_output=True, text=True
+        [pwsh, "-NoProfile", "-NonInteractive", "-Command", probe],
+        capture_output=True,
+        text=True,
+        env=env,
     )
     assert res.returncode == 0, res.stderr
     got = res.stdout.split()
-    assert expected in got, f"`{line}<Tab>` gave {got}"
+    assert expected in got, f"`{line}<Tab>` gave {got}; stderr: {res.stderr}"
     if absent:
         assert absent not in got
+
+
+@requires_posix
+def test_bash_does_not_offer_hidden_flags(kn, tmp_path):
+    bash = needs("bash")
+    path = script_file(kn, "bash", tmp_path)
+    probe = (
+        f'source "{path}" && '
+        "COMP_WORDS=(keenable fetch https://example.com --); COMP_CWORD=3; "
+        "_keenable keenable -- https://example.com; "
+        'echo "${COMPREPLY[*]}"'
+    )
+    res = subprocess.run([bash, "--norc", "--noprofile", "-c", probe], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    flags = res.stdout.split()
+    assert "--max-age-hours" in flags, flags
+    assert "--live" not in flags, "the hidden, deprecated --live is completed"
 
 
 def test_completion_unknown_shell_is_a_usage_error(kn):

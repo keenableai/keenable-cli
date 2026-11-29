@@ -18,7 +18,7 @@ pub fn completion(shell: Shell) {
 
 /// The completion script for `shell`, generated from the CLI's command tree.
 pub fn script(shell: Shell) -> String {
-    let mut cmd = without_hidden_subcommands(crate::Cli::command());
+    let mut cmd = visible_only(&crate::Cli::command());
     let mut out = Vec::new();
     clap_complete::generate(shell, &mut cmd, BIN, &mut out);
     let script = String::from_utf8_lossy(&out).into_owned();
@@ -67,11 +67,13 @@ fn descend_only_through_subcommands_powershell(script: &str) -> String {
     $command = 'keenable'
     for ($i = 1; $i -lt $commandElements.Count; $i++) {{
         $element = $commandElements[$i]
+        # Only the words before the one at the cursor: the word being
+        # completed ends at the cursor, and later words end after it.
+        if ($element.Extent.EndOffset -ge $cursorPosition) {{
+            break
+        }}
         if ($element -isnot [StringConstantExpressionAst]) {{
             continue
-        }}
-        if ($element.Value -eq $wordToComplete) {{
-            break
         }}
         if ($element.StringConstantType -eq [StringConstantType]::BareWord -and
             $commands -contains "$command;$($element.Value)") {{
@@ -124,25 +126,45 @@ fn patch(script: &str, old: &str, new: &str, shell: &str) -> String {
     script.replacen(old, new, 1)
 }
 
-/// `cli` without its hidden subcommands (the internal `daemon`).
+/// `cmd` without anything hidden, at every level: the internal `daemon`
+/// subcommand and hidden flags such as the deprecated `fetch --live`.
 ///
-/// clap_complete's generators list hidden subcommands too, and clap has no
-/// way to remove a subcommand, so the top level is rebuilt from its parts:
-/// the parts a completion script reads (arguments, groups, subcommands,
-/// about, version). Only the top level has hidden subcommands; a test checks
-/// that no level below does.
-fn without_hidden_subcommands(cli: Command) -> Command {
-    let cmd = Command::new(BIN)
-        .version(env!("CARGO_PKG_VERSION"))
-        .args(cli.get_arguments().cloned())
-        .groups(cli.get_groups().cloned())
-        .subcommands(cli.get_subcommands().filter(|s| !s.is_hide_set()).cloned())
-        .subcommand_required(cli.is_subcommand_required_set())
-        .arg_required_else_help(cli.is_arg_required_else_help_set());
-    match cli.get_about() {
-        Some(about) => cmd.about(about.clone()),
-        None => cmd,
+/// Most of clap_complete's generators list hidden subcommands and flags too,
+/// and clap has no way to remove either, so each level is rebuilt from the
+/// parts a completion script reads: arguments, groups (without the hidden
+/// arguments), subcommands, about, visible aliases, version.
+fn visible_only(cmd: &Command) -> Command {
+    let hidden: Vec<&clap::Id> = cmd
+        .get_arguments()
+        .filter(|a| a.is_hide_set())
+        .map(|a| a.get_id())
+        .collect();
+    let groups = cmd.get_groups().map(|g| {
+        let mut g = g.clone();
+        let multiple = g.is_multiple();
+        clap::ArgGroup::new(g.get_id().clone())
+            .args(g.get_args().filter(|id| !hidden.contains(id)).cloned())
+            .multiple(multiple)
+            .required(g.is_required_set())
+    });
+    let mut out = Command::new(cmd.get_name().to_owned())
+        .args(cmd.get_arguments().filter(|a| !a.is_hide_set()).cloned())
+        .groups(groups)
+        .subcommands(
+            cmd.get_subcommands()
+                .filter(|s| !s.is_hide_set())
+                .map(visible_only),
+        )
+        .visible_aliases(cmd.get_visible_aliases().map(str::to_owned))
+        .subcommand_required(cmd.is_subcommand_required_set())
+        .arg_required_else_help(cmd.is_arg_required_else_help_set());
+    if let Some(version) = cmd.get_version() {
+        out = out.version(version.to_owned());
     }
+    if let Some(about) = cmd.get_about() {
+        out = out.about(about.clone());
+    }
+    out
 }
 
 #[cfg(test)]
@@ -150,13 +172,17 @@ mod tests {
     use super::*;
     use clap::ValueEnum;
 
-    fn hidden_subcommands(cmd: &Command, path: &str, found: &mut Vec<String>) {
+    /// Every hidden subcommand or argument in `cmd`'s tree, as paths.
+    fn hidden_items(cmd: &Command, path: &str, found: &mut Vec<String>) {
+        for arg in cmd.get_arguments().filter(|a| a.is_hide_set()) {
+            found.push(format!("{path} --{}", arg.get_id()));
+        }
         for sub in cmd.get_subcommands() {
             let sub_path = format!("{path} {}", sub.get_name());
             if sub.is_hide_set() {
                 found.push(sub_path.clone());
             }
-            hidden_subcommands(sub, &sub_path, found);
+            hidden_items(sub, &sub_path, found);
         }
     }
 
@@ -211,21 +237,37 @@ mod tests {
     }
 
     #[test]
-    fn only_the_top_level_has_hidden_subcommands() {
+    fn nothing_hidden_survives_at_any_level() {
         let cli = crate::Cli::command();
-        assert!(
-            cli.get_subcommands()
-                .any(|s| s.get_name() == "daemon" && s.is_hide_set()),
-            "the daemon subcommand is expected to be hidden"
-        );
-        let mut found = Vec::new();
-        for sub in cli.get_subcommands() {
-            hidden_subcommands(sub, sub.get_name(), &mut found);
+        let mut before = Vec::new();
+        hidden_items(&cli, "keenable", &mut before);
+        for expected in ["keenable daemon", "keenable fetch --live"] {
+            assert!(
+                before.iter().any(|p| p == expected),
+                "{expected} not hidden: {before:?}"
+            );
         }
-        assert!(
-            found.is_empty(),
-            "without_hidden_subcommands only strips the top level; hidden below it: {found:?}"
-        );
+        let mut after = Vec::new();
+        let mut rebuilt = visible_only(&cli);
+        rebuilt.build();
+        hidden_items(&rebuilt, "keenable", &mut after);
+        assert!(after.is_empty(), "hidden items left: {after:?}");
+    }
+
+    #[test]
+    fn no_script_offers_the_hidden_live_flag() {
+        for shell in Shell::value_variants() {
+            let out = script(*shell);
+            // fish spells long flags `-l live`, the others `--live`.
+            assert!(
+                !out.contains("--live") && !out.contains("-l live"),
+                "{shell}: offers the hidden --live"
+            );
+            assert!(
+                out.contains("max-age-hours"),
+                "{shell}: misses --max-age-hours"
+            );
+        }
     }
 
     #[test]
@@ -236,7 +278,7 @@ mod tests {
             .filter(|s| !s.is_hide_set())
             .map(|s| s.get_name().to_owned())
             .collect();
-        let mut rebuilt = without_hidden_subcommands(crate::Cli::command());
+        let mut rebuilt = visible_only(&crate::Cli::command());
         let names: Vec<String> = rebuilt
             .get_subcommands()
             .map(|s| s.get_name().to_owned())
