@@ -170,6 +170,14 @@ impl ApiError {
         self
     }
 
+    /// `with_v1_fields` when a JSON body was parsed; unchanged otherwise.
+    pub fn with_v1_fields_opt(self, body: Option<&Value>) -> Self {
+        match body {
+            Some(body) => self.with_v1_fields(body),
+            None => self,
+        }
+    }
+
     /// Structured YAML output for agent consumption. The v1 fields are only
     /// present when the server sent them.
     pub fn to_yaml_value(&self) -> Value {
@@ -203,6 +211,16 @@ impl ApiError {
             map.insert("cause".into(), Value::String(cause));
         }
         Value::Object(map)
+    }
+
+    /// The structured error agents get (`to_yaml_value`), plus `hint` when
+    /// there is one.
+    pub fn to_value_with_hint(&self, hint: Option<String>) -> Value {
+        let mut val = self.to_yaml_value();
+        if let Some(hint) = hint {
+            val["hint"] = Value::String(hint);
+        }
+        val
     }
 
     /// "Retry after 30s" from `Retry-After`, else "Retry after <time>" from
@@ -549,17 +567,26 @@ pub fn api_base() -> &'static str {
     }
 }
 
+/// An invalid `KEENABLE_API_URL` as an error, and the hint with the fix.
+pub fn invalid_api_base_error(msg: &str) -> (ApiError, String) {
+    let err = ApiError {
+        error: format!("Invalid {API_URL_ENV}"),
+        message: Some(msg.to_string()),
+        ..Default::default()
+    };
+    (
+        err,
+        format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}."),
+    )
+}
+
 /// Report an invalid `KEENABLE_API_URL` with the fix and exit 1: as a
 /// structured YAML error on stdout when `yaml` (agent-facing commands),
 /// otherwise as human text on stderr.
 pub fn exit_invalid_api_base(msg: &str, yaml: bool) -> ! {
-    let hint = format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}.");
+    let (err, hint) = invalid_api_base_error(msg);
     if yaml {
-        let out = serde_json::json!({
-            "error": format!("Invalid {API_URL_ENV}"),
-            "message": msg,
-            "hint": hint,
-        });
+        let out = err.to_value_with_hint(Some(hint));
         // Like API errors in YAML mode: the structured error on stdout and
         // a one-line summary on stderr.
         crate::ui::stdout(&serde_yaml::to_string(&out).unwrap_or_default());
@@ -657,10 +684,7 @@ pub async fn handle_response(resp: reqwest::Response) -> Result<Value, Box<ApiEr
         request_id,
         ..Default::default()
     };
-    Err(Box::new(match &body_json {
-        Some(body) => err.with_v1_fields(body),
-        None => err,
-    }))
+    Err(Box::new(err.with_v1_fields_opt(body_json.as_ref())))
 }
 
 #[cfg(test)]

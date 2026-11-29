@@ -644,11 +644,7 @@ fn report_api_error(err: &ApiError, authenticated: bool, human: bool) {
                 ui::sub_info(&format!("{}. {}", i + 1, ui::one_line(msg)));
             }
         }
-        let mut val = err.to_yaml_value();
-        if let Some(hint) = hint {
-            val["hint"] = Value::String(hint);
-        }
-        print_yaml(&val);
+        print_yaml(&err.to_value_with_hint(hint));
         // One line on stderr too, so a script that reads only stderr (or
         // only checks it) sees the failure; the exit code says which kind.
         ui::error_line(&err.display());

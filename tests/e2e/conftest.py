@@ -57,6 +57,14 @@ class Result:
         assert isinstance(data, dict), f"stdout is not a YAML map:\n{self.out[:500]}"
         return data
 
+    def json(self) -> dict:
+        """stdout as one line of JSON holding a map."""
+        lines = self.out.splitlines()
+        assert len(lines) == 1, f"stdout is not one line:\n{self.out[:500]}"
+        data = json.loads(lines[0])
+        assert isinstance(data, dict), f"stdout is not a JSON map:\n{self.out[:500]}"
+        return data
+
 
 class Runner:
     """Runs the keenable binary under an isolated HOME."""

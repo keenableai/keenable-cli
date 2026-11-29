@@ -724,6 +724,21 @@ async fn run_monitors(action: MonitorsAction, human: bool, api_key: Option<&str>
     m::run(call, view, human, api_key).await;
 }
 
+impl Commands {
+    /// `login --non-interactive` or `login --complete`: the agent login
+    /// steps, whose output is for a program.
+    fn is_agent_login(&self) -> bool {
+        matches!(
+            self,
+            Commands::Login {
+                non_interactive,
+                complete,
+                ..
+            } if *non_interactive || complete.is_some()
+        )
+    }
+}
+
 /// Fail fast on an invalid `KEENABLE_API_URL` before any command talks to
 /// the API. Agent-facing output (search/fetch without `-p`) also gets the
 /// error as YAML on stdout, like API errors.
@@ -732,11 +747,7 @@ fn check_api_base(command: &Commands) {
         Commands::Search(args) => !args.pretty,
         Commands::Fetch { pretty, .. } => !*pretty,
         Commands::Monitors(args) => !args.pretty,
-        Commands::Login {
-            non_interactive,
-            complete,
-            ..
-        } if *non_interactive || complete.is_some() => {
+        command if command.is_agent_login() => {
             if let Err(msg) = api::resolved_api_base() {
                 commands::login::exit_invalid_api_base_json(msg);
             }
@@ -780,11 +791,7 @@ async fn run() {
         Commands::Fetch { pretty, .. } => *pretty,
         Commands::Monitors(args) => args.pretty,
         // The agent login steps: their output is for a program.
-        Commands::Login {
-            non_interactive,
-            complete,
-            ..
-        } if *non_interactive || complete.is_some() => false,
+        command if command.is_agent_login() => false,
         Commands::Daemon | Commands::Update => false,
         _ => true,
     };

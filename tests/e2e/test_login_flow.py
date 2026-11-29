@@ -96,21 +96,13 @@ def test_invalid_login_key_rejected_at_login(tmp_path):
 # ── Two-step agent login (--non-interactive, then --complete) ───────────
 
 
-def _one_json_line(res) -> dict:
-    lines = res.out.splitlines()
-    assert len(lines) == 1, f"stdout is not one line:\n{res.out[:500]}"
-    data = json.loads(lines[0])
-    assert isinstance(data, dict), data
-    return data
-
-
-def test_non_interactive_prints_the_code_as_json_and_exits(tmp_path):
+def test_non_interactive_prints_the_code_as_json_and_exits(kn_fresh):
     """Step 1 against the live API: one JSON line, an https link, and the
     command that finishes the login. It never polls or waits."""
-    kn = Runner(str(tmp_path))
+    kn = kn_fresh
     res = kn("login", "--non-interactive", key=False, timeout=30)
     assert res.code == 0, res.out + res.err
-    data = _one_json_line(res)
+    data = res.json()
     assert data["browser_url"].startswith("https://"), data
     assert data["verification_code"], data
     assert isinstance(data["expires_in"], int) and data["expires_in"] > 0, data
@@ -124,11 +116,11 @@ def test_non_interactive_prints_the_code_as_json_and_exits(tmp_path):
     assert not cfg.exists() or "api_key" not in json.loads(cfg.read_text())
 
 
-def test_complete_with_a_bogus_code_fails_with_a_json_error(tmp_path):
-    kn = Runner(str(tmp_path))
+def test_complete_with_a_bogus_code_fails_with_a_json_error(kn_fresh):
+    kn = kn_fresh
     res = kn("login", "--complete", "keenable-cli-e2e-bogus-code", key=False, timeout=60)
     assert res.code == 1, res.out + res.err
-    data = _one_json_line(res)
+    data = res.json()
     assert data["error"] == "Login failed", data
     assert data["message"], data
     assert "--non-interactive" in data["hint"], data
@@ -143,21 +135,21 @@ def test_complete_with_a_bogus_code_fails_with_a_json_error(tmp_path):
     ("--non-interactive", "--complete", "dev"),
 ])
 @pytest.mark.offline
-def test_agent_login_flags_conflict(tmp_path, args):
+def test_agent_login_flags_conflict(kn_offline, args):
     """Offline: clap rejects the combination before any request (exit 2)."""
-    res = Runner(str(tmp_path))("login", *args, key=False)
+    res = kn_offline("login", *args, key=False)
     assert res.code == 2, res.out + res.err
 
 
 @pytest.mark.offline
-def test_agent_login_reports_a_bad_api_url_as_json(tmp_path):
+def test_agent_login_reports_a_bad_api_url_as_json(kn_offline):
     """Offline: an invalid KEENABLE_API_URL stops before any request, with
     the error as one JSON line like every other agent-login failure."""
-    res = Runner(str(tmp_path))(
+    res = kn_offline(
         "login", "--complete", "dev", key=False,
         env={"KEENABLE_API_URL": "http://api.keenable.example"},
     )
     assert res.code == 1, res.out + res.err
-    data = _one_json_line(res)
+    data = res.json()
     assert data["error"] == "Invalid KEENABLE_API_URL", data
     assert "KEENABLE_API_URL" in data["hint"], data
