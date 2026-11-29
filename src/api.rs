@@ -95,8 +95,9 @@ pub struct ApiError {
     pub transport_hint: Option<String>,
     /// Every message in the chain, outermost first (shown with --verbose).
     pub chain: Vec<String>,
-    /// The request failed before any HTTP response arrived. Read only by the
-    /// Unix daemon (and tests) when forwarding errors.
+    /// The request failed before any HTTP response arrived (or, for the
+    /// GitHub release check, without a usable answer): exit 7. Also read by
+    /// the Unix daemon when forwarding errors.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub transport: bool,
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -306,6 +307,16 @@ impl ApiError {
     /// Transport-level failure (no HTTP status): keep the whole cause chain.
     pub fn from_transport(err: &reqwest::Error) -> Self {
         let failure = net::describe(err);
+        Self::from_chain(failure.chain, failure.hint, failure.timeout)
+    }
+
+    /// `from_transport` for a request to `url` outside the Keenable API
+    /// (GitHub for `keenable update --check`): the hint names its host.
+    pub fn from_transport_at(err: &reqwest::Error, url: &str) -> Self {
+        let host = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned));
+        let failure = net::describe_at(err, url, host.as_deref());
         Self::from_chain(failure.chain, failure.hint, failure.timeout)
     }
 

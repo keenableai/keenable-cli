@@ -369,6 +369,23 @@ keenable update                                        # Installer-script instal
 brew update && brew upgrade keenable-cli               # Homebrew
 ```
 
+To see whether a newer version exists without installing anything:
+
+```bash
+keenable update --check                                # Current and latest version, and how to update
+keenable update --check --json                         # The same as one-line JSON (for scripts)
+```
+
+`--check` also says how this binary was installed (`installer`, `homebrew` or
+`other`) and which command updates it. It exits 0 whether or not an update
+exists, and 7 when the latest version can't be fetched from GitHub (with a
+hint about `HTTPS_PROXY` / `NO_PROXY` when the connection failed). The JSON
+output looks like:
+
+```json
+{"current":"0.6.1","latest":"0.7.0","update_available":true,"install_method":"installer","update_command":"keenable update"}
+```
+
 What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
 ## Help and feedback

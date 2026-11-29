@@ -32,6 +32,11 @@ that heading into the version number.
   ``… to authenticate and increase your limits.``), and `Retry later, …` when
   the API sent no time. A script that matched the old wording should read
   the error's `code` (`public_rate_limit_hourly`) and `retry_after` instead.
+- `keenable update --check` shows the current and latest version, how this
+  binary was installed (`installer`, `homebrew` or `other`) and the command
+  that updates it, without installing anything. `--json` prints the same as
+  one line of JSON on stdout. It exits 0 whether or not an update exists, and
+  7 when the latest version can't be fetched from GitHub.
 
 ## 0.8.0 - 2026-11-29
 

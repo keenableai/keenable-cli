@@ -221,9 +221,17 @@ enum Commands {
 
     /// Update keenable to the latest version
     #[command(
-        after_help = "Downloads and installs the latest release from GitHub.\nWorks for installs made with the Keenable installer scripts.\nHomebrew installs: use `brew update && brew upgrade keenable-cli` instead.\n\nExamples:\n  keenable update       Update to the latest version\n  keenable --version    Show the current version"
+        after_help = "Downloads and installs the latest release from GitHub.\nWorks for installs made with the Keenable installer scripts.\nHomebrew installs: use `brew update && brew upgrade keenable-cli` instead.\n\nExamples:\n  keenable update                  Update to the latest version\n  keenable update --check          Show the current and latest versions, install nothing\n  keenable update --check --json   The same as one-line JSON (for scripts)\n  keenable --version               Show the current version\n\n--check prints the current and latest versions, how this binary was installed\n(installer, homebrew or other) and the command that updates it. It exits 0 whether\nor not an update exists, 7 when the latest version can't be fetched from GitHub.\n--json output: {\"current\":\"0.6.1\",\"latest\":\"0.7.0\",\"update_available\":true,\n\"install_method\":\"installer\",\"update_command\":\"keenable update\"}"
     )]
-    Update,
+    Update {
+        /// Check for a newer release without installing it
+        #[arg(long)]
+        check: bool,
+
+        /// With --check: print the result as compact JSON on stdout
+        #[arg(long, requires = "check")]
+        json: bool,
+    },
 
     /// Run the background daemon (internal, auto-started)
     #[command(hide = true)]
@@ -966,7 +974,7 @@ async fn run() {
     // ~5s (on cache miss) to agent-facing YAML/JSON commands and the daemon.
     // `update` is excluded because it performs its own explicit check.
     let wants_update_check = match &cli.command {
-        Commands::Daemon | Commands::Update => false,
+        Commands::Daemon | Commands::Update { .. } => false,
         _ => mode.is_none_or(Output::is_human),
     };
     let update_handle =
@@ -1079,8 +1087,12 @@ async fn run() {
             )
             .await;
         }
-        Commands::Update => {
-            commands::update_cmd::update().await;
+        Commands::Update { check, json } => {
+            if check {
+                commands::update_cmd::check(json).await;
+            } else {
+                commands::update_cmd::update().await;
+            }
         }
         Commands::Daemon => {
             daemon::run_daemon().await;
