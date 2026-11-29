@@ -50,7 +50,7 @@ use output::Output;
     name = "keenable",
     about = "Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP",
     version,
-    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
+    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  keenable status                          Show the account, key and balance in use\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
 )]
 struct Cli {
     /// Show network details: proxy in use, trusted CA sources, and the full
@@ -91,6 +91,20 @@ enum Commands {
     )]
     Login {
         /// API key to save directly (skips browser login); `-` reads it from stdin
+        #[arg(long = "api-key")]
+        api_key: Option<String>,
+    },
+
+    /// Show who the CLI calls the API as: account, key, balance
+    #[command(
+        after_help = "Shows where the API key comes from (--api-key, KEENABLE_API_KEY or the saved key), the\nuser and organization it belongs to, the organization's balance, the API address and the\nsearch mode set in keenable config. Keys are shown masked (keen_…wxyz). Without a key, says so\nand exits 0 without calling the API. The key is checked with GET /v1/auth/user and the balance\nread with GET /v1/billing (both free). The report goes to stdout, warnings and hints to stderr.\n\nExamples:\n  keenable status                         Account at a glance (for humans)\n  keenable status --json                  The same as compact JSON (for scripts and agents)\n  KEENABLE_API_KEY=\"$KEY\" keenable status   Check a specific key (or --api-key)\n  keenable status -v                      Show proxy, trusted CAs and full errors\n\nNot logged in? Run: keenable login\n\nExit codes:\n  0 success, also without a key   1 other error   2 invalid arguments\n  3 the key was rejected   4 rate limited   5 out of credits   6 not found (check\n  KEENABLE_API_URL)   7 network   8 invalid request   9 server error (retry later)\nIf only the balance can't be read, it is left out with a warning, and the exit code is 0.\nWith --json, an error is printed as JSON on stdout plus a one-line summary on stderr."
+    )]
+    Status {
+        /// Print compact JSON on stdout instead of text
+        #[arg(long)]
+        json: bool,
+
+        /// API key to check (overrides the stored key)
         #[arg(long = "api-key")]
         api_key: Option<String>,
     },
@@ -785,7 +799,12 @@ impl OutputArgs {
 /// The output mode of the agent-facing commands (search, fetch, monitors);
 /// None for the management commands, which always print human text.
 fn tool_output(command: &Commands) -> Option<Output> {
-    tool_output_args(command).map(|(name, args)| args.output(name))
+    match command {
+        // Text for people by default; --json is for scripts and agents.
+        Commands::Status { json: true, .. } => Some(Output::Json),
+        Commands::Status { .. } => Some(Output::Pretty),
+        _ => tool_output_args(command).map(|(name, args)| args.output(name)),
+    }
 }
 
 /// The `--fields` / `--jq` of the agent-facing commands (empty otherwise).
@@ -959,6 +978,10 @@ async fn run() {
         }
         Commands::Logout => {
             commands::login::logout();
+        }
+        Commands::Status { ref api_key, .. } => {
+            let output = tool_output(&cli.command).unwrap_or(Output::Pretty);
+            commands::status::status(output, api_key.as_deref()).await;
         }
         Commands::ConfigureMcp {
             all,
@@ -1680,6 +1703,31 @@ mod tests {
             panic!("expected monitors");
         };
         assert!(args.output.pretty && !args.output.fields.is_empty());
+    }
+
+    #[test]
+    fn status_takes_json_and_an_api_key() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once(&"keenable").chain(args)).map(|cli| cli.command)
+        };
+        let Ok(Commands::Status { json, api_key }) = parse(&["status"]) else {
+            panic!("expected status");
+        };
+        assert!(!json && api_key.is_none());
+        let Ok(Commands::Status { json, api_key }) =
+            parse(&["status", "--json", "--api-key", "keen_x"])
+        else {
+            panic!("expected status");
+        };
+        assert!(json);
+        assert_eq!(api_key.as_deref(), Some("keen_x"));
+        // Human text is the default; there is no -p.
+        assert!(parse(&["status", "-p"]).is_err());
+        assert_eq!(output_of(&["status"]).unwrap(), Some(Output::Pretty));
+        assert_eq!(
+            output_of(&["status", "--json"]).unwrap(),
+            Some(Output::Json)
+        );
     }
 
     #[test]

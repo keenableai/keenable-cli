@@ -233,11 +233,7 @@ fn key_or_exit(api_key_override: Option<String>, output: Output) -> String {
         return key;
     }
     if config::home_dir().is_none() {
-        let err = ApiError {
-            error: config::NO_HOME.into(),
-            transport_hint: Some(config::NO_HOME_HINT.into()),
-            ..Default::default()
-        };
+        let err = ApiError::no_home();
         handle_api_error((err, false), output);
     }
     if let config::StoredKey::OtherBase { saved_for } = config::stored_key() {

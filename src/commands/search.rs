@@ -435,11 +435,7 @@ async fn execute(req: &DaemonRequest, api_key_override: Option<&str>) -> Result<
         // the home directory; report a missing one in the command's own
         // output format. With a key override nothing there is needed.
         if config::home_dir().is_none() {
-            let err = ApiError {
-                error: config::NO_HOME.into(),
-                transport_hint: Some(config::NO_HOME_HINT.into()),
-                ..Default::default()
-            };
+            let err = ApiError::no_home();
             return Err(Box::new((err, false)));
         }
         if let config::StoredKey::OtherBase { saved_for } = config::stored_key() {
@@ -496,13 +492,20 @@ pub(crate) fn stored_key_not_used(saved_for: &str) -> ApiError {
         message: Some(format!(
             "The stored API key was saved for {saved_for} and is not sent to {base}."
         )),
-        transport_hint: Some(format!(
-            "Pass a key for {base} with KEENABLE_API_KEY or --api-key, or run `keenable login` with {} set to save one for it. Unset {} to use {saved_for}.",
-            crate::constants::API_URL_ENV,
-            crate::constants::API_URL_ENV
-        )),
+        transport_hint: Some(stored_key_not_used_hint(saved_for)),
         ..Default::default()
     }
+}
+
+/// The fix when the only stored key was saved for `saved_for`, another
+/// API base than the current one.
+pub(crate) fn stored_key_not_used_hint(saved_for: &str) -> String {
+    let base = crate::api::api_base();
+    format!(
+        "Pass a key for {base} with KEENABLE_API_KEY or --api-key, or run `keenable login` with {} set to save one for it. Unset {} to use {saved_for}.",
+        crate::constants::API_URL_ENV,
+        crate::constants::API_URL_ENV
+    )
 }
 
 async fn send_direct(
@@ -666,11 +669,16 @@ fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
     }
 }
 
+/// A mode search accepts (`standard` is the legacy alias of `realtime`).
+pub(crate) fn is_search_mode(m: &str) -> bool {
+    SEARCH_MODES.contains(&m) || m == LEGACY_STANDARD_MODE
+}
+
 /// Read a mode from config, ignoring (with a warning) hand-edited invalid
 /// values — they would otherwise pass straight through to the server.
 fn config_mode(cfg: &Value, key: &str) -> Option<String> {
     let m = cfg[key].as_str()?;
-    if SEARCH_MODES.contains(&m) || m == LEGACY_STANDARD_MODE {
+    if is_search_mode(m) {
         Some(m.to_string())
     } else {
         ui::warning(&format!(

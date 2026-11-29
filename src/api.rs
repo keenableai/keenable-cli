@@ -102,6 +102,15 @@ pub mod exit_code {
 }
 
 impl ApiError {
+    /// No home directory to keep the config in (see `config::NO_HOME`).
+    pub fn no_home() -> Self {
+        ApiError {
+            error: crate::config::NO_HOME.into(),
+            transport_hint: Some(crate::config::NO_HOME_HINT.into()),
+            ..Default::default()
+        }
+    }
+
     /// The process exit code for this error (see `exit_code`). The v1 `type`
     /// decides when the server sent one: it is more precise than the status
     /// (a `target_error` 403 is the fetched site's refusal, not the key's;
@@ -327,7 +336,7 @@ impl ApiError {
             return None;
         }
         if self.is_auth_error() {
-            return Some("Run `keenable login` to authenticate.".into());
+            return Some(LOGIN_HINT.into());
         }
         match self.status {
             400 | 422 => Some(
@@ -369,6 +378,9 @@ impl ApiError {
         }
     }
 }
+
+/// The hint of an authentication error: log in.
+pub const LOGIN_HINT: &str = "Run `keenable login` to authenticate.";
 
 impl From<net::CertFileError> for ApiError {
     fn from(e: net::CertFileError) -> Self {
@@ -416,17 +428,43 @@ pub async fn validate_api_key_at(base: &str, api_key: &str) -> KeyCheck {
         Ok(c) => c,
         Err(e) => return KeyCheck::Unreachable(Some(Box::new(e.into()))),
     };
-    let resp = client
-        .get(api_url_at(base, "/v1/auth/user"))
-        .timeout(std::time::Duration::from_secs(5))
-        .send()
-        .await;
-    match resp {
+    match get_at(&client, base, "/v1/auth/user", KEY_CHECK_TIMEOUT).await {
         Ok(resp) if resp.status().is_success() => KeyCheck::Valid,
         Ok(resp) if resp.status() == 401 || resp.status() == 403 => KeyCheck::Invalid,
         Ok(_) => KeyCheck::Unreachable(None),
-        Err(e) => KeyCheck::Unreachable(Some(Box::new(ApiError::from_transport(&e)))),
+        Err(e) => KeyCheck::Unreachable(Some(e)),
     }
+}
+
+/// Timeout of the key check: a pre-flight, not worth the 60s client timeout.
+const KEY_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `GET path` on `base` with `client`, directly (never through the daemon)
+/// and with its own `timeout`. A transport failure is the error; any HTTP
+/// answer, success or not, is the response.
+pub async fn get_at(
+    client: &Client,
+    base: &str,
+    path: &str,
+    timeout: std::time::Duration,
+) -> Result<reqwest::Response, Box<ApiError>> {
+    client
+        .get(api_url_at(base, path))
+        .timeout(timeout)
+        .send()
+        .await
+        .map_err(|e| Box::new(ApiError::from_transport(&e)))
+}
+
+/// `get_at`, with the answer parsed by `handle_response`: the JSON body of
+/// a success, else the API's error.
+pub async fn get_json_at(
+    client: &Client,
+    base: &str,
+    path: &str,
+    timeout: std::time::Duration,
+) -> Result<Value, Box<ApiError>> {
+    handle_response(get_at(client, base, path, timeout).await?).await
 }
 
 /// The `X-API-Key` header value for `api_key`; None for a blank key or one
@@ -483,6 +521,12 @@ fn redact_userinfo(raw: &str) -> String {
         Some(at) => format!("{scheme}://***@{}", &rest[at + 1..]),
         None => raw.to_string(),
     }
+}
+
+/// Whether `raw` is an API base `KEENABLE_API_URL` would accept (https, or
+/// http to loopback; no user, password, query or fragment).
+pub fn is_valid_api_base(raw: &str) -> bool {
+    !raw.trim().is_empty() && resolve_api_base(Some(raw)).is_ok()
 }
 
 fn resolve_api_base(env_value: Option<&str>) -> Result<String, String> {
