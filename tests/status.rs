@@ -224,6 +224,7 @@ async fn json_reports_identity_balance_and_key_source() {
             "balance": {"available": "12.34", "currency": "usd"},
             "billing_url": "https://keenable.ai/console/billing",
             "default_search_mode": "realtime",
+            "forced_search_mode": null,
             "cli_version": env!("CARGO_PKG_VERSION"),
         })
     );
@@ -271,26 +272,123 @@ async fn json_reports_identity_balance_and_key_source() {
 }
 
 #[tokio::test]
-async fn human_output_goes_to_stderr() {
+async fn human_report_goes_to_stdout() {
     let (port, _log) = spawn_stub(ok_routes()).await;
     let base = format!("http://127.0.0.1:{port}");
     let home = temp_home("human");
     let out = keenable(&home, &base, &["status", "--api-key", KEY], None).await;
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
     assert_key_hidden(&out);
-    let stderr = text(&out.stderr);
+    let stdout = text(&out.stdout);
     for want in [
-        "keenable status",
         "Logged in to Example Inc as dev@example.com",
         &format!("Key: {MASKED} (from --api-key)"),
         "Balance: $12.34 (https://keenable.ai/console/billing)",
         &format!("API: {base}"),
         "Default mode: not set",
     ] {
-        assert!(stderr.contains(want), "missing {want:?} in:\n{stderr}");
+        assert!(stdout.contains(want), "missing {want:?} in:\n{stdout}");
+    }
+    // The header stays on stderr, and stdout has no escape codes.
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("keenable status"), "{stderr}");
+    assert!(!stdout.contains("keenable status"), "{stdout}");
+    assert!(!stdout.contains('\x1b'), "{stdout:?}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn a_forced_search_mode_is_reported() {
+    let (port, _log) = spawn_stub(ok_routes()).await;
+    let base = format!("http://127.0.0.1:{port}");
+    let home = temp_home("forced");
+    write_config(
+        &home,
+        &json!({"api_keys": {&base: KEY}, "default_search_mode": "realtime", "forced_search_mode": "pro"}),
+    );
+    let out = keenable(&home, &base, &["status", "--json"], None).await;
+    let data = json_out(&out);
+    assert_eq!(data["default_search_mode"], "realtime");
+    assert_eq!(data["forced_search_mode"], "pro");
+    let out = keenable(&home, &base, &["status"], None).await;
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("Search mode: pro (forced in keenable config; --mode is ignored)"),
+        "{stdout}"
+    );
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn a_server_error_that_echoes_the_key_is_masked() {
+    let echoed = json!({
+        "error": format!("Invalid API key {KEY}"),
+        "message": format!("Key {KEY} was revoked."),
+        "fix": format!("Replace {KEY}."),
+        "type": "authentication_error",
+        "code": "invalid_api_key"
+    })
+    .to_string();
+    let (port, _log) = spawn_stub(vec![
+        ("/v1/auth/user", 401, echoed.clone()),
+        ("/v1/billing", 401, echoed),
+    ])
+    .await;
+    let base = format!("http://127.0.0.1:{port}");
+    let home = temp_home("echo");
+    for args in [
+        &["status", "--json"][..],
+        &["status"][..],
+        &["status", "-v"][..],
+    ] {
+        let out = keenable(&home, &base, args, Some(KEY)).await;
+        assert_eq!(out.status.code(), Some(3), "{args:?}");
+        assert_key_hidden(&out);
+        let all = text(&out.stdout) + &text(&out.stderr);
+        assert!(all.contains(MASKED), "{args:?}: {all}");
+    }
+    // The billing warning is masked too.
+    let echo_billing =
+        json!({"error": format!("no balance for {KEY}"), "type": "api_error"}).to_string();
+    let (port, _log) = spawn_stub(vec![
+        ("/v1/auth/user", 200, user_body()),
+        ("/v1/billing", 500, echo_billing),
+    ])
+    .await;
+    let base = format!("http://127.0.0.1:{port}");
+    for args in [&["status", "--json"][..], &["status"][..]] {
+        let out = keenable(&home, &base, args, Some(KEY)).await;
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert_key_hidden(&out);
+        assert!(text(&out.stderr).contains(MASKED), "{}", text(&out.stderr));
     }
     std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn an_identity_answer_without_an_org_is_not_logged_in() {
+    for body in ["{}", "null", r#"{"email": "dev@example.com"}"#] {
+        let (port, _log) = spawn_stub(vec![
+            ("/v1/auth/user", 200, body.to_string()),
+            ("/v1/billing", 200, billing_body()),
+        ])
+        .await;
+        let base = format!("http://127.0.0.1:{port}");
+        let home = temp_home("noorg");
+        let out = keenable(&home, &base, &["status", "--json"], Some(KEY)).await;
+        assert_eq!(out.status.code(), Some(1), "{body}: {}", text(&out.stderr));
+        let data = json_out(&out);
+        assert_eq!(data["error"], "Unexpected answer from the API", "{body}");
+        assert!(data.get("authenticated").is_none(), "{data}");
+        let out = keenable(&home, &base, &["status"], Some(KEY)).await;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            !text(&out.stdout).contains("Logged in"),
+            "{}",
+            text(&out.stdout)
+        );
+        std::fs::remove_dir_all(&home).ok();
+    }
 }
 
 #[tokio::test]
@@ -323,8 +421,12 @@ async fn billing_failure_keeps_identity_and_exits_0() {
 
     let out = keenable(&home, &base, &["status"], Some(KEY)).await;
     assert_eq!(out.status.code(), Some(0));
+    assert!(
+        text(&out.stdout).contains("Logged in to Example Inc"),
+        "{}",
+        text(&out.stdout)
+    );
     let stderr = text(&out.stderr);
-    assert!(stderr.contains("Logged in to Example Inc"), "{stderr}");
     assert!(
         stderr.contains("Balance unavailable: Balance check unavailable"),
         "{stderr}"
@@ -398,6 +500,11 @@ async fn keyless_reports_the_free_tier_without_a_request() {
         "{stderr}"
     );
     assert!(stderr.contains("keenable login"), "{stderr}");
+    assert!(
+        text(&out.stdout).contains(&format!("API: {base}")),
+        "{}",
+        text(&out.stdout)
+    );
 
     // A blank KEENABLE_API_KEY is ignored with a warning, as for search.
     let out = keenable(&home, &base, &["status", "--json"], Some("  ")).await;
@@ -434,7 +541,7 @@ async fn production_key_is_reported_but_never_sent_to_an_override() {
     let data = json_out(&out);
     assert_eq!(data["authenticated"], false);
     assert_eq!(data["key_source"], Value::Null);
-    assert_eq!(data["key_saved_for"], "https://api.keenable.ai");
+    assert_eq!(data["key_saved_for"], json!(["https://api.keenable.ai"]));
     assert!(data.get("tier").is_none(), "{data}");
     assert!(
         data["hint"].as_str().unwrap().contains("KEENABLE_API_URL"),
@@ -450,9 +557,34 @@ async fn production_key_is_reported_but_never_sent_to_an_override() {
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        stderr.contains("saved for https://api.keenable.ai and is not sent here"),
+        stderr
+            .contains("API keys are saved for https://api.keenable.ai only, and are not sent here"),
         "{stderr}"
     );
+    assert!(log.lock().unwrap().is_empty(), "{:?}", log.lock().unwrap());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn keys_saved_for_any_other_base_are_reported_but_never_sent() {
+    let (port, log) = spawn_stub(ok_routes()).await;
+    let base = format!("http://127.0.0.1:{port}");
+    let home = temp_home("staging");
+    // Only staging and another override have keys; status runs against a third.
+    write_config(
+        &home,
+        &json!({"api_keys": {"https://staging.example": KEY, "http://localhost:1": KEY}}),
+    );
+    let out = keenable(&home, &base, &["status", "--json"], None).await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_key_hidden(&out);
+    let data = json_out(&out);
+    assert_eq!(data["authenticated"], false);
+    assert_eq!(
+        data["key_saved_for"],
+        json!(["https://staging.example", "http://localhost:1"])
+    );
+    assert!(data.get("tier").is_none(), "{data}");
     assert!(log.lock().unwrap().is_empty(), "{:?}", log.lock().unwrap());
     std::fs::remove_dir_all(&home).ok();
 }

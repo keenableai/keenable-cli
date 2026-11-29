@@ -10,10 +10,9 @@ use colored::Colorize;
 use serde_json::{Value, json};
 
 use crate::api::{self, ApiError, LOGIN_HINT};
-use crate::commands::search::{
-    handle_api_error, is_search_mode, key_override_or_exit, stored_key_not_used_hint,
-};
+use crate::commands::search::{handle_api_error, is_search_mode, key_override_or_exit};
 use crate::config::{self, StoredKey};
+use crate::constants::{API_URL_ENV, DEFAULT_API_BASE_URL};
 use crate::output::{Output, print_machine};
 use crate::ui;
 use crate::update::current_version;
@@ -63,17 +62,23 @@ enum Resolved {
         key: String,
         source: KeySource,
     },
-    /// Only another API base's key is saved: never sent here.
+    /// Keys are saved only for other API bases: never sent here.
     OtherBase {
-        saved_for: String,
+        saved_for: Vec<String>,
     },
     Keyless,
 }
 
 /// `override_key` is the `--api-key` / `KEENABLE_API_KEY` key (blank ones
 /// already handled), `flag_given` whether `--api-key` was passed (the flag
-/// wins over the env var), `stored` the saved key as seen from this base.
-fn resolve(flag_given: bool, override_key: Option<String>, stored: StoredKey) -> Resolved {
+/// wins over the env var), `stored` the saved key as seen from this base,
+/// `saved_elsewhere` the other bases that have a saved key.
+fn resolve(
+    flag_given: bool,
+    override_key: Option<String>,
+    stored: StoredKey,
+    saved_elsewhere: Vec<String>,
+) -> Resolved {
     if let Some(key) = override_key {
         let source = if flag_given {
             KeySource::Flag
@@ -87,8 +92,59 @@ fn resolve(flag_given: bool, override_key: Option<String>, stored: StoredKey) ->
             key,
             source: KeySource::Config,
         },
-        StoredKey::OtherBase { saved_for } => Resolved::OtherBase { saved_for },
-        StoredKey::None => Resolved::Keyless,
+        _ if !saved_elsewhere.is_empty() => Resolved::OtherBase {
+            saved_for: saved_elsewhere,
+        },
+        _ => Resolved::Keyless,
+    }
+}
+
+/// `err` with every copy of `key` in its text replaced by the masked key:
+/// a server or proxy error that echoes the key must not print it.
+fn redact(mut err: ApiError, key: &str) -> ApiError {
+    let key = key.trim();
+    if key.is_empty() {
+        return err;
+    }
+    let masked = mask_key(key);
+    let scrub = |text: &mut String| {
+        if text.contains(key) {
+            *text = text.replace(key, &masked);
+        }
+    };
+    scrub(&mut err.error);
+    for text in [
+        &mut err.error_type,
+        &mut err.code,
+        &mut err.message,
+        &mut err.fix,
+        &mut err.docs_url,
+        &mut err.rate_limit_reset,
+        &mut err.request_id,
+        &mut err.transport_hint,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        scrub(text);
+    }
+    err.chain.iter_mut().for_each(scrub);
+    err
+}
+
+/// The error when `/v1/auth/user` answers without an organization: the
+/// address is not the Keenable API, and the key was not confirmed.
+fn unconfirmed_key() -> ApiError {
+    ApiError {
+        error: "Unexpected answer from the API".into(),
+        message: Some(
+            "GET /v1/auth/user answered without an organization, so the key was not confirmed"
+                .into(),
+        ),
+        transport_hint: Some(format!(
+            "Check that {API_URL_ENV} points at the Keenable API (unset, it is {DEFAULT_API_BASE_URL})."
+        )),
+        ..Default::default()
     }
 }
 
@@ -150,13 +206,46 @@ fn money_shown(balance: &Value) -> String {
     }
 }
 
-/// `default_search_mode` from the config, when it is a mode search accepts
-/// (`standard` is the legacy name of `realtime`).
-fn default_mode_of(cfg: &Value) -> Option<String> {
-    cfg["default_search_mode"]
+/// The search mode the config sets under `key` (`default_search_mode` or
+/// `forced_search_mode`), when it is one search accepts (`standard` is the
+/// legacy name of `realtime`); search ignores any other value.
+fn mode_of(cfg: &Value, key: &str) -> Option<String> {
+    cfg[key]
         .as_str()
         .filter(|m| is_search_mode(m))
         .map(str::to_string)
+}
+
+/// The two search-mode settings of the config.
+struct Modes {
+    default: Option<String>,
+    /// Wins over `--mode` and `default_search_mode` on every search.
+    forced: Option<String>,
+}
+
+impl Modes {
+    fn of(cfg: &Value) -> Self {
+        Self {
+            default: mode_of(cfg, "default_search_mode"),
+            forced: mode_of(cfg, "forced_search_mode"),
+        }
+    }
+
+    fn insert_into(&self, data: &mut serde_json::Map<String, Value>) {
+        data.insert("default_search_mode".into(), json!(self.default));
+        data.insert("forced_search_mode".into(), json!(self.forced));
+    }
+
+    /// The mode line for people: what search will send.
+    fn line(&self) -> String {
+        match (&self.forced, &self.default) {
+            (Some(forced), _) => {
+                format!("Search mode: {forced} (forced in keenable config; --mode is ignored)")
+            }
+            (None, Some(default)) => format!("Default mode: {default}"),
+            (None, None) => "Default mode: not set (the server's default applies)".into(),
+        }
+    }
 }
 
 /// The JSON of a key that works. `balance` is `balance_of` the billing
@@ -168,64 +257,63 @@ fn authenticated_json(
     user: &Value,
     balance: Option<&Value>,
     billing_url: Option<&str>,
-    default_search_mode: Option<&str>,
+    modes: &Modes,
 ) -> Value {
-    json!({
-        "authenticated": true,
-        "key_source": source.as_str(),
-        "key": mask_key(key),
-        "api_url": base,
-        "user": {
-            "email": user["email"],
-            "display_name": user["display_name"],
-        },
-        "org": {
-            "id": user["org_id"],
-            "name": user["org_name"],
-        },
-        "balance": balance,
-        "billing_url": billing_url,
-        "default_search_mode": default_search_mode,
-        "cli_version": current_version(),
-    })
+    let mut data = serde_json::Map::new();
+    data.insert("authenticated".into(), json!(true));
+    data.insert("key_source".into(), json!(source.as_str()));
+    data.insert("key".into(), json!(mask_key(key)));
+    data.insert("api_url".into(), json!(base));
+    data.insert(
+        "user".into(),
+        json!({"email": user["email"], "display_name": user["display_name"]}),
+    );
+    data.insert(
+        "org".into(),
+        json!({"id": user["org_id"], "name": user["org_name"]}),
+    );
+    data.insert("balance".into(), json!(balance));
+    data.insert("billing_url".into(), json!(billing_url));
+    modes.insert_into(&mut data);
+    data.insert("cli_version".into(), json!(current_version()));
+    Value::Object(data)
 }
 
 /// The JSON without a usable key. `extra` is the one key that tells the
 /// cases apart: `tier: keyless` when no key is set (search and fetch use the
-/// keyless endpoints), `key_saved_for` when the only saved key belongs to
-/// another API base (search and fetch stop then, so there is no `tier`).
-fn unauthenticated_json(
-    base: &str,
-    extra: (&str, Value),
-    hint: &str,
-    default_search_mode: Option<&str>,
-) -> Value {
+/// keyless endpoints), `key_saved_for` (the bases that have a saved key)
+/// when keys are saved only for other API bases.
+fn unauthenticated_json(base: &str, extra: (&str, Value), hint: &str, modes: &Modes) -> Value {
     let mut data = serde_json::Map::new();
     data.insert("authenticated".into(), json!(false));
     data.insert("key_source".into(), Value::Null);
     data.insert("api_url".into(), json!(base));
     data.insert(extra.0.into(), extra.1);
-    data.insert("default_search_mode".into(), json!(default_search_mode));
+    modes.insert_into(&mut data);
     data.insert("cli_version".into(), json!(current_version()));
     data.insert("hint".into(), json!(hint));
     Value::Object(data)
 }
 
 /// Report a missing usable key: the JSON on stdout, or for people the
-/// `warning`, the API and mode lines and `hint_shown`.
-fn not_logged_in(output: Output, data: &Value, warning: &str, hint_shown: &str) {
+/// `warning` (stderr), the API and mode lines (stdout) and `hint_shown`.
+fn not_logged_in(output: Output, data: &Value, modes: &Modes, warning: &str, hint_shown: &str) {
     if output.is_machine() {
         print_machine(data, output);
         return;
     }
     ui::warning(warning);
-    ui::info(&format!(
-        "API: {}",
-        data["api_url"].as_str().unwrap_or_default()
-    ));
-    ui::info(&mode_line(data["default_search_mode"].as_str()));
+    outln!("    API: {}", data["api_url"].as_str().unwrap_or_default());
+    outln!("    {}", modes.line());
     ui::hint(hint_shown);
     eprintln!();
+}
+
+/// The fix when keys are saved only for other API bases.
+fn other_base_hint(base: &str) -> String {
+    format!(
+        "Pass a key for {base} with KEENABLE_API_KEY or --api-key, or run `keenable login` to save one for it. To use a saved key, set {API_URL_ENV} to its address (unset, it is {DEFAULT_API_BASE_URL})."
+    )
 }
 
 /// "Logged in to <org> as <email>", with what the API knows of each.
@@ -241,13 +329,6 @@ fn logged_in_line(user: &Value) -> String {
         (None, None) => "Logged in".to_string(),
     };
     ui::one_line(&line)
-}
-
-fn mode_line(mode: Option<&str>) -> String {
-    format!(
-        "Default mode: {}",
-        mode.unwrap_or("not set (the server's default applies)")
-    )
 }
 
 fn login_hint_shown() -> String {
@@ -268,49 +349,46 @@ pub async fn status(output: Output, api_key: Option<&str>) {
     } else {
         Value::Null
     };
-    let stored = if override_key.is_some() {
-        StoredKey::None
+    let (stored, saved_elsewhere) = if override_key.is_some() {
+        (StoredKey::None, Vec::new())
     } else {
-        config::stored_key_in(&cfg)
+        (
+            config::stored_key_in(&cfg),
+            config::bases_with_keys_other_than(&cfg, api::api_base()),
+        )
     };
     let base = api::api_base();
-    let mode = default_mode_of(&cfg);
+    let modes = Modes::of(&cfg);
 
     if output.is_human() {
         ui::header("keenable status");
     }
 
-    let (key, source) = match resolve(api_key.is_some(), override_key, stored) {
+    let (key, source) = match resolve(api_key.is_some(), override_key, stored, saved_elsewhere) {
         Resolved::Key { key, source } => (key, source),
         Resolved::Keyless => {
-            let data = unauthenticated_json(
-                base,
-                ("tier", json!("keyless")),
-                LOGIN_HINT,
-                mode.as_deref(),
-            );
+            let data = unauthenticated_json(base, ("tier", json!("keyless")), LOGIN_HINT, &modes);
             not_logged_in(
                 output,
                 &data,
+                &modes,
                 "Not logged in — search and fetch use the free tier",
                 &login_hint_shown(),
             );
             return;
         }
         Resolved::OtherBase { saved_for } => {
-            let hint = stored_key_not_used_hint(&saved_for);
-            let data = unauthenticated_json(
-                base,
-                ("key_saved_for", json!(saved_for)),
-                &hint,
-                mode.as_deref(),
-            );
+            let hint = other_base_hint(base);
+            let data =
+                unauthenticated_json(base, ("key_saved_for", json!(saved_for)), &hint, &modes);
             not_logged_in(
                 output,
                 &data,
-                &format!(
-                    "Not logged in to {base}: the stored API key was saved for {saved_for} and is not sent here"
-                ),
+                &modes,
+                &ui::printable(&format!(
+                    "Not logged in to {base}: API keys are saved for {} only, and are not sent here",
+                    saved_for.join(", ")
+                )),
                 &ui::printable(&hint),
             );
             return;
@@ -326,19 +404,22 @@ pub async fn status(output: Output, api_key: Option<&str>) {
         api::get_json_at(&client, base, "/v1/auth/user", TIMEOUT),
         api::get_json_at(&client, base, "/v1/billing", TIMEOUT),
     );
+    // Server text can echo the key: it is masked before any of it is shown.
     let user = match user {
-        Ok(user) => user,
-        Err(e) => handle_api_error((*e, true), output),
+        Ok(user) if text(&user["org_id"]).is_some() => user,
+        Ok(_) => handle_api_error((unconfirmed_key(), true), output),
+        Err(e) => handle_api_error((redact(*e, &key), true), output),
     };
-    let (balance, billing_url, balance_problem) = match &billing {
+    let (balance, billing_url, balance_problem) = match billing {
         Ok(b) => {
-            let balance = balance_of(b);
+            let balance = balance_of(&b);
             let problem = balance
                 .is_none()
                 .then(|| "the billing answer carried no balance".to_string());
-            (balance, text(&b["account"]["billing_url"]), problem)
+            let url = text(&b["account"]["billing_url"]).map(str::to_string);
+            (balance, url, problem)
         }
-        Err(e) => (None, None, Some(e.display())),
+        Err(e) => (None, None, Some(redact(*e, &key).display())),
     };
 
     if output.is_machine() {
@@ -351,33 +432,35 @@ pub async fn status(output: Output, api_key: Option<&str>) {
             base,
             &user,
             balance.as_ref(),
-            billing_url,
-            mode.as_deref(),
+            billing_url.as_deref(),
+            &modes,
         );
         print_machine(&data, output);
         return;
     }
 
-    ui::success(&logged_in_line(&user));
-    ui::info(&format!(
-        "Key: {} (from {})",
-        mask_key(&key),
-        source.shown()
-    ));
+    // The report on stdout (so `status > file` keeps it); warnings on stderr.
+    outln!(
+        "   {}  {}",
+        "✓".green().bold(),
+        logged_in_line(&user).green()
+    );
+    outln!("    Key: {} (from {})", mask_key(&key), source.shown());
     match &balance {
-        Some(balance) => ui::info(&format!(
-            "Balance: {} ({})",
+        Some(balance) => outln!(
+            "    Balance: {} ({})",
             money_shown(balance),
-            billing_url.map_or_else(|| api::CONSOLE_URL.to_string(), ui::one_line)
-        )),
+            billing_url
+                .as_deref()
+                .map_or_else(|| api::CONSOLE_URL.to_string(), ui::one_line)
+        ),
         None => ui::warning(&format!(
             "Balance unavailable: {}",
             balance_problem.as_deref().unwrap_or_default()
         )),
     }
-    ui::info(&format!("API: {base}"));
-    ui::info(&mode_line(mode.as_deref()));
-    eprintln!();
+    outln!("    API: {base}");
+    outln!("    {}", modes.line());
 }
 
 #[cfg(test)]
@@ -409,38 +492,52 @@ mod tests {
     #[test]
     fn key_source_follows_search_and_fetch() {
         let stored = || StoredKey::Usable("keen_stored".into());
+        let none = Vec::new;
         assert_eq!(
-            resolve(true, Some("keen_flag".into()), stored()),
+            resolve(true, Some("keen_flag".into()), stored(), none()),
             Resolved::Key {
                 key: "keen_flag".into(),
                 source: KeySource::Flag
             }
         );
         assert_eq!(
-            resolve(false, Some("keen_env".into()), stored()),
+            resolve(false, Some("keen_env".into()), stored(), none()),
             Resolved::Key {
                 key: "keen_env".into(),
                 source: KeySource::Env
             }
         );
         assert_eq!(
-            resolve(false, None, stored()),
+            resolve(false, None, stored(), vec!["https://x".into()]),
             Resolved::Key {
                 key: "keen_stored".into(),
                 source: KeySource::Config
             }
         );
-        assert_eq!(resolve(false, None, StoredKey::None), Resolved::Keyless);
+        assert_eq!(
+            resolve(false, None, StoredKey::None, none()),
+            Resolved::Keyless
+        );
+        // Keys saved for other bases, under any base (not just production
+        // seen from an override).
+        let elsewhere = || vec!["https://staging.example".to_string()];
+        assert_eq!(
+            resolve(false, None, StoredKey::None, elsewhere()),
+            Resolved::OtherBase {
+                saved_for: elsewhere()
+            }
+        );
         assert_eq!(
             resolve(
                 false,
                 None,
                 StoredKey::OtherBase {
                     saved_for: "https://api.keenable.ai".into()
-                }
+                },
+                vec!["https://api.keenable.ai".into()]
             ),
             Resolved::OtherBase {
-                saved_for: "https://api.keenable.ai".into()
+                saved_for: vec!["https://api.keenable.ai".into()]
             }
         );
         // An override is used even when only another base's key is saved.
@@ -450,7 +547,8 @@ mod tests {
                 Some("keen_env".into()),
                 StoredKey::OtherBase {
                     saved_for: "x".into()
-                }
+                },
+                elsewhere()
             ),
             Resolved::Key {
                 source: KeySource::Env,
@@ -493,7 +591,10 @@ mod tests {
             &user(),
             balance_of(&billing()).as_ref(),
             text(&billing()["account"]["billing_url"]),
-            Some("pro"),
+            &Modes {
+                default: Some("pro".into()),
+                forced: None,
+            },
         );
         assert_eq!(
             data,
@@ -507,6 +608,7 @@ mod tests {
                 "balance": {"available": "12.34", "currency": "usd"},
                 "billing_url": "https://keenable.ai/console/billing",
                 "default_search_mode": "pro",
+                "forced_search_mode": null,
                 "cli_version": current_version(),
             })
         );
@@ -519,7 +621,19 @@ mod tests {
 
     #[test]
     fn missing_billing_gives_null_balance_and_billing_url() {
-        let data = authenticated_json(KeySource::Env, "keen_x", "b", &user(), None, None, None);
+        let no_modes = Modes {
+            default: None,
+            forced: None,
+        };
+        let data = authenticated_json(
+            KeySource::Env,
+            "keen_x",
+            "b",
+            &user(),
+            None,
+            None,
+            &no_modes,
+        );
         assert_eq!(data["balance"], Value::Null);
         assert_eq!(data["billing_url"], Value::Null);
         assert_eq!(data["default_search_mode"], Value::Null);
@@ -531,7 +645,7 @@ mod tests {
             &json!({"user_id": "u", "email": null, "display_name": null, "org_id": "o", "org_name": null}),
             None,
             None,
-            None,
+            &no_modes,
         );
         assert_eq!(data["user"], json!({"email": null, "display_name": null}));
         assert_eq!(data["org"], json!({"id": "o", "name": null}));
@@ -571,7 +685,10 @@ mod tests {
                 "https://api.keenable.ai",
                 ("tier", json!("keyless")),
                 LOGIN_HINT,
-                None
+                &Modes {
+                    default: None,
+                    forced: None
+                }
             ),
             json!({
                 "authenticated": false,
@@ -579,19 +696,23 @@ mod tests {
                 "api_url": "https://api.keenable.ai",
                 "tier": "keyless",
                 "default_search_mode": null,
+                "forced_search_mode": null,
                 "cli_version": current_version(),
                 "hint": LOGIN_HINT,
             })
         );
         let data = unauthenticated_json(
             "http://127.0.0.1:9",
-            ("key_saved_for", json!("https://api.keenable.ai")),
+            ("key_saved_for", json!(["https://api.keenable.ai"])),
             "hint",
-            Some("realtime"),
+            &Modes {
+                default: Some("realtime".into()),
+                forced: None,
+            },
         );
         assert_eq!(data["authenticated"], false);
         assert_eq!(data["key_source"], Value::Null);
-        assert_eq!(data["key_saved_for"], "https://api.keenable.ai");
+        assert_eq!(data["key_saved_for"], json!(["https://api.keenable.ai"]));
         assert_eq!(data["hint"], "hint");
         assert!(data.get("tier").is_none());
         let keys: Vec<&String> = data.as_object().unwrap().keys().collect();
@@ -619,19 +740,68 @@ mod tests {
     }
 
     #[test]
-    fn default_mode_takes_only_valid_modes() {
+    fn modes_take_only_valid_values() {
+        let modes =
+            Modes::of(&json!({"default_search_mode": "pro", "forced_search_mode": "turbo"}));
+        assert_eq!(modes.default.as_deref(), Some("pro"));
+        assert_eq!(modes.forced, None);
+        let modes = Modes::of(&json!({"default_search_mode": "standard"}));
+        assert_eq!(modes.default.as_deref(), Some("standard"));
+        let modes = Modes::of(&json!({}));
+        assert_eq!((modes.default, modes.forced), (None, None));
+    }
+
+    #[test]
+    fn mode_line_says_what_search_sends() {
+        let line = |default: Option<&str>, forced: Option<&str>| {
+            Modes {
+                default: default.map(String::from),
+                forced: forced.map(String::from),
+            }
+            .line()
+        };
+        // A forced mode wins over the default and over --mode.
         assert_eq!(
-            default_mode_of(&json!({"default_search_mode": "pro"})),
-            Some("pro".into())
+            line(Some("realtime"), Some("pro")),
+            "Search mode: pro (forced in keenable config; --mode is ignored)"
         );
+        assert_eq!(line(Some("realtime"), None), "Default mode: realtime");
         assert_eq!(
-            default_mode_of(&json!({"default_search_mode": "standard"})),
-            Some("standard".into())
+            line(None, None),
+            "Default mode: not set (the server's default applies)"
         );
-        assert_eq!(
-            default_mode_of(&json!({"default_search_mode": "turbo"})),
-            None
-        );
-        assert_eq!(default_mode_of(&json!({})), None);
+    }
+
+    #[test]
+    fn redact_masks_the_key_in_every_text_field() {
+        let key = "keen_abcdefghijklmnopwxyz";
+        let err = ApiError {
+            error: format!("bad key {key}"),
+            message: Some(format!("key={key};")),
+            fix: Some(format!("drop {key}")),
+            transport_hint: Some(key.into()),
+            chain: vec![format!("{key} → x")],
+            ..Default::default()
+        };
+        let err = redact(err, key);
+        for text in [
+            err.error.as_str(),
+            err.message.as_deref().unwrap(),
+            err.fix.as_deref().unwrap(),
+            err.transport_hint.as_deref().unwrap(),
+            err.chain[0].as_str(),
+        ] {
+            assert!(!text.contains(key), "{text}");
+            assert!(text.contains("keen_…wxyz"), "{text}");
+        }
+        // Nothing to do without the key in it, or with a blank key.
+        assert_eq!(redact(ApiError::default(), " ").error, "");
+    }
+
+    #[test]
+    fn an_answer_without_an_org_is_not_a_confirmed_key() {
+        let err = unconfirmed_key();
+        assert_eq!(err.exit_code(), crate::api::exit_code::ERROR);
+        assert!(err.hint(true).unwrap().contains("KEENABLE_API_URL"));
     }
 }

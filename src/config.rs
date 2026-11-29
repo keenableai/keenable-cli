@@ -353,6 +353,24 @@ pub fn stored_key() -> StoredKey {
     stored_key_in(&get_config())
 }
 
+/// The API bases other than `base` that have a saved key, production
+/// first. For reporting only: these keys are never sent to `base`.
+pub fn bases_with_keys_other_than(config: &Value, base: &str) -> Vec<String> {
+    let production = crate::constants::DEFAULT_API_BASE_URL;
+    let production_key = non_empty_key(&config[API_KEY]).map(|_| production.to_string());
+    let overrides = config[API_KEYS]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(saved_for, key)| non_empty_key(key).is_some() && !is_production(saved_for))
+        .map(|(saved_for, _)| saved_for.trim().to_string());
+    production_key
+        .into_iter()
+        .chain(overrides)
+        .filter(|saved_for| !same_base(saved_for, base))
+        .collect()
+}
+
 /// `stored_key` from an already read config.
 pub fn stored_key_in(config: &Value) -> StoredKey {
     // An invalid KEENABLE_API_URL matches no saved base: nothing is usable.
@@ -632,5 +650,35 @@ mod tests {
         for blank in ["", " ", "\t\n", "  \r\n "] {
             assert!(!set_api_key(blank), "{blank:?}");
         }
+    }
+
+    #[test]
+    fn bases_with_keys_lists_every_other_base_production_first() {
+        let config = json!({
+            "api_key": "keen_prod",
+            "api_keys": {
+                "https://staging.example": "keen_staging",
+                "http://127.0.0.1:9": "  ",
+                "https://other.example/": "keen_other"
+            }
+        });
+        assert_eq!(
+            bases_with_keys_other_than(&config, "https://api.keenable.ai"),
+            ["https://staging.example", "https://other.example/"]
+        );
+        assert_eq!(
+            bases_with_keys_other_than(&config, "https://staging.example/"),
+            ["https://api.keenable.ai", "https://other.example/"]
+        );
+        // A blank key does not count.
+        assert_eq!(
+            bases_with_keys_other_than(&config, "http://127.0.0.1:9"),
+            [
+                "https://api.keenable.ai",
+                "https://staging.example",
+                "https://other.example/"
+            ]
+        );
+        assert!(bases_with_keys_other_than(&json!({}), "https://api.keenable.ai").is_empty());
     }
 }

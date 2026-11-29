@@ -2,8 +2,10 @@
 
 With a key it calls GET /v1/auth/user and GET /v1/billing (both free) and
 reports the key's source, user, organization and balance; the key itself is
-only ever shown masked. Without a key it makes no request and exits 0.
+only ever shown masked. Without a key it calls no Keenable API and exits 0.
 """
+
+import time
 
 import pytest
 
@@ -21,8 +23,18 @@ def masked(key: str) -> str:
     return "keen_…" + key[-4:]
 
 
-def test_status_json_with_a_key(home):
+def status_json(home):
+    """`status --json`, retried once if the balance is briefly unreadable
+    (a transient billing failure is a warning, not an error)."""
     res = home("status", "--json")
+    if res.code == 0 and res.json()["balance"] is None:
+        time.sleep(5)
+        res = home("status", "--json")
+    return res
+
+
+def test_status_json_with_a_key(home):
+    res = status_json(home)
     assert res.code == 0, res.out + res.err
     data = res.json()
     assert data["authenticated"] is True
@@ -31,13 +43,11 @@ def test_status_json_with_a_key(home):
     assert data["api_url"] == "https://api.keenable.ai"
     assert data["org"]["id"], data
     assert set(data["user"]) == {"email", "display_name"}
-    # The balance can be briefly unreadable (a warning, still exit 0).
-    if data["balance"] is not None:
-        assert data["balance"]["currency"] == "usd"
-        float(data["balance"]["available"])  # an exact decimal string
-        assert data["billing_url"].startswith("https://")
-    else:
-        assert "could not read the balance" in res.err
+    # The live billing integration must work: a balance every time.
+    assert data["balance"] is not None, res.err
+    assert data["balance"]["currency"] == "usd"
+    float(data["balance"]["available"])  # an exact decimal string
+    assert data["billing_url"].startswith("https://")
     assert data["cli_version"]
     assert API_KEY not in res.out + res.err
 
@@ -45,12 +55,12 @@ def test_status_json_with_a_key(home):
 def test_status_human_with_a_key(home):
     res = home("status")
     assert res.code == 0, res.err
-    assert res.out == "", "status prints its text on stderr"
+    # The report on stdout, the header on stderr.
     assert "keenable status" in res.err
-    assert "Logged in" in res.err
-    assert f"Key: {masked(API_KEY)} (from --api-key)" in res.err
-    assert "API: https://api.keenable.ai" in res.err
-    assert API_KEY not in res.err
+    assert "Logged in" in res.out
+    assert f"Key: {masked(API_KEY)} (from --api-key)" in res.out
+    assert "API: https://api.keenable.ai" in res.out
+    assert API_KEY not in res.out + res.err
 
 
 def test_status_after_login_reads_the_saved_key(home):
@@ -79,7 +89,7 @@ def test_status_keyless(home):
 
     res = home("status", key=False)
     assert res.code == 0, res.err
-    assert res.out == ""
+    assert "API: https://api.keenable.ai" in res.out
     assert "Not logged in" in res.err
     assert "keenable login" in res.err
 

@@ -14,9 +14,10 @@ that heading into the version number.
   glance. Shows where the key comes from (`--api-key`, `KEENABLE_API_KEY` or
   the saved key, masked as `keen_…wxyz`), the user and organization
   (`GET /v1/auth/user`), the balance (`GET /v1/billing`), the API address and
-  the default search mode. `--json` prints it as one line of JSON on stdout.
-  Without a key it says so and exits 0; a rejected key exits 3, a network
-  failure 7.
+  the search mode set in `keenable config` (a forced mode says it wins over
+  `--mode`). The report goes to stdout; `--json` prints it as one line of
+  JSON. Without a key it says so and exits 0, naming any other API address
+  that has a saved key; a rejected key exits 3, a network failure 7.
 
 ## 0.8.0 - 2026-11-29
 

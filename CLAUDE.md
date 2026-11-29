@@ -107,16 +107,16 @@ keenable search "query" --fields title,url --jq '.results[].url'   # Selected ke
 KEENABLE_API_KEY="$KEY" keenable search "query"  # Use a specific API key (or --api-key)
 ```
 
-Management commands (`login`, `logout`, `configure-mcp`, `config`) always output human-readable text. `status` is one too (text on stderr, update check), except that `--json` prints compact JSON on stdout through `output::print_machine` and skips the update check.
+Management commands (`login`, `logout`, `configure-mcp`, `config`) always output human-readable text. `status` is one too (text by default, update check), except that its report goes to stdout (`outln!`; the header, warnings and hints on stderr), and `--json` prints compact JSON on stdout through `output::print_machine` and skips the update check.
 
 ### Status Command (`src/commands/status.rs`)
 
 `keenable status [--json] [--api-key KEY]` reports who the CLI calls the API as, like `gh auth status`.
 
-- **Key resolution** is search's: `search::key_override_or_exit` (`--api-key` wins over `KEENABLE_API_KEY`; a blank flag exits 1, a blank env var warns), then `config::stored_key()`. `key_source` is `flag`, `env`, `config` or `null`. `StoredKey::OtherBase` is reported (`authenticated: false`, `key_saved_for`, the `stored_key_not_used` hint) and the key is never sent; exit 0, like keyless (`tier: "keyless"`, no request).
-- **With a key**, `GET /v1/auth/user` and `GET /v1/billing` (`api::get_json_at`, on one `api_key_client`) run concurrently, direct (never the daemon), 10s timeout each. An auth failure goes through `search::handle_api_error` (JSON error on stdout + `error_line` with `--json`; exit 3 for a rejected key, 7 for the network). A billing failure alone leaves `balance` and `billing_url` `null` with a stderr warning (`warning_line` with `--json`), exit 0.
+- **Key resolution** is search's: `search::key_override_or_exit` (`--api-key` wins over `KEENABLE_API_KEY`; a blank flag exits 1, a blank env var warns), then `config::stored_key_in`. `key_source` is `flag`, `env`, `config` or `null`. Without a usable key, every other base with a saved key (`config::bases_with_keys_other_than`, production first) is reported (`authenticated: false`, `key_saved_for` as a list, `other_base_hint`) and no key is sent; exit 0, like keyless (`tier: "keyless"`, no API request).
+- **With a key**, `GET /v1/auth/user` and `GET /v1/billing` (`api::get_json_at`, on one `api_key_client`) run concurrently, direct (never the daemon), 10s timeout each. An auth failure goes through `search::handle_api_error` (JSON error on stdout + `error_line` with `--json`; exit 3 for a rejected key, 7 for the network), after `redact` masks any copy of the key in the server's text (the billing warning too). A 200 without `org_id` is not a confirmed key: `unconfirmed_key`, exit 1. A billing failure alone leaves `balance` and `billing_url` `null` with a stderr warning (`warning_line` with `--json`), exit 0.
 - **Keys are masked** (`mask_key`: the `keen_` prefix and the last 4 characters, nothing of a key under 12 characters past the prefix). Never print a full key.
-- JSON keys (in order): `authenticated`, `key_source`, `key`, `api_url`, `user {email, display_name}`, `org {id, name}`, `balance {available: <amount_decimal>, currency}`, `billing_url`, `default_search_mode`, `cli_version`. The user id is not output.
+- JSON keys (in order): `authenticated`, `key_source`, `key`, `api_url`, `user {email, display_name}`, `org {id, name}`, `balance {available: <amount_decimal>, currency}`, `billing_url`, `default_search_mode`, `forced_search_mode` (only values search accepts; a forced mode wins over `--mode`, and the text's mode line says so), `cli_version`. The user id is not output.
 
 ### Monitors Command (`src/commands/monitors.rs`)
 

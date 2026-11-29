@@ -294,7 +294,7 @@ Prefer `--api-key -`: a key passed as an argument is visible to other processes 
 
 #### Checking the login: `keenable status`
 
-*(next release)* `keenable status` shows the key the CLI would use and where it comes from (`--api-key`, `KEENABLE_API_KEY`, or the saved key), the user and organization it belongs to, the organization's balance, the API address and `default_search_mode`. It calls `GET /v1/auth/user` and `GET /v1/billing`, both free. Keys are shown masked (`keen_…wxyz`): the `keen_` prefix and the last 4 characters.
+*(next release)* `keenable status` shows the key the CLI would use and where it comes from (`--api-key`, `KEENABLE_API_KEY`, or the saved key), the user and organization it belongs to, the organization's balance, the API address and the search mode set with `keenable config` (`default_search_mode`, or `forced_search_mode`, which wins over `--mode`). It calls `GET /v1/auth/user` and `GET /v1/billing`, both free. Keys are shown masked (`keen_…wxyz`): the `keen_` prefix and the last 4 characters.
 
 ```console
 $ keenable status
@@ -308,13 +308,13 @@ $ keenable status
     Default mode: not set (the server's default applies)
 ```
 
-The text goes to stderr. `--json` prints one line of JSON on stdout instead:
+The report goes to stdout (so `keenable status > file` keeps it); the header, warnings and hints go to stderr. `--json` prints one line of JSON on stdout instead:
 
 ```json
-{"authenticated":true,"key_source":"config","key":"keen_…wxyz","api_url":"https://api.keenable.ai","user":{"email":"dev@example.com","display_name":"Ada Lovelace"},"org":{"id":"org_…","name":"Example Inc"},"balance":{"available":"12.34","currency":"usd"},"billing_url":"https://keenable.ai/console","default_search_mode":null,"cli_version":"…"}
+{"authenticated":true,"key_source":"config","key":"keen_…wxyz","api_url":"https://api.keenable.ai","user":{"email":"dev@example.com","display_name":"Ada Lovelace"},"org":{"id":"org_…","name":"Example Inc"},"balance":{"available":"12.34","currency":"usd"},"billing_url":"https://keenable.ai/console","default_search_mode":null,"forced_search_mode":null,"cli_version":"…"}
 ```
 
-`key_source` is `flag`, `env`, `config`, or `null` without a key. `balance.available` is the API's exact `amount_decimal` string. Without a key, `status` sends no request and exits 0 with `{"authenticated":false,"key_source":null,"api_url":…,"tier":"keyless",…,"hint":…}`. When the only saved key belongs to another API address (see [API endpoint](#api-endpoint)), it reports `authenticated: false` with `key_saved_for` naming that address, and never sends the key. A rejected key exits 3 with the usual error output (on stdout with `--json`), a network failure exits 7. If only the balance can't be read, `balance` is `null`, a warning goes to stderr, and the exit code is 0.
+`key_source` is `flag`, `env`, `config`, or `null` without a key. `balance.available` is the API's exact `amount_decimal` string. Without a key, `status` calls no Keenable API and exits 0 with `{"authenticated":false,"key_source":null,"api_url":…,"tier":"keyless",…,"hint":…}` (the text output still runs the hourly update check against GitHub, as every human-facing command does). When keys are saved only for other API addresses (see [API endpoint](#api-endpoint)), it reports `authenticated: false` with `key_saved_for` listing those addresses, and never sends their keys. A rejected key exits 3 with the usual error output (on stdout with `--json`), a network failure exits 7; server text that echoes the key is masked first. An answer from `GET /v1/auth/user` without an organization (not the Keenable API) exits 1. If only the balance can't be read, `balance` is `null`, a warning goes to stderr, and the exit code is 0.
 
 ### MCP setup
 
