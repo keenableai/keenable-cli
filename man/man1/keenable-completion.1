@@ -38,17 +38,24 @@ zsh
 Prints the script to stdout. Once your shell loads it, Tab completes keenable\*(Aqs subcommands
 and flags. Needs no login and no network.
 
-Install (one line, for your shell):
-  bash        eval "$(keenable completion bash)"          (in ~/.bashrc)
-  bash        keenable completion bash > ~/.local/share/bash\-completion/completions/keenable
-  zsh         keenable completion zsh > "${fpath[1]}/_keenable"
-  fish        keenable completion fish > ~/.config/fish/completions/keenable.fish
-  PowerShell  keenable completion powershell | Out\-String | Invoke\-Expression   (in $PROFILE)
-  elvish      eval (keenable completion elvish | slurp)   (in ~/.config/elvish/rc.elv)
+Load it each time the shell starts (add the line to the file in brackets):
+  bash        eval "$(keenable completion bash)"                  (~/.bashrc)
+  zsh         source <(keenable completion zsh)                   (~/.zshrc, after compinit)
+  fish        keenable completion fish | source                   (~/.config/fish/config.fish)
+  PowerShell  keenable completion powershell | Out\-String | Invoke\-Expression   ($PROFILE)
+  elvish      eval (keenable completion elvish | slurp)           (~/.config/elvish/rc.elv)
 
-The eval and Invoke\-Expression lines load the script each time the shell starts. The others
-save it once: start a new shell afterwards (bash needs the bash\-completion package, zsh needs
-compinit in ~/.zshrc), and save it again after `keenable update` to pick up new commands and flags.
+Or save it once, then start a new shell:
+  bash   mkdir \-p ~/.local/share/bash\-completion/completions
+         keenable completion bash > ~/.local/share/bash\-completion/completions/keenable
+         (needs the bash\-completion package)
+  zsh    mkdir \-p ~/.zfunc && keenable completion zsh > ~/.zfunc/_keenable
+         (and in ~/.zshrc, before compinit: fpath=(~/.zfunc $fpath))
+  fish   mkdir \-p ~/.config/fish/completions
+         keenable completion fish > ~/.config/fish/completions/keenable.fish
+
+A saved script lists the commands and flags of the version that wrote it: save it again after
+`keenable update`.
 
 Examples:
   keenable completion bash              Print the bash script

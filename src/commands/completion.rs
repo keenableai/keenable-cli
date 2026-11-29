@@ -21,7 +21,107 @@ pub fn script(shell: Shell) -> String {
     let mut cmd = without_hidden_subcommands(crate::Cli::command());
     let mut out = Vec::new();
     clap_complete::generate(shell, &mut cmd, BIN, &mut out);
-    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    let script = String::from_utf8_lossy(&out).into_owned();
+    match shell {
+        Shell::PowerShell => descend_only_through_subcommands_powershell(&script),
+        Shell::Elvish => descend_only_through_subcommands_elvish(&script),
+        _ => script,
+    }
+}
+
+// clap_complete's PowerShell and elvish scripts (4.6.9) find the command
+// being completed by joining every word before the first flag, so a
+// positional argument counts as a subcommand: `keenable search rust --pre`
+// looks up `keenable;search;rust`, which doesn't exist (PowerShell offers
+// nothing, elvish fails on the missing map key). The two functions below
+// replace that loop with one that only descends into known subcommands and
+// skips every other word (flags, their values, positionals). They patch the
+// generator's exact text and panic if it changed (a clap_complete upgrade);
+// the unit tests run them for every shell, so that fails in CI, not for users.
+
+/// The PowerShell loop as clap_complete 4.6.9 writes it.
+const POWERSHELL_LOOP: &str = r#"    $command = @(
+        'keenable'
+        for ($i = 1; $i -lt $commandElements.Count; $i++) {
+            $element = $commandElements[$i]
+            if ($element -isnot [StringConstantExpressionAst] -or
+                $element.StringConstantType -ne [StringConstantType]::BareWord -or
+                $element.Value.StartsWith('-') -or
+                $element.Value -eq $wordToComplete) {
+                break
+        }
+        $element.Value
+    }) -join ';'
+"#;
+
+fn descend_only_through_subcommands_powershell(script: &str) -> String {
+    // The switch's case labels (`        'keenable;search' {`) are every
+    // command path the script knows.
+    let paths: Vec<String> = script
+        .lines()
+        .filter_map(|l| l.strip_prefix("        '")?.strip_suffix("' {"))
+        .map(|p| format!("'{p}'"))
+        .collect();
+    let new_loop = format!(
+        r#"    $commands = @({})
+    $command = 'keenable'
+    for ($i = 1; $i -lt $commandElements.Count; $i++) {{
+        $element = $commandElements[$i]
+        if ($element -isnot [StringConstantExpressionAst]) {{
+            continue
+        }}
+        if ($element.Value -eq $wordToComplete) {{
+            break
+        }}
+        if ($element.StringConstantType -eq [StringConstantType]::BareWord -and
+            $commands -contains "$command;$($element.Value)") {{
+            $command = "$command;$($element.Value)"
+        }}
+    }}
+"#,
+        paths.join(", ")
+    );
+    patch(script, POWERSHELL_LOOP, &new_loop, "PowerShell")
+}
+
+/// The elvish loop as clap_complete 4.6.9 writes it, and the lookup after
+/// the completions map.
+const ELVISH_LOOP: &str = r#"    var command = 'keenable'
+    for word $words[1..-1] {
+        if (str:has-prefix $word '-') {
+            break
+        }
+        set command = $command';'$word
+    }
+"#;
+const ELVISH_LOOKUP: &str = "    ]\n    $completions[$command]\n}\n";
+
+fn descend_only_through_subcommands_elvish(script: &str) -> String {
+    // The new loop needs the completions map (its keys are the command
+    // paths), so it moves after the map.
+    let script = patch(script, ELVISH_LOOP, "", "elvish");
+    let lookup = r#"    ]
+    var command = 'keenable'
+    for word $words[1..-1] {
+        if (has-key $completions $command';'$word) {
+            set command = $command';'$word
+        }
+    }
+    $completions[$command]
+}
+"#;
+    patch(&script, ELVISH_LOOKUP, lookup, "elvish")
+}
+
+/// `script` with its one `old` replaced by `new`; panics when `old` isn't
+/// there exactly once (the generator's output changed).
+fn patch(script: &str, old: &str, new: &str, shell: &str) -> String {
+    assert_eq!(
+        script.matches(old).count(),
+        1,
+        "the {shell} completion script changed: update completion.rs for the new clap_complete"
+    );
+    script.replacen(old, new, 1)
 }
 
 /// `cli` without its hidden subcommands (the internal `daemon`).
@@ -81,6 +181,33 @@ mod tests {
             assert!(!out.contains("keenable__daemon"), "{shell}: daemon case");
             assert!(!out.contains(",daemon)"), "{shell}: daemon case");
         }
+    }
+
+    #[test]
+    fn powershell_and_elvish_descend_only_through_known_subcommands() {
+        let ps = script(Shell::PowerShell);
+        assert!(
+            !ps.contains("$element.Value.StartsWith('-')"),
+            "old loop left"
+        );
+        let paths = ps
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("$commands = @("))
+            .expect("the PowerShell script lists its command paths");
+        for path in [
+            "'keenable'",
+            "'keenable;search'",
+            "'keenable;monitors;create'",
+        ] {
+            assert!(paths.contains(path), "{path} missing from {paths}");
+        }
+        assert!(!paths.contains("daemon"));
+
+        let elv = script(Shell::Elvish);
+        assert!(!elv.contains("str:has-prefix $word '-'"), "old loop left");
+        let lookup = elv.find("has-key $completions").expect("new loop");
+        let map = elv.find("var completions = [").unwrap();
+        assert!(map < lookup, "the loop must run after the map is defined");
     }
 
     #[test]

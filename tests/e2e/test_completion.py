@@ -73,6 +73,51 @@ def test_bash_script_completes(kn, tmp_path):
         assert shell in shells, f"`keenable completion <Tab>` misses {shell}: {shells}"
 
 
+@requires_posix
+def test_bash_completes_flags_after_a_positional(kn, tmp_path):
+    bash = needs("bash")
+    path = script_file(kn, "bash", tmp_path)
+    probe = (
+        f'source "{path}" && '
+        'COMP_WORDS=(keenable search rust --pre); COMP_CWORD=3; _keenable keenable --pre rust; '
+        'echo "${COMPREPLY[*]}"'
+    )
+    res = subprocess.run([bash, "--norc", "--noprofile", "-c", probe], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    assert "--pretty" in res.stdout.split(), res.stdout
+
+
+# Runs wherever pwsh is installed (GitHub's Linux, macOS and Windows runners
+# have it). `TabExpansion2` is what PowerShell calls on Tab.
+@pytest.mark.parametrize(
+    "line,expected,absent",
+    [
+        ("keenable ", "search", "daemon"),
+        # A positional (the query) before the flag: clap_complete's own loop
+        # looked up `keenable;search;rust` and offered nothing.
+        ("keenable search rust --pre", "--pretty", None),
+        ("keenable -v monitors cre", "create", None),
+        ("keenable monitors get abc --js", "--json", None),
+    ],
+)
+def test_powershell_completes(kn, tmp_path, line, expected, absent):
+    pwsh = needs("pwsh")
+    path = script_file(kn, "powershell", tmp_path)
+    probe = (
+        f". '{path}'; "
+        f"(TabExpansion2 -inputScript '{line}' -cursorColumn {len(line)}).CompletionMatches"
+        " | ForEach-Object { $_.CompletionText }"
+    )
+    res = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-Command", probe], capture_output=True, text=True
+    )
+    assert res.returncode == 0, res.stderr
+    got = res.stdout.split()
+    assert expected in got, f"`{line}<Tab>` gave {got}"
+    if absent:
+        assert absent not in got
+
+
 def test_completion_unknown_shell_is_a_usage_error(kn):
     res = kn("completion", "tcsh", key=False)
     assert res.code == 2
