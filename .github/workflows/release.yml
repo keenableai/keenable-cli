@@ -393,8 +393,18 @@ jobs:
           # require-bridge-approval), so the formula goes to a branch, and
           # tools/release.sh opens and merges the tap PR. No --force: a full
           # re-run rebuilds the archives with new checksums, and must not
-          # replace the formula of the archives already published. If the
-          # branch exists, this push fails and says so.
+          # replace the formula of the archives already published. A branch
+          # that already holds this exact formula (an earlier attempt pushed
+          # it, e.g. "Re-run failed jobs" after the job failed late) is done.
+          if git ls-remote --exit-code --heads origin "${TAP_BRANCH}" >/dev/null; then
+            git fetch -q origin "refs/heads/${TAP_BRANCH}"
+            if git diff --quiet FETCH_HEAD HEAD -- Formula/; then
+              echo "${TAP_BRANCH} already holds this formula; nothing to push."
+              exit 0
+            fi
+            echo "::error::${TAP_BRANCH} already exists with a different formula: the archives were rebuilt (a full re-run?). Use Re-run failed jobs on the original run; see RELEASE.md."
+            exit 1
+          fi
           git push origin "HEAD:refs/heads/${TAP_BRANCH}"
 
   announce:
