@@ -46,6 +46,10 @@ that heading into the version number.
   stdout) before any request, instead of a round trip that the server rejects
   with exit 8 and a YAML error on stdout. `example.com/page` gets a
   `did you mean https://example.com/page?` hint (#177).
+- `keenable search --mode X` warns on stderr when `forced_search_mode` (from
+  `keenable config`) overrides it with a different mode: `warning: --mode X
+  ignored: forced_search_mode is Y (keenable config unset forced_search_mode)`.
+  stdout, the mode sent and the exit code are unchanged (#178).
 
 ## 0.8.0 - 2026-11-29
 
