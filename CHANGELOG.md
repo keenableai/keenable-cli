@@ -12,6 +12,10 @@ that heading into the version number.
 
 - The update notice links to the latest release's notes
   (`Latest release notes: https://github.com/keenableai/keenable-cli/releases/latest`).
+- `keenable docs [TOPIC] [CODE]` opens the docs page for a topic, such as
+  `keenable docs fetch` or `keenable docs errors invalid_api_key`. With
+  `--print`, or when stdout is piped, it prints only the URL. An unknown topic
+  exits 2 and lists the topics.
 
 ## 0.7.1 - 2026-11-28
 
@@ -25,10 +29,6 @@ that heading into the version number.
   `--max-age-hours`, not just `0` (#145).
 - **Breaking:** `keenable config` exits 2 (a usage error) instead of 1 for an
   unknown key or a value that isn't allowed.
-- `keenable docs [TOPIC] [CODE]` opens the docs page for a topic, such as
-  `keenable docs fetch` or `keenable docs errors invalid_api_key`. With
-  `--print`, or when stdout is piped, it prints only the URL. An unknown topic
-  exits 2 and lists the topics.
 - The CLI is now MIT licensed. `--help` links to the docs and the issue
   tracker, and the top-level help shows `fetch` and `monitors`.
 
