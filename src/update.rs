@@ -10,9 +10,22 @@ pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-fn parse_version(v: &str) -> Option<Vec<u32>> {
+/// A version as it sorts: its numbers, then release over prerelease
+/// (`0.9.0` > `0.9.0-rc.1`, as in SemVer). Build metadata (`+...`) is
+/// ignored; two prereleases of the same numbers count as equal.
+fn parse_version(v: &str) -> Option<(Vec<u32>, bool)> {
     let v = v.strip_prefix('v').unwrap_or(v);
-    v.split('.').map(|part| part.parse::<u32>().ok()).collect()
+    let v = v.split_once('+').map_or(v, |(core, _)| core);
+    let (core, pre) = match v.split_once('-') {
+        Some((core, pre)) if !pre.is_empty() => (core, true),
+        Some(_) => return None,
+        None => (v, false),
+    };
+    let numbers = core
+        .split('.')
+        .map(|part| part.parse::<u32>().ok())
+        .collect::<Option<Vec<u32>>>()?;
+    Some((numbers, !pre))
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
@@ -179,8 +192,16 @@ pub fn release_notes_url() -> String {
 }
 
 /// The tag of the latest GitHub release at `url`, without its `v`.
-async fn fetch_tag(url: &str) -> Result<String, FetchFailure> {
-    let client = crate::net::client_builder_for(url)
+/// `explicit`: `update --check`, whose client `-v` reports; the background
+/// notification check stays quiet, so it never takes the one `Proxy:` line
+/// that belongs to the command being run.
+async fn fetch_tag(url: &str, explicit: bool) -> Result<String, FetchFailure> {
+    let builder = if explicit {
+        crate::net::client_builder_for(url)
+    } else {
+        crate::net::quiet_client_builder()
+    };
+    let client = builder
         .map_err(FetchFailure::CertFile)?
         .user_agent("keenable-cli")
         .build()
@@ -227,36 +248,41 @@ fn github_error(message: String, hint: String) -> ApiError {
 
 /// The tag of the latest GitHub release, without its `v`. The error exits
 /// 7 when GitHub didn't answer with it, 1 for an unusable SSL_CERT_FILE.
-pub async fn fetch_latest_release() -> Result<String, ApiError> {
+pub async fn fetch_latest_release() -> Result<String, Box<ApiError>> {
     let url = latest_release_url();
-    fetch_tag(&url).await.map_err(|failure| match failure {
-        FetchFailure::CertFile(e) => e.into(),
-        FetchFailure::Transport(e) => ApiError::from_transport_at(&e, &url),
-        FetchFailure::Status {
-            status,
-            rate_limited,
-        } => {
-            let hint = if rate_limited {
-                "GitHub limits how often one IP address can call its API. Retry later.".into()
-            } else {
-                releases_hint()
-            };
-            github_error(
-                format!("HTTP {} from {}", status.as_u16(), RELEASES_HOST),
-                hint,
-            )
-        }
-        FetchFailure::NoTag => {
-            github_error("the latest release has no tag_name".into(), releases_hint())
-        }
-        FetchFailure::BadTag(tag) => github_error(
-            format!(
-                "the latest release's tag {:?} is not a version",
-                crate::ui::one_line(&tag)
+    let err = |failure| -> ApiError {
+        match failure {
+            FetchFailure::CertFile(e) => e.into(),
+            FetchFailure::Transport(e) => ApiError::from_transport_at(&e, &url),
+            FetchFailure::Status {
+                status,
+                rate_limited,
+            } => {
+                let hint = if rate_limited {
+                    "GitHub limits how often one IP address can call its API. Retry later.".into()
+                } else {
+                    releases_hint()
+                };
+                github_error(
+                    format!("HTTP {} from {}", status.as_u16(), RELEASES_HOST),
+                    hint,
+                )
+            }
+            FetchFailure::NoTag => {
+                github_error("the latest release has no tag_name".into(), releases_hint())
+            }
+            FetchFailure::BadTag(tag) => github_error(
+                format!(
+                    "the latest release's tag {:?} is not a version",
+                    crate::ui::one_line(&tag)
+                ),
+                releases_hint(),
             ),
-            releases_hint(),
-        ),
-    })
+        }
+    };
+    fetch_tag(&url, true)
+        .await
+        .map_err(|failure| Box::new(err(failure)))
 }
 
 /// Save a check's outcome for `check_for_update`: `latest` when the fetch
@@ -304,7 +330,7 @@ pub async fn check_for_update() -> Option<String> {
         }
     }
 
-    let latest = fetch_tag(&latest_release_url()).await.ok();
+    let latest = fetch_tag(&latest_release_url(), false).await.ok();
 
     // Record the attempt even on failure — otherwise an unreachable GitHub
     // (firewall, rate limit) re-adds the 5s fetch to every single command.
@@ -324,8 +350,21 @@ mod tests {
 
     #[test]
     fn parses_plain_and_v_prefixed() {
-        assert_eq!(parse_version("1.2.3"), Some(vec![1, 2, 3]));
-        assert_eq!(parse_version("v0.1.20"), Some(vec![0, 1, 20]));
+        assert_eq!(parse_version("1.2.3"), Some((vec![1, 2, 3], true)));
+        assert_eq!(parse_version("v0.1.20"), Some((vec![0, 1, 20], true)));
+        assert_eq!(parse_version("0.9.0-rc.1"), Some((vec![0, 9, 0], false)));
+        assert_eq!(parse_version("0.9.0+build.5"), Some((vec![0, 9, 0], true)));
+        assert_eq!(parse_version("0.9.0-"), None);
+    }
+
+    #[test]
+    fn a_release_is_newer_than_its_prerelease() {
+        assert!(is_newer("0.9.0", "0.9.0-rc.1"));
+        assert!(!is_newer("0.9.0-rc.1", "0.9.0"));
+        assert!(is_newer("0.9.1-rc.1", "0.9.0"));
+        assert!(!is_newer("0.9.0-rc.2", "0.9.0-rc.1"));
+        let r = CheckReport::new("0.9.0-rc.1", "0.9.0", InstallMethod::Installer);
+        assert!(r.update_available);
     }
 
     #[test]

@@ -50,7 +50,7 @@ pub async fn check(json: bool) {
     }
     let latest = match latest {
         Ok(latest) => latest,
-        Err(e) => handle_api_error((e, false), output),
+        Err(e) => handle_api_error((*e, false), output),
     };
     update::record_latest_version(&latest);
 
@@ -87,8 +87,9 @@ fn print_report(report: &CheckReport) {
     // never wrapped, so it can be copied whole.
     ui::hint(match (report.install_method, report.update_available) {
         (InstallMethod::Other, _) => {
-            "This binary can't update itself. The installer puts the latest release in its own \
-             install directory (not over this copy). Reinstall with:"
+            "This binary can't update itself (no installer receipt for it). The installer puts \
+             the latest release in $CARGO_HOME/bin (usually ~/.cargo/bin); if this copy is \
+             elsewhere, remove it or put that directory first on PATH. Reinstall with:"
         }
         (_, true) => "Run:",
         (_, false) => "Update with:",

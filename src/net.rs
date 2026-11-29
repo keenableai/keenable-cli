@@ -264,18 +264,27 @@ pub fn client_builder_for(url: &str) -> Result<reqwest::ClientBuilder, CertFileE
     builder(Some(url))
 }
 
+/// `client_builder` for a background request: `-v` reports nothing for it.
+pub fn quiet_client_builder() -> Result<reqwest::ClientBuilder, CertFileError> {
+    Ok(with_roots(roots()?))
+}
+
 fn builder(target: Option<&str>) -> Result<reqwest::ClientBuilder, CertFileError> {
     let roots = roots()?;
     if verbose() {
         REPORTED.call_once(|| report(roots, target));
     }
+    Ok(with_roots(roots))
+}
+
+fn with_roots(roots: &Roots) -> reqwest::ClientBuilder {
     let mut builder = reqwest::Client::builder().redirect(redirect_policy());
     for cert in &roots.certs {
         if let Ok(c) = reqwest::Certificate::from_der(cert.as_ref()) {
             builder = builder.add_root_certificate(c);
         }
     }
-    Ok(builder)
+    builder
 }
 
 /// Scheme, host and port all match. reqwest only strips the standard auth
