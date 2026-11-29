@@ -21,8 +21,7 @@ pub fn script(shell: Shell) -> String {
     let mut cmd = without_hidden_subcommands(crate::Cli::command());
     let mut out = Vec::new();
     clap_complete::generate(shell, &mut cmd, BIN, &mut out);
-    let script = String::from_utf8(out)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let script = String::from_utf8_lossy(&out).into_owned();
     match shell {
         Shell::PowerShell => descend_only_through_subcommands_powershell(&script),
         Shell::Elvish => descend_only_through_subcommands_elvish(&script),
