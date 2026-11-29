@@ -648,15 +648,18 @@ fn cmp_decimal(a: &str, b: &str) -> std::cmp::Ordering {
 /// A balance as shown: `$399.996` in US dollars, `-$3.5` below zero, the
 /// amount and currency code for any other currency.
 fn format_money(amount: &str, currency: Option<&str>) -> String {
-    match currency.map(str::to_ascii_lowercase).as_deref() {
-        None | Some("usd") => match amount.strip_prefix('-') {
+    match currency {
+        Some(code) if !code.eq_ignore_ascii_case("usd") => {
+            if code.bytes().all(|b| b.is_ascii_alphabetic()) {
+                format!("{amount} {}", code.to_ascii_uppercase())
+            } else {
+                amount.to_string()
+            }
+        }
+        _ => match amount.strip_prefix('-') {
             Some(abs) => format!("-${abs}"),
             None => format!("${amount}"),
         },
-        Some(other) if other.bytes().all(|b| b.is_ascii_alphabetic()) => {
-            format!("{amount} {}", other.to_ascii_uppercase())
-        }
-        Some(_) => amount.to_string(),
     }
 }
 
@@ -666,21 +669,20 @@ fn format_money(amount: &str, currency: Option<&str>) -> String {
 /// requests carry no usage, so nothing is printed for them.
 fn balance_line(data: &Value) -> Option<String> {
     let usage = &data["usage"];
-    if let Some(amount) = money_amount(&usage["balance"]) {
-        let shown = format_money(&amount, usage["balance"]["currency"].as_str());
-        return Some(format!(
-            "Balance left: {shown} ({})",
-            crate::api::CONSOLE_URL
-        ));
-    }
-    let left = usage["credits_remaining"].as_f64()?;
-    let shown = if left.fract() == 0.0 {
-        format!("{}", left as i64)
+    let (what, shown) = if let Some(amount) = money_amount(&usage["balance"]) {
+        let currency = usage["balance"]["currency"].as_str();
+        ("Balance", format_money(&amount, currency))
     } else {
-        format!("{left:.2}")
+        let left = usage["credits_remaining"].as_f64()?;
+        let shown = if left.fract() == 0.0 {
+            format!("{}", left as i64)
+        } else {
+            format!("{left:.2}")
+        };
+        ("Credits", shown)
     };
     Some(format!(
-        "Credits left: {shown} ({})",
+        "{what} left: {shown} ({})",
         crate::api::CONSOLE_URL
     ))
 }
@@ -1175,20 +1177,17 @@ fn batch_balance_line(data: &Value, pages: &[Value]) -> Option<String> {
     let lowest_balance = pages
         .iter()
         .filter_map(|p| Some((money_amount(&p["usage"]["balance"])?, p)))
-        .min_by(|(a, _), (b, _)| cmp_decimal(a, b))
-        .map(|(_, p)| p);
+        .min_by(|(a, _), (b, _)| cmp_decimal(a, b));
     let lowest_credits = || {
         pages
             .iter()
-            .filter(|p| p["usage"]["credits_remaining"].is_number())
-            .min_by(|a, b| {
-                let left = |v: &Value| v["usage"]["credits_remaining"].as_f64().unwrap_or(0.0);
-                left(a).total_cmp(&left(b))
-            })
+            .filter_map(|p| Some((p["usage"]["credits_remaining"].as_f64()?, p)))
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
     };
-    lowest_balance
-        .or_else(lowest_credits)
-        .and_then(balance_line)
+    let page = lowest_balance
+        .map(|(_, p)| p)
+        .or_else(|| lowest_credits().map(|(_, p)| p));
+    page.and_then(balance_line)
 }
 
 /// One fetched page in pretty mode: the page itself (title, URL, dates,
@@ -1264,15 +1263,15 @@ fn print_single_page(page: &Value, output: Output) {
     }
 }
 
-/// A single fetched page with the call-level `usage` (backend #951 on) in
-/// place of the per-page one older servers sent, so YAML and `-p` still show
-/// the usage when only the page is printed.
-fn with_call_usage(page: &Value, data: &Value) -> Value {
-    let mut page = page.clone();
-    let own_usage = page.get("usage").is_some();
-    let call_usage = data.get("usage").filter(|u| u.is_object());
-    if let (false, Some(usage)) = (own_usage, call_usage) {
-        page["usage"] = usage.clone();
+/// The only page of a single-URL fetch answer, with the call-level `usage`
+/// (backend #951 on) added when the page has none of its own (older servers
+/// sent one per page), so YAML and `-p` still show the usage when only the
+/// page is printed.
+fn single_page_with_call_usage(mut data: Value) -> Value {
+    let mut page = data["results"][0].take();
+    let call_usage = data["usage"].take();
+    if page.get("usage").is_none() && call_usage.is_object() {
+        page["usage"] = call_usage;
     }
     page
 }
@@ -1334,7 +1333,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
         if is_page_error(only) {
             handle_api_error((page_error(only), true), output);
         }
-        print_single_page(&with_call_usage(only, &data), output);
+        print_single_page(&single_page_with_call_usage(data), output);
         return;
     }
 
@@ -2576,7 +2575,7 @@ mod tests {
         });
         let page = json!({"url": "u", "content": "x"});
         let data = json!({"results": [page], "usage": usage});
-        let shown = with_call_usage(&page, &data);
+        let shown = single_page_with_call_usage(data.clone());
         assert_eq!(shown["usage"], usage);
         assert_eq!(
             balance_line(&shown).as_deref(),
@@ -2584,9 +2583,13 @@ mod tests {
         );
         // A page's own usage (older servers) is kept as sent.
         let own = json!({"url": "u", "usage": {"credits_remaining": 3}});
-        assert_eq!(with_call_usage(&own, &data), own);
+        let with_own = json!({"results": [own], "usage": usage});
+        assert_eq!(single_page_with_call_usage(with_own), own);
         // Keyless: nothing to add.
-        assert_eq!(with_call_usage(&page, &json!({"results": [page]})), page);
+        assert_eq!(
+            single_page_with_call_usage(json!({"results": [page]})),
+            page
+        );
     }
 
     #[test]
