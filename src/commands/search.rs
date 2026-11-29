@@ -628,14 +628,17 @@ pub(crate) fn handle_api_error((err, authenticated): (ApiError, bool), output: O
 }
 
 fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
-    let hint = err.hint(authenticated);
-
     if output.is_human() {
         ui::error(&err.display());
         err.print_cause();
-        if let Some(hint) = &hint {
-            let hint = ui::printable(hint);
+        if let Some(hint) = err.hint(authenticated) {
+            let hint = ui::printable(&hint);
             ui::hint(&hint.replace("`keenable login`", &format!("{}", "keenable login".cyan())));
+        }
+        // Out of credits: where to add them, on its own line. (A keyless
+        // 429's way to a higher limit is the login in its hint.)
+        if let Some(url) = err.credits_url() {
+            ui::hint(&format!("Add credits: {}", ui::one_line(&url)));
         }
         if let Some(url) = &err.docs_url {
             ui::hint(&format!("Docs: {}", ui::one_line(url)));
@@ -651,21 +654,19 @@ fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
         // YAML or JSON error output for agents (retry_after, request_id,
         // cause and the v1 type/code/fix/docs_url are already fields; `hint`
         // keeps the CLI's wording and repeats `fix` only where the CLI has no
-        // hint). Both formats carry the same keys.
+        // hint; `billing_url` comes last, where credits or a key fix it).
+        // Both formats carry the same keys.
         if net::verbose() && err.chain.len() > 1 {
             ui::info("Error chain:");
             for (i, msg) in err.chain.iter().enumerate() {
                 ui::sub_info(&format!("{}. {}", i + 1, ui::one_line(msg)));
             }
         }
-        let mut val = err.to_yaml_value();
-        if let Some(hint) = hint {
-            val["hint"] = Value::String(hint);
-        }
-        print_machine(&val, output);
+        print_machine(&err.to_machine_value(authenticated), output);
         // One line on stderr too, so a script that reads only stderr (or
-        // only checks it) sees the failure; the exit code says which kind.
-        ui::error_line(&err.display());
+        // only checks it) sees the failure (and, on a 429, when to retry);
+        // the exit code says which kind.
+        ui::error_line(&err.summary_line());
     }
 }
 
@@ -1476,6 +1477,53 @@ mod tests {
         assert_eq!(
             err.hint(authed).as_deref(),
             Some("Run `keenable login` to authenticate.")
+        );
+    }
+
+    /// A 429 and a 402 forwarded by the daemon print the same machine
+    /// error as the direct path: retry time, hint and `billing_url`.
+    #[cfg(unix)]
+    #[test]
+    fn daemon_errors_keep_retry_time_and_billing_url() {
+        let limited = ApiError {
+            status: 429,
+            error: "Rate limit exceeded".into(),
+            retry_after: Some(622),
+            request_id: Some("req-2".into()),
+            ..Default::default()
+        };
+        let (err, authed) =
+            *daemon_response_to_api_error(daemon::api_error_response(&limited, false));
+        assert!(!authed);
+        assert_eq!(
+            err.to_machine_value(authed),
+            limited.to_machine_value(false)
+        );
+        assert_eq!(
+            err.to_machine_value(authed)["hint"],
+            "Retry after 10m 22s (622s), or run `keenable login` for a higher limit."
+        );
+        assert_eq!(
+            err.to_machine_value(authed)["billing_url"],
+            crate::api::CONSOLE_URL
+        );
+
+        let out_of_credits = ApiError {
+            status: 402,
+            error: "Insufficient credits".into(),
+            ..Default::default()
+        }
+        .with_v1_fields(&json!({
+            "type": "billing_error",
+            "code": "insufficient_credits",
+            "billing_url": "https://app.keenable.ai/console/billing",
+        }));
+        let (err, authed) =
+            *daemon_response_to_api_error(daemon::api_error_response(&out_of_credits, true));
+        assert_eq!(err.exit_code(), crate::api::exit_code::OUT_OF_CREDITS);
+        assert_eq!(
+            err.to_machine_value(authed)["billing_url"],
+            "https://app.keenable.ai/console/billing"
         );
     }
 

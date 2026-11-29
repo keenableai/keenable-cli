@@ -65,6 +65,11 @@ pub struct ApiError {
     /// v1 `docs_url`: the docs entry for `code`.
     pub docs_url: Option<String>,
     pub retry_after: Option<u64>,
+    /// `billing_url` from the error body (sent with `insufficient_credits`):
+    /// where to add credits. Kept only when it is an https URL. The output's
+    /// `billing_url` is `ApiError::billing_url`, which falls back to
+    /// `CONSOLE_URL` without it.
+    pub server_billing_url: Option<String>,
     /// `X-RateLimit-Reset` on a 429: when the window reopens (ISO 8601). The
     /// API sends this rather than `Retry-After`, so it is the only retry time
     /// most 429s carry.
@@ -176,6 +181,7 @@ impl ApiError {
         self.code = field("code");
         self.fix = field("fix");
         self.docs_url = field("docs_url");
+        self.server_billing_url = field("billing_url").filter(|url| url.starts_with("https://"));
         self
     }
 
@@ -214,11 +220,65 @@ impl ApiError {
         Value::Object(map)
     }
 
-    /// "Retry after 30s" from `Retry-After`, else "Retry after <time>" from
-    /// `X-RateLimit-Reset`; None when the API sent neither.
+    /// The machine-output error object: `to_yaml_value` plus the next step
+    /// (`hint`) and, where adding credits or getting a key is the fix,
+    /// `billing_url`. YAML and JSON carry the same keys, in this order.
+    pub fn to_machine_value(&self, authenticated: bool) -> Value {
+        let mut val = self.to_yaml_value();
+        if let Some(hint) = self.hint(authenticated) {
+            val["hint"] = Value::String(hint);
+        }
+        if let Some(url) = self.billing_url(authenticated) {
+            val["billing_url"] = Value::String(url);
+        }
+        val
+    }
+
+    /// Where to fix an out-of-credits error or a keyless rate limit: the
+    /// body's `billing_url` when the server sent one, else `CONSOLE_URL`.
+    /// Only for exhausted credits (exit 5) and the caller's own keyless
+    /// 429s; a 429 on Keenable's side or the target's is not fixed there.
+    pub fn billing_url(&self, authenticated: bool) -> Option<String> {
+        self.credits_url().or_else(|| {
+            let own_keyless_429 = self.exit_code() == exit_code::RATE_LIMITED
+                && !authenticated
+                && !self.is_keenable_side_rate_limit();
+            own_keyless_429.then(|| CONSOLE_URL.to_string())
+        })
+    }
+
+    /// Where to add credits, only for exhausted credits (exit 5): the
+    /// body's `billing_url` when the server sent one, else `CONSOLE_URL`.
+    pub fn credits_url(&self) -> Option<String> {
+        (self.exit_code() == exit_code::OUT_OF_CREDITS).then(|| {
+            self.server_billing_url
+                .clone()
+                .unwrap_or_else(|| CONSOLE_URL.to_string())
+        })
+    }
+
+    /// The one-line stderr summary in YAML and JSON mode: `display()`, plus
+    /// the retry time on a 429 so a script reading only stderr knows when.
+    pub fn summary_line(&self) -> String {
+        let text = self.display();
+        match self.retry_on_429() {
+            Some(retry) => format!("{}. {}", text.trim_end_matches('.'), ui::one_line(&retry)),
+            None => text,
+        }
+    }
+
+    /// `retry_phrase()`, but only on a 429.
+    fn retry_on_429(&self) -> Option<String> {
+        (self.status == 429).then(|| self.retry_phrase()).flatten()
+    }
+
+    /// "Retry after 30s" from `Retry-After` (a wait of a minute or more also
+    /// reads as minutes and hours: "Retry after 10m 22s (622s)"), else
+    /// "Retry after <time>" from `X-RateLimit-Reset`; None when the API sent
+    /// neither.
     pub fn retry_phrase(&self) -> Option<String> {
         self.retry_after
-            .map(|s| format!("Retry after {}s", s))
+            .map(|s| format!("Retry after {}", human_wait(s)))
             .or_else(|| {
                 self.rate_limit_reset
                     .as_ref()
@@ -302,9 +362,9 @@ impl ApiError {
         let fix = self.fix.clone()?;
         // A 429 fix says "wait for Retry-After"; lead with the actual time,
         // as the CLI's own 429 hint does.
-        match self.retry_phrase() {
-            Some(retry) if self.status == 429 => Some(format!("{}. {}", retry, fix)),
-            _ => Some(fix),
+        match self.retry_on_429() {
+            Some(retry) => Some(format!("{}. {}", retry, fix)),
+            None => Some(fix),
         }
     }
 
@@ -315,20 +375,28 @@ impl ApiError {
     /// For these the server's `fix` is the right next step.
     fn status_hint_misleads(&self) -> bool {
         self.error_type.as_deref() == Some("target_error")
+            || self.is_keenable_side_rate_limit()
             || matches!(
                 self.code.as_deref(),
                 Some(
                     "private_url_not_allowed"
                         | "payment_required"
                         | "payment_settlement_failed"
-                        | "search_rate_limited"
-                        | "fetch_rate_limited"
                         | "prompt_input_too_long"
                         | "monitors_not_enabled"
                         | "monitor_limit_reached"
                         | "public_domain_requires_api_key"
                 )
             )
+    }
+
+    /// A 429 on Keenable's side (search or the fetcher briefly limited), not
+    /// the caller's own limit: neither a key nor credits fix it.
+    fn is_keenable_side_rate_limit(&self) -> bool {
+        matches!(
+            self.code.as_deref(),
+            Some("search_rate_limited" | "fetch_rate_limited")
+        )
     }
 
     fn cli_hint(&self, authenticated: bool) -> Option<String> {
@@ -343,9 +411,11 @@ impl ApiError {
                 "Fix the request (the message says what was rejected); retrying unchanged fails the same way."
                     .into(),
             ),
+            // x402 payment codes have no credits_url and keep the console.
             402 => Some(format!(
                 "Out of credits. Add credits at {}; retrying before that fails the same way.",
-                CONSOLE_URL
+                self.credits_url()
+                    .unwrap_or_else(|| CONSOLE_URL.to_string())
             )),
             // Anonymous: the feature needs an account. Authenticated: either
             // the plan doesn't cover this or the key was revoked (the key
@@ -367,13 +437,17 @@ impl ApiError {
                     retry
                 ))
             }
-            429 => Some(match self.retry_phrase() {
-                Some(retry) => format!(
-                    "{}, or run `keenable login` to authenticate and increase your limits.",
+            // Keyless: lead with when to retry, then the way to a higher
+            // limit (YAML adds `billing_url`).
+            429 => {
+                let retry = self
+                    .retry_phrase()
+                    .unwrap_or_else(|| "Retry later".to_string());
+                Some(format!(
+                    "{}, or run `keenable login` for a higher limit.",
                     retry
-                ),
-                None => "Run `keenable login` to authenticate and increase your limits.".into(),
-            }),
+                ))
+            }
             _ => None,
         }
     }
@@ -381,6 +455,29 @@ impl ApiError {
 
 /// The hint of an authentication error: log in.
 pub const LOGIN_HINT: &str = "Run `keenable login` to authenticate.";
+
+/// A wait in seconds as a person reads it. Under a minute it stays exact
+/// ("2s"); from a minute on it shows the two largest units, then the exact
+/// seconds: "1m (60s)", "10m 22s (622s)", "1h 2m (3720s)", "1d (86400s)".
+pub fn human_wait(secs: u64) -> String {
+    if secs < 60 {
+        return format!("{secs}s");
+    }
+    let units = [
+        (secs / 86_400, "d"),
+        (secs % 86_400 / 3_600, "h"),
+        (secs % 3_600 / 60, "m"),
+        (secs % 60, "s"),
+    ];
+    let first = units.iter().position(|(n, _)| *n > 0).unwrap_or(3);
+    let shown: Vec<String> = units[first..]
+        .iter()
+        .take(2)
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, unit)| format!("{n}{unit}"))
+        .collect();
+    format!("{} ({secs}s)", shown.join(" "))
+}
 
 impl From<net::CertFileError> for ApiError {
     fn from(e: net::CertFileError) -> Self {
@@ -849,7 +946,10 @@ mod tests {
     #[test]
     fn hint_429_is_auth_aware() {
         let h = hint(429, "Too many requests", false);
-        assert!(h.contains("increase your limits"), "{h}");
+        assert_eq!(
+            h,
+            "Retry later, or run `keenable login` for a higher limit."
+        );
         let mut e = err(429, "Too many requests");
         e.retry_after = Some(30);
         let h = e.hint(true).unwrap();
@@ -1086,7 +1186,7 @@ mod tests {
         assert_eq!(
             e.hint(false).as_deref(),
             Some(
-                "Retry after 2026-11-02T19:48:53.100Z, or run `keenable login` to authenticate and increase your limits."
+                "Retry after 2026-11-02T19:48:53.100Z, or run `keenable login` for a higher limit."
             )
         );
         e.rate_limit_reset = None;
@@ -1096,11 +1196,239 @@ mod tests {
             h.starts_with("Retry after 30s, or run `keenable login`"),
             "{h}"
         );
-        // No retry time: the plain login hint, as before.
+        // No retry time: "Retry later", as for a keyed 429.
         assert_eq!(
             err(429, "x").hint(false).as_deref(),
-            Some("Run `keenable login` to authenticate and increase your limits.")
+            Some("Retry later, or run `keenable login` for a higher limit.")
         );
+    }
+
+    #[test]
+    fn human_wait_edge_cases() {
+        for (secs, want) in [
+            (0, "0s"),
+            (2, "2s"),
+            (59, "59s"),
+            (60, "1m (60s)"),
+            (61, "1m 1s (61s)"),
+            (622, "10m 22s (622s)"),
+            (3599, "59m 59s (3599s)"),
+            (3600, "1h (3600s)"),
+            (3661, "1h 1m (3661s)"),
+            (3720, "1h 2m (3720s)"),
+            (7200, "2h (7200s)"),
+            (86399, "23h 59m (86399s)"),
+            (86400, "1d (86400s)"),
+            (90000, "1d 1h (90000s)"),
+            (86460, "1d (86460s)"),
+        ] {
+            assert_eq!(human_wait(secs), want, "{secs}");
+        }
+    }
+
+    #[test]
+    fn long_waits_read_as_minutes_and_hours_in_both_auth_states() {
+        let mut e = err(429, "Rate limit exceeded");
+        e.retry_after = Some(622);
+        assert_eq!(
+            e.retry_phrase().as_deref(),
+            Some("Retry after 10m 22s (622s)")
+        );
+        assert_eq!(
+            e.hint(false).as_deref(),
+            Some("Retry after 10m 22s (622s), or run `keenable login` for a higher limit.")
+        );
+        assert_eq!(
+            e.hint(true).as_deref(),
+            Some(
+                "Rate limit reached for your API key. Retry after 10m 22s (622s), or run `keenable login` to switch accounts."
+            )
+        );
+        e.retry_after = Some(3720);
+        assert!(
+            e.hint(false)
+                .unwrap()
+                .starts_with("Retry after 1h 2m (3720s), ")
+        );
+        // Under a minute: the exact seconds, as before.
+        e.retry_after = Some(2);
+        assert_eq!(e.retry_phrase().as_deref(), Some("Retry after 2s"));
+        // The YAML retry_after stays the raw seconds.
+        e.retry_after = Some(622);
+        assert_eq!(e.to_yaml_value()["retry_after"], 622);
+    }
+
+    #[test]
+    fn server_fix_429_leads_with_the_human_wait() {
+        let mut e = err(429, "Rate limit exceeded");
+        e.code = Some("search_rate_limited".into());
+        e.error_type = Some("rate_limit_error".into());
+        e.fix = Some("Wait for Retry-After and retry.".into());
+        e.retry_after = Some(622);
+        for authed in [true, false] {
+            assert_eq!(
+                e.hint(authed).as_deref(),
+                Some("Retry after 10m 22s (622s). Wait for Retry-After and retry.")
+            );
+        }
+    }
+
+    #[test]
+    fn summary_line_adds_the_retry_time_on_a_429() {
+        let mut e = err(429, "Rate limit exceeded");
+        e.message = Some("Too many requests.".into());
+        assert_eq!(e.summary_line(), "Rate limit exceeded: Too many requests.");
+        e.retry_after = Some(622);
+        assert_eq!(
+            e.summary_line(),
+            "Rate limit exceeded: Too many requests. Retry after 10m 22s (622s)"
+        );
+        e.message = None;
+        e.retry_after = Some(2);
+        assert_eq!(e.summary_line(), "Rate limit exceeded. Retry after 2s");
+        // Other statuses: display() unchanged, even with a Retry-After.
+        let mut e = err(503, "Service unavailable");
+        e.retry_after = Some(5);
+        assert_eq!(e.summary_line(), e.display());
+    }
+
+    #[test]
+    fn billing_url_only_for_out_of_credits_and_keyless_429s() {
+        let typed = |status: u16, error_type: &str, code: &str| ApiError {
+            status,
+            error: "x".into(),
+            error_type: Some(error_type.into()),
+            code: Some(code.into()),
+            ..Default::default()
+        };
+        let console = Some(CONSOLE_URL.to_string());
+        for authed in [true, false] {
+            // Out of credits, typed or by status only (older servers).
+            assert_eq!(
+                typed(402, "billing_error", "insufficient_credits").billing_url(authed),
+                console
+            );
+            assert_eq!(err(402, "Payment required").billing_url(authed), console);
+            // x402 payments aren't fixed by adding credits.
+            for code in ["payment_required", "payment_settlement_failed"] {
+                assert_eq!(typed(402, "billing_error", code).billing_url(authed), None);
+            }
+            // Keenable-side and target 429s aren't the caller's limit.
+            for code in ["search_rate_limited", "fetch_rate_limited"] {
+                assert_eq!(
+                    typed(429, "rate_limit_error", code).billing_url(authed),
+                    None
+                );
+            }
+            assert_eq!(
+                typed(429, "target_error", "target_rate_limited").billing_url(authed),
+                None
+            );
+            for other in [400, 401, 403, 404, 500] {
+                assert_eq!(err(other, "x").billing_url(authed), None, "{other}");
+            }
+        }
+        // The caller's own 429: only keyless.
+        for e in [
+            err(429, "Too many requests"),
+            typed(429, "rate_limit_error", "public_rate_limit_hourly"),
+            typed(429, "rate_limit_error", "public_domain_requires_api_key"),
+        ] {
+            assert_eq!(e.billing_url(false), console);
+            assert_eq!(e.billing_url(true), None);
+        }
+    }
+
+    #[test]
+    fn billing_url_prefers_the_https_url_the_server_sent() {
+        let body = serde_json::json!({
+            "type": "billing_error",
+            "code": "insufficient_credits",
+            "billing_url": "https://app.keenable.ai/console/billing",
+        });
+        let e = err(402, "Insufficient credits").with_v1_fields(&body);
+        for authed in [true, false] {
+            assert_eq!(
+                e.billing_url(authed).as_deref(),
+                Some("https://app.keenable.ai/console/billing")
+            );
+            // The hint names the same page, not the console.
+            let h = e.hint(authed).unwrap();
+            assert!(
+                h.contains("Add credits at https://app.keenable.ai/console/billing;"),
+                "{h}"
+            );
+            assert!(!h.contains(&format!("{CONSOLE_URL};")), "{h}");
+        }
+        // An x402 payment error keeps the console in its hint, even if the
+        // body carried a URL.
+        let body = serde_json::json!({
+            "type": "billing_error",
+            "code": "payment_required",
+            "billing_url": "https://app.keenable.ai/console/billing",
+        });
+        let e = err(402, "Payment required").with_v1_fields(&body);
+        assert!(e.hint(true).unwrap().contains(CONSOLE_URL));
+        // Anything but https is ignored.
+        for bad in ["http://example.com/billing", "javascript:alert(1)", ""] {
+            let body = serde_json::json!({"code": "insufficient_credits", "billing_url": bad});
+            let e = err(402, "Insufficient credits").with_v1_fields(&body);
+            assert_eq!(e.billing_url(true).as_deref(), Some(CONSOLE_URL), "{bad}");
+        }
+    }
+
+    #[test]
+    fn machine_value_appends_hint_then_billing_url() {
+        let mut e = err(402, "Insufficient credits");
+        e.error_type = Some("billing_error".into());
+        e.code = Some("insufficient_credits".into());
+        e.message = Some("Credits are used up.".into());
+        e.fix = Some("Buy credits.".into());
+        e.docs_url = Some("https://docs.keenable.ai/errors#insufficient-credits".into());
+        e.request_id = Some("req_1".into());
+        let v = e.to_machine_value(true);
+        let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "error",
+                "type",
+                "code",
+                "message",
+                "fix",
+                "docs_url",
+                "request_id",
+                "hint",
+                "billing_url"
+            ]
+        );
+        assert_eq!(v["billing_url"], CONSOLE_URL);
+        assert_eq!(v["hint"], e.hint(true).unwrap());
+
+        let mut e = err(429, "Rate limit exceeded");
+        e.retry_after = Some(622);
+        e.rate_limit_reset = Some("2026-11-02T19:48:53.100Z".into());
+        e.request_id = Some("req_2".into());
+        let v = e.to_machine_value(false);
+        let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "error",
+                "retry_after",
+                "rate_limit_reset",
+                "request_id",
+                "hint",
+                "billing_url"
+            ]
+        );
+        // Keyed: the same object minus billing_url.
+        let v = e.to_machine_value(true);
+        assert!(v.get("billing_url").is_none(), "{v}");
+        assert!(v.get("hint").is_some(), "{v}");
+        // No hint and no billing_url: just to_yaml_value.
+        let e = err(500, "boom");
+        assert_eq!(e.to_machine_value(false), e.to_yaml_value());
     }
 
     #[test]

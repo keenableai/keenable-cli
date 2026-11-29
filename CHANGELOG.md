@@ -19,6 +19,20 @@ that heading into the version number.
   JSON. Without a key it says so and exits 0, naming any other API address
   that has a saved key; a rejected key exits 3, a network failure 7.
 
+- Rate-limit and out-of-credits errors say what to do next. A wait of a
+  minute or more reads as minutes and hours, with the exact seconds after it:
+  `Retry after 10m 22s (622s)`, `Retry after 1h 2m (3720s)` (under a minute
+  it stays `Retry after 2s`; YAML `retry_after` stays the raw seconds). The
+  one-line `error: …` summary on stderr of a `429` now ends with that retry
+  time. Out of credits (exit 5) and a keyless `429` add a `billing_url` key
+  after `hint` in the YAML/JSON error object: the API's `billing_url` when it
+  sends one, else https://keenable.ai/console; the out-of-credits hint names
+  the same URL. With `-p`, out of credits also prints `Add credits: <url>`.
+  The keyless `429` hint now reads
+  ``Retry after …, or run `keenable login` for a higher limit.`` (was
+  ``… to authenticate and increase your limits.``), and `Retry later, …` when
+  the API sent no time.
+
 ## 0.8.0 - 2026-11-29
 
 - `keenable fetch --live` is back as a deprecated alias of `--max-age-hours 0`.

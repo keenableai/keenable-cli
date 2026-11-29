@@ -524,12 +524,15 @@ mod platform {
     /// plus `status` and whether this daemon sent the request with a key.
     /// Transport failures also carry `transport` / `timeout` (the client
     /// retries those directly) and their `hint`.
-    fn api_error_response(api_err: &ApiError, authenticated: bool) -> DaemonResponse {
+    pub(crate) fn api_error_response(api_err: &ApiError, authenticated: bool) -> DaemonResponse {
         let mut data = api_err.to_yaml_value();
         data["status"] = serde_json::json!(api_err.status);
         data["authenticated"] = serde_json::json!(authenticated);
         if let Some(hint) = &api_err.transport_hint {
             data["hint"] = serde_json::json!(hint);
+        }
+        if let Some(url) = &api_err.server_billing_url {
+            data["billing_url"] = serde_json::json!(url);
         }
         if api_err.transport {
             data["transport"] = serde_json::json!(true);

@@ -11,11 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from conftest import Runner, requires_posix
+from conftest import PROXY_VARS, Runner, requires_posix
 from fake_network import FakeInspectingProxy, openssl_available
 
-PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
-              "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
 CERT_VARS = ("SSL_CERT_FILE", "SSL_CERT_DIR")
 
 

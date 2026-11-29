@@ -40,7 +40,9 @@ def test_free_tier_search_hits_public_endpoint(kn_fresh):
         # wording is "switch accounts" instead).
         hint = data.get("hint", "")
         assert "keenable login" in hint
-        assert "increase your limits" in hint
+        assert "for a higher limit" in hint
+        # A keyless 429 says where to get a key or credits, after the hint.
+        assert data["billing_url"] == "https://keenable.ai/console"
 
 
 def test_free_tier_bad_param_hint(kn_fresh):
@@ -49,7 +51,7 @@ def test_free_tier_bad_param_hint(kn_fresh):
     data = res.yaml()
     # IP rate-limited; the 429 hint is covered above. (Told apart by the hint,
     # not the code: binaries before per-kind exit codes exit 1 for both.)
-    if "increase your limits" in data.get("hint", ""):
+    if "for a higher limit" in data.get("hint", ""):
         assert res.code == 4, res.code
         return
     assert res.code == 8  # invalid request
@@ -63,7 +65,7 @@ def test_free_tier_session_id(kn_fresh):
     for args in (("search", "rust async", "--max-results", "1"), ("fetch", "https://example.com")):
         res = kn_fresh(*args, "--session-id", "e2e-session", key=False)
         if res.code != 0:
-            assert "increase your limits" in res.yaml().get("hint", ""), res.out
+            assert "for a higher limit" in res.yaml().get("hint", ""), res.out
             continue
         assert "error" not in res.yaml()
 
@@ -84,7 +86,7 @@ def test_free_tier_fetch_live_is_max_age_zero(kn_fresh):
     if res.code == 0:
         assert res.yaml()["title"] == "Example Domain"
     else:
-        assert "increase your limits" in res.yaml().get("hint", ""), res.out
+        assert "for a higher limit" in res.yaml().get("hint", ""), res.out
 
 
 def test_free_tier_json_output(kn_fresh):
@@ -96,7 +98,7 @@ def test_free_tier_json_output(kn_fresh):
         data = res.json()
         if res.code != 0:
             # The JSON error carries the same hint as the YAML one.
-            assert "increase your limits" in data.get("hint", ""), res.out
+            assert "for a higher limit" in data.get("hint", ""), res.out
             assert res.err.startswith("error: ")
             continue
         assert check(data), data
@@ -164,7 +166,7 @@ def test_free_tier_daemon_starts_unauthenticated(short_home):
         if res.code != 0:
             # On binaries before per-kind exit codes every failure is 1, so
             # check the error is the rate limit, not something unrelated.
-            assert "increase your limits" in res.yaml().get("hint", ""), res.out
+            assert "for a higher limit" in res.yaml().get("hint", ""), res.out
         assert (keenable_dir / "daemon.sock").exists(), "unauthenticated daemon did not start"
         # The daemon ran bare: no API key was persisted. The CLI stores the
         # key in config.json (api_key); credentials.json holds only OAuth
