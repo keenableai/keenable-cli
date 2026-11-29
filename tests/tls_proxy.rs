@@ -115,9 +115,14 @@ async fn handle_tunnel(
         .unwrap()
         .push((request_line.unwrap_or_default(), api_key));
     let (status, payload) = if rejected {
+        // Echoes the key, as a careless gateway might: the CLI must mask it.
+        let key = logged.lock().unwrap().last().and_then(|(_, k)| k.clone());
         (
             "401 Unauthorized",
-            r#"{"error":"Authentication failed","message":"Invalid API key"}"#.to_string(),
+            format!(
+                r#"{{"error":"Authentication failed","message":"Invalid API key {}"}}"#,
+                key.unwrap_or_default()
+            ),
         )
     } else {
         (
@@ -394,8 +399,10 @@ async fn configure_mcp_verify_alone_fails_on_a_rejected_stored_key() {
 
 /// `configure-mcp --verify` alone verifies what each configured client
 /// sends, not the CLI's own key: here Cursor holds a key the server rejects
-/// and Devin Desktop is keyless, with no key stored. Each key is verified
-/// once, labeled with its clients, and the rejected one fails.
+/// (in a lowercase header) and Devin Desktop is keyless, with no key stored.
+/// Each key is verified once, labeled with its clients, and the rejected
+/// one fails, with the key masked in the server's echo of it. Windsurf's
+/// entry points at another server: its key is never sent to production.
 #[tokio::test]
 async fn configure_mcp_verify_alone_checks_each_clients_key() {
     let mitm = mitm(API_HOST);
@@ -407,13 +414,19 @@ async fn configure_mcp_verify_alone_checks_each_clients_key() {
     std::fs::create_dir_all(dir.join(".cursor")).unwrap();
     std::fs::write(
         dir.join(".cursor/mcp.json"),
-        r#"{"mcpServers":{"keenable":{"url":"https://api.keenable.ai/mcp","headers":{"X-API-Key":"keen_client_revoked"}}}}"#,
+        r#"{"mcpServers":{"keenable":{"url":"https://api.keenable.ai/mcp","headers":{"x-api-key":"keen_client_revoked"}}}}"#,
     )
     .unwrap();
     std::fs::create_dir_all(dir.join(".config/devin")).unwrap();
     std::fs::write(
         dir.join(".config/devin/mcp_config.json"),
         r#"{"mcpServers":{"keenable":{"url":"https://api.keenable.ai/mcp-public"}}}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join(".codeium/windsurf")).unwrap();
+    std::fs::write(
+        dir.join(".codeium/windsurf/mcp_config.json"),
+        r#"{"mcpServers":{"keenable":{"serverUrl":"https://staging.example/mcp","headers":{"X-API-Key":"keen_staging_key"}}}}"#,
     )
     .unwrap();
 
@@ -429,7 +442,20 @@ async fn configure_mcp_verify_alone_checks_each_clients_key() {
         stderr.contains("Verify (Devin Desktop): search ok"),
         "stderr: {stderr}"
     );
+    assert!(
+        stderr.contains("Verify: not checked: Windsurf"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("Invalid API key"), "stderr: {stderr}");
     assert!(!stderr.contains("keen_client_revoked"), "stderr: {stderr}");
+    assert!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, key)| key.as_deref() != Some("keen_staging_key")),
+        "the staging key never reaches production"
+    );
     let searches: Vec<_> = requests
         .lock()
         .unwrap()

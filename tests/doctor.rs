@@ -116,7 +116,11 @@ async fn healthy_setup_passes_every_check() {
     assert_eq!(
         check(&report, "api_key")["message"],
         "Logged in to Example Inc as dev@example.com (key keen_…wxyz from ".to_string()
-            + &home.join(".keenable/config.json").display().to_string()
+            + &home
+                .join(".keenable")
+                .join("config.json")
+                .display()
+                .to_string()
             + ")"
     );
     assert_eq!(

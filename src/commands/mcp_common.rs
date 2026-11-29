@@ -280,11 +280,11 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool) {
             // fails with the `keenable login` hint instead of passing
             // keylessly). No client configured: the stored production key,
             // the one configure-mcp would give them.
-            let held = keys_held_by_clients(&detected);
-            if held.is_empty() {
-                exit_unless_verified(&[(stored, Vec::new())]).await;
+            let keys = keys_held_by_clients(&detected);
+            if keys.held.is_empty() && keys.unverifiable.is_empty() {
+                exit_unless_verified(&[(stored, Vec::new())], &[]).await;
             } else {
-                exit_unless_verified(&held).await;
+                exit_unless_verified(&keys.held, &keys.unverifiable).await;
             }
         }
     } else {
@@ -340,7 +340,7 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool) {
             std::process::exit(1);
         }
         if verify {
-            exit_unless_verified(&[(api_key, Vec::new())]).await;
+            exit_unless_verified(&[(api_key, Vec::new())], &[]).await;
         }
     }
 
@@ -402,31 +402,67 @@ async fn verify_search(api_key: Option<&str>) -> Result<(), Box<crate::api::ApiE
     }
 }
 
-/// Each distinct key (None: keyless) the configured clients among
-/// `detected` send, with the names of the clients that send it.
-fn keys_held_by_clients(detected: &[&IDEDef]) -> Vec<(Option<String>, Vec<&'static str>)> {
-    let mut held: Vec<(Option<String>, Vec<&'static str>)> = Vec::new();
+/// What standalone `--verify` checks: each distinct key (None: keyless)
+/// the configured clients send, with the names of the clients that send
+/// it, and the clients it can't check, with why.
+#[derive(Default)]
+struct ClientKeys {
+    held: Vec<(Option<String>, Vec<&'static str>)>,
+    unverifiable: Vec<String>,
+}
+
+/// The keys the configured clients among `detected` send. A key is only
+/// collected from an entry that points at the production MCP endpoint, so
+/// a key for another server is never sent to production; such an entry,
+/// or a config that can't be read, is unverifiable.
+fn keys_held_by_clients(detected: &[&IDEDef]) -> ClientKeys {
+    let production = [Some(mcp_url()), Some(mcp_public_url())];
+    let mut keys = ClientKeys::default();
     for ide in detected {
-        let config = read_config_lenient(&ide.config_path);
+        let config = match read_config(&ide.config_path) {
+            Ok(config) => config,
+            Err(e) => {
+                keys.unverifiable.push(format!(
+                    "{}: can't read {}: {e}",
+                    ide.name,
+                    ide.config_path.display()
+                ));
+                continue;
+            }
+        };
         let Some(entry) = config.pointer(&format!("/{}/{}", ide.servers_key, ENTRY_NAME)) else {
             continue;
         };
+        if !production.contains(&extract_url(entry)) {
+            keys.unverifiable.push(format!(
+                "{}: its entry doesn't point at {}, so its key isn't sent there",
+                ide.name,
+                mcp_url()
+            ));
+            continue;
+        }
         let key = extract_entry_api_key(entry);
-        match held.iter_mut().find(|(k, _)| *k == key) {
+        match keys.held.iter_mut().find(|(k, _)| *k == key) {
             Some((_, names)) => names.push(ide.name),
-            None => held.push((key, vec![ide.name])),
+            None => keys.held.push((key, vec![ide.name])),
         }
     }
-    held
+    keys
 }
 
 /// `configure-mcp --verify`: one verify search per key (after configuring,
 /// the key the clients were just given; in status mode, each key the
 /// clients hold, labeled with their names; keys are never shown). Prints
 /// `Verify: search ok (87 ms)` or the failure with its fix; exits 1 when
-/// any search failed.
-async fn exit_unless_verified(keys: &[(Option<String>, Vec<&'static str>)]) {
-    let mut failed = false;
+/// any search failed or a client couldn't be checked (`unverifiable`).
+async fn exit_unless_verified(
+    keys: &[(Option<String>, Vec<&'static str>)],
+    unverifiable: &[String],
+) {
+    let mut failed = !unverifiable.is_empty();
+    for why in unverifiable {
+        ui::error(&format!("Verify: not checked: {}", ui::one_line(why)));
+    }
     for (api_key, clients) in keys {
         let label = if clients.is_empty() {
             "Verify".to_string()
@@ -440,6 +476,11 @@ async fn exit_unless_verified(keys: &[(Option<String>, Vec<&'static str>)]) {
                 started.elapsed().as_millis()
             )),
             Err(err) => {
+                // Server text may echo the key: mask it before showing any.
+                let err = match api_key {
+                    Some(key) => crate::commands::status::redact(*err, key),
+                    None => *err,
+                };
                 ui::error(&format!("{label}: search failed: {}", err.display()));
                 crate::commands::search::print_error_hints(&err, api_key.is_some());
                 failed = true;

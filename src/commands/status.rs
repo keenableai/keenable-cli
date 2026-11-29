@@ -138,14 +138,14 @@ pub(crate) async fn fetch_user(
     client: &reqwest::Client,
     base: &str,
     key: &str,
-) -> Result<Value, ApiError> {
+) -> Result<Value, Box<ApiError>> {
     match api::get_json_at(client, base, "/v1/auth/user", TIMEOUT).await {
         Ok(mut user) if text(&user["org_id"]).is_some() => {
             Scrubber::new(key).value(&mut user);
             Ok(user)
         }
-        Ok(_) => Err(unconfirmed_key()),
-        Err(e) => Err(redact(*e, key)),
+        Ok(_) => Err(Box::new(unconfirmed_key())),
+        Err(e) => Err(Box::new(redact(*e, key))),
     }
 }
 
@@ -194,7 +194,7 @@ impl Scrubber {
 }
 
 /// `err` with every copy of `key` in its text masked.
-fn redact(mut err: ApiError, key: &str) -> ApiError {
+pub(crate) fn redact(mut err: ApiError, key: &str) -> ApiError {
     let scrubber = Scrubber::new(key);
     let scrub = |text: &mut String| scrubber.text(text);
     scrub(&mut err.error);
@@ -207,6 +207,7 @@ fn redact(mut err: ApiError, key: &str) -> ApiError {
         &mut err.rate_limit_reset,
         &mut err.request_id,
         &mut err.transport_hint,
+        &mut err.server_billing_url,
     ]
     .into_iter()
     .flatten()
@@ -484,7 +485,7 @@ pub async fn status(output: Output, api_key: Option<&str>) {
         fetch_user(&client, base, &key),
         api::get_json_at(&client, base, "/v1/billing", TIMEOUT),
     );
-    let user = user.unwrap_or_else(|e| handle_api_error((e, true), output));
+    let user = user.unwrap_or_else(|e| handle_api_error((*e, true), output));
     // Server text can echo the key, in an error or an answer: it is masked
     // before any of it is shown.
     let scrubber = Scrubber::new(&key);

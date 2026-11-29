@@ -24,7 +24,11 @@ that heading into the version number.
   and prints `Verify: search ok (87 ms)`; a failed search makes
   `configure-mcp` exit 1. On its own, `--verify` checks without configuring,
   with each key the configured clients hold (`Verify (Cursor): search ok`),
-  so a revoked key in any client fails it.
+  so a revoked key in any client fails it. A client whose entry points at
+  another server, or whose config can't be read, fails it without its key
+  being sent.
+- The `X-API-Key` header in client MCP configs is found whatever its case
+  (`x-api-key`), by `configure-mcp`, `reset`, `logout` and `doctor`.
 - `configure-mcp` (and `doctor`) report a keyed client entry whose MCP URL
   is not the one `configure-mcp` writes, or that has none ("Points at an
   older endpoint"); before, only keyless entries were checked.

@@ -125,7 +125,12 @@ pub(crate) fn report_json(checks: &[Check]) -> Value {
 // ── The checks (pure parts first, for unit tests) ───────────────────
 
 /// `latest` is the latest released version, or why it is unknown.
-fn cli_version_check(current: &str, latest: Result<&str, &ApiError>, update_hint: &str) -> Check {
+/// `update_command` is only called when a newer version is out.
+fn cli_version_check(
+    current: &str,
+    latest: Result<&str, &ApiError>,
+    update_command: impl FnOnce() -> String,
+) -> Check {
     match latest {
         Ok(latest) if update::is_newer(latest, current) => Check::warn(
             CheckName::CliVersion,
@@ -133,7 +138,7 @@ fn cli_version_check(current: &str, latest: Result<&str, &ApiError>, update_hint
                 "keenable {current}; a newer version ({}) is available",
                 ui::one_line(latest)
             ),
-            Some(format!("Run `{update_hint}`")),
+            Some(format!("Run `{}`", update_command())),
         ),
         Ok(_) => Check::ok(
             CheckName::CliVersion,
@@ -482,7 +487,7 @@ async fn api_key_check(base: &str, resolved: Resolved) -> Check {
     match resolved {
         Resolved::Key { key, source } => {
             let result = match api::api_key_client(&key) {
-                Ok(client) => fetch_user(&client, base, &key).await,
+                Ok(client) => fetch_user(&client, base, &key).await.map_err(|e| *e),
                 Err(e) => Err(ApiError::from(e)),
             };
             api_key_check_of(&key, source, result)
@@ -576,7 +581,14 @@ pub async fn doctor(json: bool, api_key: Option<&str>) {
         cli_version_check(
             update::current_version(),
             latest.as_deref().map_err(|e| &**e),
-            &update::update_hint(),
+            // The command that works for this install, as `update --check`
+            // picks it. Loading the installer receipt builds a reqwest
+            // client that panics on an unusable SSL_CERT_FILE: then the
+            // notice's hint instead.
+            || match net::trust_summary() {
+                Ok(_) => crate::commands::update_cmd::install_method().update_command(),
+                Err(_) => update::update_hint(),
+            },
         ),
         api_url,
         certificates,
@@ -795,12 +807,12 @@ mod tests {
 
     #[test]
     fn cli_version_warns_with_the_update_hint() {
-        let c = cli_version_check("1.0.0", Ok("1.0.0"), "keenable update");
+        let c = cli_version_check("1.0.0", Ok("1.0.0"), || "keenable update".to_string());
         assert_eq!(
             (c.status, c.message.as_str()),
             (Status::Ok, "keenable 1.0.0, the latest version")
         );
-        let c = cli_version_check("1.0.0", Ok("1.1.0"), "keenable update");
+        let c = cli_version_check("1.0.0", Ok("1.1.0"), || "keenable update".to_string());
         assert_eq!(c.status, Status::Warn);
         assert!(c.message.contains("1.1.0"), "{}", c.message);
         assert_eq!(c.fix.as_deref(), Some("Run `keenable update`"));
@@ -811,7 +823,7 @@ mod tests {
             transport: true,
             ..Default::default()
         };
-        let c = cli_version_check("1.0.0", Err(&blocked), "keenable update");
+        let c = cli_version_check("1.0.0", Err(&blocked), || "keenable update".to_string());
         assert_eq!(c.status, Status::Warn);
         assert!(
             c.message
