@@ -246,7 +246,7 @@ enum Commands {
     /// Print the keenable man page (internal: generates the pages in release archives)
     #[command(
         hide = true,
-        after_help = "Without --dir, prints the top-level page (keenable.1, roff) to stdout. With --dir, writes\nkeenable.1 plus one page per subcommand (keenable-search.1, keenable-monitors-create.1, ...)\ninto DIR, creating it if needed. Needs no login and no network.\n\nThe repository commits these pages under man/man1; regenerate them after changing any help text.\n\nExamples:\n  keenable man | man -l -              Read the page\n  keenable man --dir man/man1          Regenerate the committed pages"
+        after_help = "Without --dir, prints the top-level page (keenable.1, roff) to stdout. With --dir, writes\nkeenable.1 plus one page per subcommand (keenable-search.1, keenable-monitors-create.1, ...)\ninto DIR, creating it if needed. Needs no login and no network.\n\nThe repository commits these pages under man/man1; regenerate them after changing any help text.\n\nExamples:\n  keenable man > keenable.1 && man ./keenable.1   Read the page\n  keenable man --dir man/man1                     Regenerate the committed pages"
     )]
     Man {
         /// Write every page into this directory instead of printing keenable.1

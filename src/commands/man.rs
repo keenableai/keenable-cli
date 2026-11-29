@@ -11,7 +11,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use clap::{Command, CommandFactory};
+use clap::{ArgAction, Command, CommandFactory};
 use clap_mangen::Man;
 
 use crate::ui;
@@ -104,19 +104,84 @@ fn render(cmd: &Command, title: &str) -> String {
         .section(SECTION)
         .render(&mut out)
         .expect("rendering into a Vec does not fail");
-    adjust(&String::from_utf8_lossy(&out), title)
+    adjust(&String::from_utf8_lossy(&out), title, &synopsis(cmd))
 }
 
-/// Three changes to clap_mangen's roff:
+/// The SYNOPSIS line, as roff. clap_mangen 0.3.1 leaves out option values
+/// and repetition (`[--max-chars]`, `<URL>`), which reads as if `--max-chars`
+/// took no value; this writes `[--max-chars <MAX_CHARS>]` and `<URL>...`.
+fn synopsis(cmd: &Command) -> String {
+    let name = cmd.get_bin_name().unwrap_or_else(|| cmd.get_name());
+    let mut line = format!("\\fB{}\\fR", roff_escape(name));
+    let visible: Vec<_> = cmd.get_arguments().filter(|a| !a.is_hide_set()).collect();
+    let options = visible.iter().filter(|a| !a.is_positional());
+    // Optional options first, then required ones, then the positionals.
+    let (required, optional): (Vec<_>, Vec<_>) = options.partition(|a| a.is_required_set());
+    let positionals = visible.iter().filter(|a| a.is_positional());
+    for arg in optional.into_iter().chain(required).chain(positionals) {
+        let mut text = match (arg.get_short(), arg.get_long()) {
+            (Some(s), Some(l)) => format!("\\fB\\-{s}\\fR|\\fB\\-\\-{}\\fR", roff_escape(l)),
+            (Some(s), None) => format!("\\fB\\-{s}\\fR"),
+            (None, Some(l)) => format!("\\fB\\-\\-{}\\fR", roff_escape(l)),
+            (None, None) => String::new(),
+        };
+        let values = arg.get_num_args().expect("the command is built");
+        if values.takes_values() {
+            let names = arg
+                .get_value_names()
+                .map(|n| n.join(" "))
+                .unwrap_or_else(|| arg.get_id().as_str().to_uppercase());
+            let value = format!("<\\fI{}\\fR>", roff_escape(&names));
+            let value = if values.min_values() == 0 {
+                format!("[{value}]")
+            } else {
+                value
+            };
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&value);
+        }
+        if values.max_values() > 1
+            || matches!(arg.get_action(), ArgAction::Append | ArgAction::Count)
+        {
+            text.push_str("...");
+        }
+        if arg.is_required_set() {
+            write!(line, " {text}").unwrap();
+        } else {
+            write!(line, " [{text}]").unwrap();
+        }
+    }
+    if cmd.has_subcommands() {
+        let sub = if cmd.is_subcommand_required_set() {
+            "<\\fIcommand\\fR>"
+        } else {
+            "[\\fIcommand\\fR]"
+        };
+        write!(line, " {sub}").unwrap();
+    }
+    line
+}
+
+/// Escapes text for a roff line: backslashes and hyphens (so `-` is never a
+/// hyphenation point and copies as ASCII).
+fn roff_escape(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('-', "\\-")
+}
+
+/// Four changes to clap_mangen's roff:
 /// - our own `.TH` line: clap_mangen writes an empty date as nothing at all,
 ///   which shifts the source and manual into the date and source fields, and
 ///   its default source is "name version";
+/// - our own SYNOPSIS line ([`synopsis`]), with option values and repetition;
 /// - no VERSION section, so a version bump leaves the pages unchanged;
 /// - the EXTRA section (the `after_help` text) in no-fill mode (`.nf`): that
 ///   text is laid out for the terminal, with aligned columns, as in `--help`.
-fn adjust(roff: &str, title: &str) -> String {
+fn adjust(roff: &str, title: &str, synopsis: &str) -> String {
     let mut out = String::with_capacity(roff.len());
     let mut section = "";
+    let mut after_heading = false;
     for line in roff.lines() {
         let heading = line.strip_prefix(".SH ");
         if let Some(name) = heading {
@@ -125,11 +190,14 @@ fn adjust(roff: &str, title: &str) -> String {
             }
             section = name;
         }
+        let first_line_of_section = std::mem::replace(&mut after_heading, heading.is_some());
         if section == "VERSION" {
             continue;
         }
         if line.starts_with(".TH ") {
             writeln!(out, ".TH {title} {SECTION} \"\" {SOURCE} \"{MANUAL}\"").unwrap();
+        } else if section == "SYNOPSIS" && first_line_of_section {
+            writeln!(out, "{synopsis}").unwrap();
         } else {
             out.push_str(line);
             out.push('\n');
@@ -182,6 +250,19 @@ mod tests {
             problems.is_empty(),
             "the committed man pages differ from the clap definition:\n  {}\n{fix}",
             problems.join("\n  ")
+        );
+    }
+
+    /// Release archives get the pages only through dist's `include`: without
+    /// it every archive would ship without them and no other test would fail.
+    #[test]
+    fn dist_ships_the_man_directory_in_every_archive() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("dist-workspace.toml");
+        let config: toml::Table = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let include = config["dist"]["include"].as_array().expect("dist.include");
+        assert!(
+            include.iter().any(|v| v.as_str() == Some("man/")),
+            "dist-workspace.toml: dist.include must list \"man/\" (got {include:?})"
         );
     }
 
@@ -239,16 +320,39 @@ mod tests {
         }
     }
 
+    /// Options show the value they take and repeatable arguments say so:
+    /// `keenable fetch --max-chars https://...` must not read as valid.
+    #[test]
+    fn the_synopsis_shows_option_values_and_repetition() {
+        let pages = pages();
+        let synopsis_of = |page: &str| {
+            let (_, roff) = pages.iter().find(|(n, _)| n == page).unwrap();
+            let mut lines = roff.lines().skip_while(|l| *l != ".SH SYNOPSIS");
+            lines.nth(1).unwrap().to_owned()
+        };
+        let fetch = synopsis_of("keenable-fetch.1");
+        for part in [
+            "[\\fB\\-\\-max\\-chars\\fR <\\fIMAX_CHARS\\fR>]",
+            "[\\fB\\-p\\fR|\\fB\\-\\-pretty\\fR]",
+            " <\\fIURL\\fR>...",
+        ] {
+            assert!(fetch.contains(part), "no {part} in {fetch}");
+        }
+        assert!(fetch.starts_with("\\fBkeenable fetch\\fR "), "{fetch}");
+        let top = synopsis_of("keenable.1");
+        assert!(top.ends_with(" <\\fIcommand\\fR>"), "{top}");
+    }
+
     #[test]
     fn adjust_fixes_the_title_drops_version_and_keeps_extra_verbatim() {
-        let roff = ".TH x 1  x 1.0\n.SH NAME\nx\n.SH EXTRA\n  a  b\nc\n.SH VERSION\nv1.0\n.SH AUTHORS\nme\n";
+        let roff = ".TH x 1  x 1.0\n.SH NAME\nx\n.SH SYNOPSIS\nold\n.SH EXTRA\n  a  b\nc\n.SH VERSION\nv1.0\n.SH AUTHORS\nme\n";
         assert_eq!(
-            adjust(roff, "x"),
-            ".TH x 1 \"\" keenable \"Keenable CLI\"\n.SH NAME\nx\n.SH EXTRA\n.nf\n  a  b\nc\n.fi\n.SH AUTHORS\nme\n"
+            adjust(roff, "x", "new"),
+            ".TH x 1 \"\" keenable \"Keenable CLI\"\n.SH NAME\nx\n.SH SYNOPSIS\nnew\n.SH EXTRA\n.nf\n  a  b\nc\n.fi\n.SH AUTHORS\nme\n"
         );
         let last = ".TH x 1\n.SH EXTRA\nc\n.SH VERSION\nv1\n";
         assert_eq!(
-            adjust(last, "x"),
+            adjust(last, "x", "new"),
             ".TH x 1 \"\" keenable \"Keenable CLI\"\n.SH EXTRA\n.nf\nc\n.fi\n"
         );
     }

@@ -1,10 +1,11 @@
 """`keenable man [--dir DIR]` (hidden): man pages from the clap definition.
 
-Local only (no API call, no key). Rendering with `man -l` runs only where
+Local only (no API call, no key). Rendering with `man` runs only where
 `man` is installed (and on POSIX), and is skipped otherwise.
 """
 
 import os
+import re
 import subprocess
 
 import pytest
@@ -19,6 +20,7 @@ SUBCOMMAND_PAGES = (
     "keenable-monitors-create.1",
     "keenable-config-set.1",
     "keenable-completion.1",
+    "keenable-status.1",
 )
 
 
@@ -62,21 +64,35 @@ def test_man_dir_that_is_a_file_fails(kn, tmp_path):
     assert "Could not write man pages" in res.err
 
 
-@requires_posix
-def test_man_renders_the_pages(kn, tmp_path):
-    man = needs("man")
-    out = tmp_path / "man1"
-    assert kn("man", "--dir", str(out), key=False).code == 0
+def _render(man, *args):
+    """`man ARGS` as plain text: no pager, fixed width, overstrike removed
+    (macOS man keeps the bold/underline backspaces when piped)."""
     env = {**os.environ, "MANWIDTH": "100", "MANPAGER": "cat", "PAGER": "cat"}
-    rendered = {}
+    res = subprocess.run([man, *args], capture_output=True, text=True, env=env)
+    return res.returncode, re.sub(r".\x08", "", res.stdout), res.stderr
+
+
+@requires_posix
+def test_man_renders_every_page(kn, tmp_path):
+    man = needs("man")
+    out = tmp_path / "man" / "man1"
+    assert kn("man", "--dir", str(out), key=False).code == 0
+    pages = sorted(p.name for p in out.iterdir())
     for page in ("keenable.1", *SUBCOMMAND_PAGES):
-        res = subprocess.run(
-            [man, "-l", str(out / page)], capture_output=True, text=True, env=env
-        )
-        if res.returncode != 0 and "invalid option" in res.stderr:
-            pytest.skip("this man has no -l (local file) option")
-        assert res.returncode == 0, f"{page}: {res.stderr}"
-        assert "NAME" in res.stdout and "SYNOPSIS" in res.stdout, f"{page}:\n{res.stdout}"
-        rendered[page] = res.stdout
+        assert page in pages, f"no {page} in {pages}"
+    rendered = {}
+    for page in pages:
+        # An absolute path, not `man -l` (macOS man has no -l): both man-db
+        # and macOS read a name with a slash as a file.
+        code, text, err = _render(man, str((out / page).resolve()))
+        assert code == 0, f"{page}: {err}"
+        assert "NAME" in text and "SYNOPSIS" in text, f"{page}:\n{text}"
+        rendered[page] = text
     assert "keenable-search" in rendered["keenable-search.1"]
     assert "--max-results" in rendered["keenable-search.1"]
+    assert "<URL>..." in rendered["keenable-fetch.1"], "the synopsis says fetch takes several URLs"
+    # Lookup by name, as the README shows it for an unpacked archive.
+    code, text, err = _render(man, "-M", str((tmp_path / "man").resolve()), "keenable-fetch")
+    assert code == 0, err
+    assert "keenable-fetch" in text, text
+    assert re.search(r"--max-chars\s+<MAX_CHARS>", text), text

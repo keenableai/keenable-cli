@@ -15,7 +15,7 @@ that heading into the version number.
   completion --help` shows how to install it for each shell.
 - Release archives include man pages (`man/man1/keenable.1` and one page per
   subcommand, such as `keenable-search.1`), generated from the same
-  definitions as `--help`: `man -M ./man keenable` in an unpacked archive.
+  definitions as `--help`: `man -M "$PWD/man" keenable` in an unpacked archive.
 
 ## 0.9.0 - 2026-11-29
 
