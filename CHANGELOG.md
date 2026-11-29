@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.9.0 - 2026-11-29
+
 - New `keenable status`: the account, key and balance the CLI uses, at a
   glance. Shows where the key comes from (`--api-key`, `KEENABLE_API_KEY` or
   the saved key, masked as `keen_…wxyz`), the user and organization
