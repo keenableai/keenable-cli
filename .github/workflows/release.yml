@@ -13,7 +13,9 @@
 # Note that the GitHub Release will be created with a generated
 # title/body based on your changelogs.
 
-name: Release
+# Hand-edited name, re-add after `dist generate`. Releases start with
+# tools/release.sh patch|minor|major, never from this workflow's button.
+name: Release build (runs from the tag)
 permissions:
   "contents": "write"
 
@@ -49,7 +51,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag, for example v0.5.1
+        description: "Only for a release whose run never started: its tag, for example v0.7.1. A run that failed: use Re-run failed jobs on it (a full re-run rebuilds the archives with new checksums). A new release: tools/release.sh patch|minor|major"
         required: true
         type: string
   push:
@@ -328,9 +330,14 @@ jobs:
           gh release create "${{ needs.plan.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
 
   publish-homebrew-formula:
+    # Hand-edited, re-add after `dist generate`: needs the same jobs as `host`
+    # instead of `host` itself, so both wait for the `release` approval at the
+    # same moment and one click approves both. The formula only goes to a
+    # branch here; tools/release.sh merges the tap PR after the release is out.
     needs:
       - plan
-      - host
+      - build-local-artifacts
+      - build-global-artifacts
     runs-on: "ubuntu-22.04"
     # Hand-added (allow-dirty = ["ci"]), re-add after `dist generate`: the
     # write deploy key for keenableai/homebrew-tap is a secret of the `release`
@@ -344,7 +351,9 @@ jobs:
       GITHUB_EMAIL: "admin+bot@axo.dev"
       # Hand-added, re-add after `dist generate`: see the push step below.
       TAP_BRANCH: keenable-cli-${{ fromJson(needs.plan.outputs.val).announcement_tag }}
-    if: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease || fromJson(needs.plan.outputs.val).publish_prereleases }}
+    # Hand-edited: only when publishing, like `host` (a PR build with
+    # pr_run_mode upload must stop after the builds).
+    if: ${{ needs.plan.outputs.publishing == 'true' && (!fromJson(needs.plan.outputs.val).announcement_is_prerelease || fromJson(needs.plan.outputs.val).publish_prereleases) }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -382,9 +391,21 @@ jobs:
           # Hand-added, re-add after `dist generate`: the tap's main takes
           # changes only through an approved PR (org ruleset
           # require-bridge-approval), so the formula goes to a branch, and
-          # tools/release.sh opens and merges the tap PR. --force: a re-run
-          # replaces the branch of the same release.
-          git push --force origin "HEAD:refs/heads/${TAP_BRANCH}"
+          # tools/release.sh opens and merges the tap PR. No --force: a full
+          # re-run rebuilds the archives with new checksums, and must not
+          # replace the formula of the archives already published. A branch
+          # that already holds this exact formula (an earlier attempt pushed
+          # it, e.g. "Re-run failed jobs" after the job failed late) is done.
+          if git ls-remote --exit-code --heads origin "${TAP_BRANCH}" >/dev/null; then
+            git fetch -q origin "refs/heads/${TAP_BRANCH}"
+            if git diff --quiet FETCH_HEAD HEAD -- Formula/; then
+              echo "${TAP_BRANCH} already holds this formula; nothing to push."
+              exit 0
+            fi
+            echo "::error::${TAP_BRANCH} already exists with a different formula: the archives were rebuilt (a full re-run?). Use Re-run failed jobs on the original run; see RELEASE.md."
+            exit 1
+          fi
+          git push origin "HEAD:refs/heads/${TAP_BRANCH}"
 
   announce:
     needs:
