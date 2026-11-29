@@ -511,22 +511,35 @@ pub struct TransportFailure {
     pub timeout: bool,
 }
 
+/// The host a failed request went to: from its URL, else from the API base
+/// (`KEENABLE_API_URL` when set), so the hint never names a host the CLI
+/// didn't call. An IPv6 address comes without URL brackets, as `NO_PROXY`
+/// expects it.
+fn request_host(url: Option<&reqwest::Url>, api_base: &str) -> String {
+    let base = reqwest::Url::parse(api_base).ok();
+    url.and_then(|u| u.host_str())
+        .or_else(|| base.as_ref()?.host_str())
+        .map(|h| h.trim_start_matches('[').trim_end_matches(']').to_string())
+        .unwrap_or_else(|| "api.keenable.ai".to_string())
+}
+
 pub fn describe(err: &reqwest::Error) -> TransportFailure {
     describe_at(err, crate::api::api_base(), None)
 }
 
 /// `describe` for a request to `url`: the proxy is looked up for `url`, and
-/// the hint names `host` (None: `api.keenable.ai`).
+/// the hint names `host`, else the host of the failed request, else of `url`.
 pub fn describe_at(err: &reqwest::Error, url: &str, host: Option<&str>) -> TransportFailure {
     let chain = error_chain(err);
     let proxy = proxy_for(url);
     let cert_file = cert_file_path();
+    let host = host.map_or_else(|| request_host(err.url(), url), str::to_string);
     let ctx = FailureContext {
         timeout: err.is_timeout(),
         connect: err.is_connect(),
         proxy: proxy.as_ref(),
         cert_file: cert_file.as_deref(),
-        host,
+        host: Some(&host),
     };
     let hint = transport_hint(&chain, &ctx);
     TransportFailure {
@@ -698,6 +711,60 @@ mod tests {
         };
         let hint = transport_hint(&c, &ctx).unwrap();
         assert!(hint.contains("add api.github.com to NO_PROXY"), "{hint}");
+    }
+
+    #[test]
+    fn connect_hints_name_the_host_that_was_called() {
+        let c = chain(&["client error (Connect)"]);
+        let ctx = FailureContext {
+            host: Some("127.0.0.1"),
+            ..Default::default()
+        };
+        let hint = transport_hint(&c, &ctx).unwrap();
+        assert!(hint.starts_with("Couldn't connect to 127.0.0.1."), "{hint}");
+        let p = proxy();
+        for timeout in [false, true] {
+            let ctx = FailureContext {
+                timeout,
+                proxy: Some(&p),
+                host: Some("api.staging.example"),
+                ..Default::default()
+            };
+            let hint = transport_hint(&c, &ctx).unwrap();
+            assert!(
+                hint.contains("add api.staging.example to NO_PROXY"),
+                "{hint}"
+            );
+            assert!(!hint.contains("api.keenable.ai"), "{hint}");
+        }
+    }
+
+    #[test]
+    fn the_request_url_names_the_host_else_the_api_base() {
+        let url = reqwest::Url::parse("http://127.0.0.1:9/v1/search/public").unwrap();
+        assert_eq!(
+            request_host(Some(&url), "https://api.keenable.ai"),
+            "127.0.0.1"
+        );
+        assert_eq!(request_host(None, "http://localhost:8080"), "localhost");
+        assert_eq!(
+            request_host(None, "https://api.keenable.ai"),
+            "api.keenable.ai"
+        );
+        assert_eq!(request_host(None, "not a url"), "api.keenable.ai");
+        // A request URL without a host falls back to the base.
+        let hostless = reqwest::Url::parse("file:///tmp/request").unwrap();
+        assert_eq!(
+            request_host(Some(&hostless), "https://staging.example"),
+            "staging.example"
+        );
+        // NO_PROXY matches an IPv6 address without brackets.
+        assert_eq!(request_host(None, "http://[::1]:8080"), "::1");
+        let v6 = reqwest::Url::parse("http://[2001:db8::1]/v1/search").unwrap();
+        assert_eq!(
+            request_host(Some(&v6), "https://api.keenable.ai"),
+            "2001:db8::1"
+        );
     }
 
     #[test]

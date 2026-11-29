@@ -69,6 +69,19 @@ def test_dead_proxy_yaml_error_has_cause_and_proxy_hint(kn_fresh):
     assert "HTTPS_PROXY" in data["hint"]
 
 
+@pytest.mark.offline
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_connect_hint_names_the_overridden_api_host(kn_fresh, flags):
+    # NO_PROXY keeps a macOS/Windows system proxy out of the way, so the
+    # request goes straight to the closed port.
+    env = clean_env(KEENABLE_API_URL=DEAD_PROXY, NO_PROXY="127.0.0.1,localhost")
+    res = kn_fresh("search", "rust", *flags, key=False, env=env, timeout=60)
+    assert res.code == 7, res.err  # network
+    data = res.json() if flags else res.yaml()
+    assert data["hint"].startswith("Couldn't connect to 127.0.0.1."), data["hint"]
+    assert "api.keenable.ai" not in data["hint"]
+
+
 def test_dead_proxy_pretty_error_shows_cause(kn_fresh):
     res = kn_fresh("search", "rust", "-p", key=False, env=clean_env(HTTPS_PROXY=DEAD_PROXY), timeout=60)
     assert res.code == 7
