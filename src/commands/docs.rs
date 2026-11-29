@@ -28,6 +28,8 @@ pub enum Topic {
     Monitors,
     /// keenable config (default and forced search mode)
     Config,
+    /// keenable status: the account, key and balance in use
+    Status,
     /// --session-id
     #[value(alias = "session-id")]
     Session,
@@ -61,6 +63,7 @@ impl Topic {
             Topic::Fetch => "/cli#fetch",
             Topic::Monitors => "/cli#monitors",
             Topic::Config => "/cli#search-mode",
+            Topic::Status => "/cli#check-your-login",
             Topic::Session => "/cli#session-ids",
             Topic::Errors => "/errors",
             Topic::ExitCodes => "/cli#exit-codes",
@@ -264,34 +267,49 @@ pub fn resolve(topic: Option<Topic>, code: Option<&str>) -> Result<Target, Strin
 }
 
 pub fn docs(target: Target, print: bool) {
-    let unknown_code_msg = |code: &str| {
+    // Open the page in a browser only for a person at a terminal: piped
+    // stdout or `--print` gets the bare URL, so scripts can use it.
+    let open_browser = !print && std::io::stdout().is_terminal();
+    if let Some(url) = open_or_print(&target, open_browser, |url| open::that(url)) {
+        ui::stdout(&format!("{url}\n"));
+    }
+}
+
+/// Opens the page with `opener` when `open_browser`, reporting on stderr.
+/// Returns the URL when it belongs on stdout: not opening, or opening failed.
+fn open_or_print<'a>(
+    target: &'a Target,
+    open_browser: bool,
+    opener: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Option<&'a str> {
+    let unknown_code_msg = target.unknown_code.as_ref().map(|code| {
         format!(
             "\"{code}\" is not an error code this CLI knows; the page may have no section for it"
         )
-    };
-    // Open the page in a browser only for a person at a terminal: piped
-    // stdout or `--print` gets the bare URL, so scripts can use it.
-    if !print && std::io::stdout().is_terminal() {
-        ui::header("keenable docs");
-        if let Some(code) = &target.unknown_code {
-            ui::warning(&unknown_code_msg(code));
+    });
+    if !open_browser {
+        if let Some(msg) = &unknown_code_msg {
+            ui::warning_line(msg);
         }
-        match open::that(&target.url) {
-            Ok(()) => {
-                ui::success(&format!("Opened {}", target.url));
-                return;
-            }
-            Err(e) => {
-                ui::warning("Could not open a browser. Open this link:");
-                if crate::net::verbose() {
-                    ui::info(&format!("Cause: {}", ui::one_line(&e.to_string())));
-                }
-            }
-        }
-    } else if let Some(code) = &target.unknown_code {
-        ui::warning_line(&unknown_code_msg(code));
+        return Some(&target.url);
     }
-    ui::stdout(&format!("{}\n", target.url));
+    ui::header("keenable docs");
+    if let Some(msg) = &unknown_code_msg {
+        ui::warning(msg);
+    }
+    match opener(&target.url) {
+        Ok(()) => {
+            ui::success(&format!("Opened {}", target.url));
+            None
+        }
+        Err(e) => {
+            ui::warning("Could not open a browser. Open this link:");
+            if crate::net::verbose() {
+                ui::info(&format!("Cause: {}", ui::one_line(&e.to_string())));
+            }
+            Some(&target.url)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -302,6 +320,31 @@ mod tests {
 
     fn url(topic: Option<Topic>, code: Option<&str>) -> String {
         resolve(topic, code).expect("resolves").url
+    }
+
+    #[test]
+    fn open_or_print_opens_the_url_or_hands_it_back() {
+        let target = resolve(Some(Topic::Fetch), None).unwrap();
+        let mut opened = None;
+        let printed = open_or_print(&target, true, |url| {
+            opened = Some(url.to_string());
+            Ok(())
+        });
+        assert_eq!(
+            opened.as_deref(),
+            Some("https://docs.keenable.ai/cli#fetch")
+        );
+        assert_eq!(printed, None, "an opened page prints nothing on stdout");
+
+        let printed = open_or_print(&target, true, |_| Err(std::io::Error::other("no browser")));
+        assert_eq!(
+            printed,
+            Some(target.url.as_str()),
+            "a failed open falls back to the URL"
+        );
+
+        let printed = open_or_print(&target, false, |_| panic!("must not open"));
+        assert_eq!(printed, Some(target.url.as_str()));
     }
 
     #[test]
