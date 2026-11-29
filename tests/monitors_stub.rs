@@ -286,7 +286,6 @@ async fn create_pretty_shows_the_monitor_and_the_one_time_secret() {
     let stub = Stub::start(Routes::from([("POST /v1/monitors", (201, monitor()))])).await;
     let (out, stdout, stderr) = monitors(&stub, &["create", "q", "-p"]).await;
     assert!(out.status.success(), "{stderr}");
-    assert!(stdout.is_empty(), "pretty output goes to stderr: {stdout}");
     for line in [
         "LLM releases",
         "Query: new open-weights LLM releases",
@@ -297,20 +296,39 @@ async fn create_pretty_shows_the_monitor_and_the_one_time_secret() {
         "Webhook: https://example.com/hook",
         "Events: monitor.result.found",
         "Metadata: team=research",
-        "Webhook secret: whsec_123",
     ] {
-        assert!(stderr.contains(line), "missing {line:?} in:\n{stderr}");
+        assert!(stdout.contains(line), "missing {line:?} in:\n{stdout}");
     }
+    // The one-time secret goes to stderr only, so `-p > file` never keeps it.
+    assert!(stderr.contains("Webhook secret: whsec_123"), "{stderr}");
+    assert!(!stdout.contains("whsec_123"), "{stdout}");
+}
+
+#[tokio::test]
+async fn create_with_jq_or_fields_honors_them_and_shows_the_secret_on_stderr() {
+    let stub = Stub::start(Routes::from([("POST /v1/monitors", (201, monitor()))])).await;
+    let (out, stdout, stderr) = monitors(&stub, &["create", "q", "--jq", ".id"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stdout, "mon_1\n");
+    assert!(stderr.contains("webhook secret: whsec_123"), "{stderr}");
+    let (out, stdout, stderr) = monitors(&stub, &["create", "q", "--fields", "id"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stdout, "{\"id\":\"mon_1\"}\n");
+    assert!(stderr.contains("webhook secret: whsec_123"), "{stderr}");
+    // Plain JSON and YAML print the secret on stdout as sent, nothing more.
+    let (_, stdout, stderr) = monitors(&stub, &["create", "q", "--json"]).await;
+    assert!(stdout.contains("whsec_123"), "{stdout}");
+    assert!(!stderr.contains("whsec_123"), "{stderr}");
 }
 
 #[tokio::test]
 async fn list_pretty_pages_and_explains_an_empty_list() {
     let page = json!({"data": [monitor()], "has_more": true, "next_cursor": "cur_2"});
     let stub = Stub::start(Routes::from([("GET /v1/monitors", (200, page))])).await;
-    let (out, _, stderr) =
+    let (out, stdout, stderr) =
         monitors(&stub, &["list", "--status", "active", "--limit", "1", "-p"]).await;
     assert!(out.status.success(), "{stderr}");
-    assert!(stderr.contains("LLM releases"), "{stderr}");
+    assert!(stdout.contains("LLM releases"), "{stdout}");
     assert!(stderr.contains("More: add --cursor cur_2"), "{stderr}");
     assert_eq!(stub.seen()[0].target, "/v1/monitors?status=active&limit=1");
 
@@ -329,7 +347,7 @@ async fn results_pretty_shows_facts_and_an_empty_hint() {
         (200, page),
     )]))
     .await;
-    let (out, _, stderr) =
+    let (out, stdout, stderr) =
         monitors(&stub, &["results", "mon_1", "--min-importance", "4", "-p"]).await;
     assert!(out.status.success(), "{stderr}");
     for line in [
@@ -339,7 +357,7 @@ async fn results_pretty_shows_facts_and_an_empty_hint() {
         // one_line collapses the two-space separators.
         "importance 4/5 published 2026-11-27 2 more on the same story",
     ] {
-        assert!(stderr.contains(line), "missing {line:?} in:\n{stderr}");
+        assert!(stdout.contains(line), "missing {line:?} in:\n{stdout}");
     }
     assert_eq!(
         stub.seen()[0].target,
@@ -380,14 +398,14 @@ async fn runs_run_and_trigger_pretty() {
     ]))
     .await;
 
-    let (_, _, stderr) = monitors(&stub, &["runs", "mon_1", "-p"]).await;
-    assert!(stderr.contains("run_2  failed"), "{stderr}");
-    assert!(stderr.contains("search timed out"), "{stderr}");
+    let (_, stdout, _) = monitors(&stub, &["runs", "mon_1", "-p"]).await;
+    assert!(stdout.contains("run_2  failed"), "{stdout}");
+    assert!(stdout.contains("search timed out"), "{stdout}");
 
-    let (_, _, stderr) = monitors(&stub, &["run", "mon_1", "run_1", "-p"]).await;
-    assert!(stderr.contains("run_1  succeeded"), "{stderr}");
-    assert!(stderr.contains("1 results"), "{stderr}");
-    assert!(stderr.contains("Model Y"), "{stderr}");
+    let (_, stdout, _) = monitors(&stub, &["run", "mon_1", "run_1", "-p"]).await;
+    assert!(stdout.contains("run_1  succeeded"), "{stdout}");
+    assert!(stdout.contains("1 results"), "{stdout}");
+    assert!(stdout.contains("Model Y"), "{stdout}");
 
     let (out, _, stderr) = monitors(&stub, &["trigger", "mon_1"]).await;
     assert!(out.status.success(), "{stderr}");
@@ -413,18 +431,18 @@ async fn deliveries_and_stats_pretty() {
     ]))
     .await;
 
-    let (_, _, stderr) = monitors(&stub, &["deliveries", "mon_1", "-p"]).await;
+    let (_, stdout, _) = monitors(&stub, &["deliveries", "mon_1", "-p"]).await;
     assert!(
-        stderr.contains("monitor.result.found  delivered"),
-        "{stderr}"
+        stdout.contains("monitor.result.found  delivered"),
+        "{stdout}"
     );
-    assert!(stderr.contains("monitor.run.failed  pending"), "{stderr}");
-    assert!(stderr.contains("attempts 3"), "{stderr}");
-    assert!(stderr.contains("HTTP 500"), "{stderr}");
+    assert!(stdout.contains("monitor.run.failed  pending"), "{stdout}");
+    assert!(stdout.contains("attempts 3"), "{stdout}");
+    assert!(stdout.contains("HTTP 500"), "{stdout}");
 
-    let (_, _, stderr) = monitors(&stub, &["stats", "-p"]).await;
-    assert!(stderr.contains("active: 2"), "{stderr}");
-    assert!(stderr.contains("paused: 1"), "{stderr}");
+    let (_, stdout, _) = monitors(&stub, &["stats", "-p"]).await;
+    assert!(stdout.contains("active: 2"), "{stdout}");
+    assert!(stdout.contains("paused: 1"), "{stdout}");
 }
 
 #[tokio::test]
@@ -544,8 +562,12 @@ async fn pretty_output_drops_terminal_control_characters() {
     let mut m = monitor();
     m["name"] = json!("evil\u{1b}]0;pwned\u{7}name");
     let stub = Stub::start(Routes::from([("GET /v1/monitors/mon_1", (200, m))])).await;
-    let (out, _, stderr) = monitors(&stub, &["get", "mon_1", "-p"]).await;
+    let (out, stdout, stderr) = monitors(&stub, &["get", "mon_1", "-p"]).await;
     assert!(out.status.success(), "{stderr}");
-    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
-    assert!(!stderr.contains('\u{7}'), "{stderr:?}");
+    // one_line turns each control character into a space.
+    assert!(stdout.contains("evil ]0;pwned name"), "{stdout:?}");
+    for stream in [&stdout, &stderr] {
+        assert!(!stream.contains('\u{1b}'), "{stream:?}");
+        assert!(!stream.contains('\u{7}'), "{stream:?}");
+    }
 }

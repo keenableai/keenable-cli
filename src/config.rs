@@ -12,10 +12,14 @@ use serde_json::Value;
 /// Every place that needs the user's home goes through here so the override is
 /// honored consistently across config, daemon, and MCP client paths.
 pub fn home_dir() -> Option<PathBuf> {
-    match std::env::var_os("KEENABLE_HOME") {
-        Some(p) if !p.is_empty() => Some(PathBuf::from(p)),
-        _ => dirs::home_dir(),
-    }
+    home_override().or_else(dirs::home_dir)
+}
+
+/// `KEENABLE_HOME`, when set and not empty.
+fn home_override() -> Option<PathBuf> {
+    std::env::var_os("KEENABLE_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
 }
 
 /// The home directory, or exit 1 with the fix: a container or service
@@ -60,6 +64,15 @@ fn config_file() -> PathBuf {
     config_dir().join("config.json")
 }
 
+/// The config file's path as people know it: `~/.keenable/config.json`,
+/// or the real path when `KEENABLE_HOME` moves it.
+pub fn config_file_shown() -> String {
+    match home_override() {
+        Some(_) => config_file().display().to_string(),
+        None => "~/.keenable/config.json".into(),
+    }
+}
+
 fn credentials_file() -> PathBuf {
     config_dir().join("credentials.json")
 }
@@ -86,9 +99,14 @@ fn parse_config_for_write(content: Option<&str>) -> Result<Value, String> {
     }
 }
 
-/// config.json parsed for a read-modify-write, or `(path, reason)` when a
-/// write must not go ahead.
-fn load_config_for_write() -> Result<Value, (PathBuf, String)> {
+fn read_config_for_write() -> Value {
+    read_config_checked().unwrap_or_else(|(path, why)| exit_config_error(&path, &why))
+}
+
+/// The config, or why it can't be used: a file that can't be read or isn't
+/// a JSON object (a missing file is an empty config). `get_config` treats
+/// those as empty, which is fine for defaults but not for a report.
+pub fn read_config_checked() -> Result<Value, (PathBuf, String)> {
     let path = config_file();
     let content = match fs::read_to_string(&path) {
         Ok(c) => Some(c),
@@ -96,10 +114,6 @@ fn load_config_for_write() -> Result<Value, (PathBuf, String)> {
         Err(e) => return Err((path, format!("it could not be read ({e})"))),
     };
     parse_config_for_write(content.as_deref()).map_err(|why| (path, why))
-}
-
-fn read_config_for_write() -> Value {
-    load_config_for_write().unwrap_or_else(|(path, why)| exit_config_error(&path, &why))
 }
 
 /// Exit 1 now if a later write to config.json would be refused, before a
@@ -112,7 +126,7 @@ pub fn ensure_config_writable() {
 /// themselves (`login --non-interactive` / `--complete` print it as JSON):
 /// the message `ensure_config_writable` would print, or None.
 pub fn config_write_error() -> Option<String> {
-    load_config_for_write()
+    read_config_checked()
         .err()
         .map(|(path, why)| config_error_message(&path, &why))
 }
@@ -355,9 +369,38 @@ fn same_base(a: &str, b: &str) -> bool {
 }
 
 pub fn stored_key() -> StoredKey {
+    stored_key_in(&get_config())
+}
+
+/// The API bases other than `base` that have a saved key, production
+/// first. For reporting only: these keys are never sent to `base`.
+pub fn bases_with_keys_other_than(config: &Value, base: &str) -> Vec<String> {
+    let production = crate::constants::DEFAULT_API_BASE_URL;
+    let production_key = non_empty_key(&config[API_KEY]).map(|_| production.to_string());
+    let overrides = config[API_KEYS]
+        .as_object()
+        .into_iter()
+        .flatten()
+        // A hand-edited entry that is not a valid base (a password in the
+        // URL, say) is never echoed.
+        .filter(|(saved_for, key)| {
+            non_empty_key(key).is_some()
+                && !is_production(saved_for)
+                && crate::api::is_valid_api_base(saved_for)
+        })
+        .map(|(saved_for, _)| saved_for.trim().to_string());
+    production_key
+        .into_iter()
+        .chain(overrides)
+        .filter(|saved_for| !same_base(saved_for, base))
+        .collect()
+}
+
+/// `stored_key` from an already read config.
+pub fn stored_key_in(config: &Value) -> StoredKey {
     // An invalid KEENABLE_API_URL matches no saved base: nothing is usable.
     let base = crate::api::resolved_api_base().unwrap_or("");
-    stored_key_for(&get_config(), base)
+    stored_key_for(config, base)
 }
 
 /// The stored key, only when it was saved for the current API base.
@@ -632,5 +675,45 @@ mod tests {
         for blank in ["", " ", "\t\n", "  \r\n "] {
             assert!(!set_api_key(blank), "{blank:?}");
         }
+    }
+
+    #[test]
+    fn bases_with_keys_lists_every_other_base_production_first() {
+        let config = json!({
+            "api_key": "keen_prod",
+            "api_keys": {
+                "https://staging.example": "keen_staging",
+                "http://127.0.0.1:9": "  ",
+                "https://other.example/": "keen_other"
+            }
+        });
+        assert_eq!(
+            bases_with_keys_other_than(&config, "https://api.keenable.ai"),
+            ["https://staging.example", "https://other.example/"]
+        );
+        assert_eq!(
+            bases_with_keys_other_than(&config, "https://staging.example/"),
+            ["https://api.keenable.ai", "https://other.example/"]
+        );
+        // An invalid base is left out: its text is never echoed.
+        let bad = json!({"api_keys": {
+            "https://user:secret@staging.example": "keen_x",
+            "http://not-loopback.example": "keen_x",
+            "https://ok.example": "keen_x"
+        }});
+        assert_eq!(
+            bases_with_keys_other_than(&bad, "https://api.keenable.ai"),
+            ["https://ok.example"]
+        );
+        // A blank key does not count.
+        assert_eq!(
+            bases_with_keys_other_than(&config, "http://127.0.0.1:9"),
+            [
+                "https://api.keenable.ai",
+                "https://staging.example",
+                "https://other.example/"
+            ]
+        );
+        assert!(bases_with_keys_other_than(&json!({}), "https://api.keenable.ai").is_empty());
     }
 }

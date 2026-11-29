@@ -21,9 +21,45 @@ pause=${RELEASE_TAP_PAUSE:-20}
 
 log() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+command -v gh >/dev/null || die "gh is required (brew install gh)"
+command -v jq >/dev/null || die "jq is required (brew install jq)"
 
-gh api "repos/$tap/branches/$branch" >/dev/null ||
+# verify_formula <commit> <what>: what the formula at <commit> downloads must
+# be exactly what is published. Release vX.Y.Z is out (not a draft), and every
+# `url` in the formula, with the `sha256` on its very next non-blank line,
+# equals a published asset's download URL and SHA-256 digest. The formula job
+# runs alongside the GitHub Release job, so its branch can exist while the
+# release failed or was rebuilt with different archives.
+verify_formula() {
+  local commit=$1 what=$2 src pairs published pair
+  src=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$tap/contents/$formula?ref=$commit") ||
+    die "could not read $formula at ${commit:0:7}"
+  # "URL SHA256" per url; UNPAIRED for a url whose next non-blank line is not
+  # its sha256 (or a sha256 without a url right before it), so a checksum
+  # can't come from another platform's block and nothing goes unchecked.
+  pairs=$(printf '%s\n' "$src" | awk '
+    function quoted(line) { return match(line, /"[^"]*"/) ? substr(line, RSTART + 1, RLENGTH - 2) : "" }
+    /^[[:space:]]*url[[:space:]]/ { if (u != "") bad = 1; u = quoted($0); if (u == "") bad = 1; next }
+    /^[[:space:]]*sha256[[:space:]]/ { h = quoted($0); if (u == "" || h == "") { bad = 1; next } print u " " h; u = ""; next }
+    /^[[:space:]]*$/ { next }
+    { if (u != "") bad = 1 }
+    END { if (u != "" || bad) print "UNPAIRED" }')
+  [ -n "$pairs" ] || die "the formula in $what has no url/sha256 pairs"
+  published=$(gh api "repos/$repo/releases/tags/v$version" \
+    --jq 'if .draft then error("draft") else .assets[] | .browser_download_url + " " + ((.digest // "") | ltrimstr("sha256:")) end') ||
+    die "release v$version is not published; the formula in $what can only land after it is"
+  while IFS= read -r pair; do
+    [ "$pair" != UNPAIRED ] || die "the formula in $what has a url without its sha256 (or the reverse)"
+    printf '%s\n' "$published" | grep -qxF "$pair" ||
+      die "the formula in $what downloads ${pair%% *} with sha256 ${pair##* }, which release v$version does not publish"
+  done <<<"$pairs"
+}
+
+branch_sha=$(gh api "repos/$tap/branches/$branch" --jq .commit.sha) ||
   die "no $branch branch on $tap; check the publish-homebrew-formula job of the v$version release"
+# Before any PR exists: never open (or leave) a mergeable tap PR for a
+# release that isn't published, or whose files differ from the formula.
+verify_formula "$branch_sha" "the $branch branch"
 
 # Only a PR from the tap's own branch into main: a fork's PR can reuse the
 # branch name.
@@ -52,6 +88,9 @@ done
 # only that commit. A failed request stops here (no fallback).
 head=$(gh pr view "$pr" --repo "$tap" --json headRefOid --jq .headRefOid)
 [ -n "$head" ] || die "could not read the head of tap PR #$pr"
+
+# Again for the exact commit that will be merged.
+verify_formula "$head" "tap PR #$pr"
 # The check runs inside jq, on the exact file list; bash only sees true or
 # false (command substitution would strip a filename's trailing newlines).
 only_formula=$(gh api "repos/$tap/compare/main...$head" \
