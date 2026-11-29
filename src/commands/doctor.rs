@@ -584,10 +584,11 @@ pub async fn doctor(json: bool, api_key: Option<&str>) {
             // The command that works for this install, as `update --check`
             // picks it. Loading the installer receipt builds a reqwest
             // client that panics on an unusable SSL_CERT_FILE: then the
-            // notice's hint instead.
+            // receipt can't be checked, so the reinstall command that works
+            // for any install (brew, else the installer one-liner).
             || match net::trust_summary() {
                 Ok(_) => crate::commands::update_cmd::install_method().update_command(),
-                Err(_) => update::update_hint(),
+                Err(_) => update::install_hint(),
             },
         ),
         api_url,
