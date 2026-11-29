@@ -143,6 +143,12 @@ fn compile(code: &str) -> Result<Filter, String> {
     let modules = loader
         .load(&arena, File { code, path: () })
         .map_err(|errs| load_errors(code, errs))?;
+    // `import "f" as $x`: data files are not read, so refuse it here
+    // instead of running the filter without `$x`.
+    jaq_core::load::import(&modules, |_| {
+        Err("importing data files is not supported in --jq".to_string())
+    })
+    .map_err(|errs| load_errors(code, errs))?;
     Compiler::default()
         .with_funs(funs)
         .compile(modules)
@@ -322,6 +328,7 @@ fn write_json(v: &Val, out: &mut String) -> Result<(), String> {
         }
         Val::Obj(o) => {
             out.push('{');
+            let mut seen = std::collections::HashSet::new();
             for (i, (k, v)) in o.iter().enumerate() {
                 if i > 0 {
                     out.push(',');
@@ -331,7 +338,16 @@ fn write_json(v: &Val, out: &mut String) -> Result<(), String> {
                         "cannot print an object with the key {k} as JSON (keys must be strings)"
                     ));
                 };
-                push_json_string(&String::from_utf8_lossy(key), out);
+                // A byte-string key and a text key with the same bytes, or
+                // keys that differ only in invalid UTF-8, print alike: JSON
+                // readers would keep one of them.
+                let key = String::from_utf8_lossy(key);
+                if !seen.insert(key.clone()) {
+                    return Err(format!(
+                        "cannot print an object with two keys that both read {key:?} as JSON"
+                    ));
+                }
+                push_json_string(&key, out);
                 out.push(':');
                 write_json(v, out)?;
             }
@@ -631,6 +647,15 @@ mod tests {
     }
 
     #[test]
+    fn jq_keys_that_print_alike_are_a_runtime_error() {
+        // Bytes 0xff and 0xfe are distinct keys that both print as U+FFFD.
+        let code = "{([255] | tobytes): 1, ([254] | tobytes): 2}";
+        let (text, err) = run_jq(code, &search()).unwrap_err();
+        assert_eq!(text, "");
+        assert!(err.contains("two keys"), "{err}");
+    }
+
+    #[test]
     fn jq_json_strings_are_escaped() {
         let page = json!({"s": "a\"b\\c\u{1b}d\u{2028}"});
         let text = run_jq("[.s]", &page).unwrap();
@@ -707,6 +732,22 @@ mod tests {
         assert!(err.contains("undefined"), "{err}");
         assert!(err.contains("nosuchfn"), "{err}");
         assert_eq!(parse_jq(".results[].url").unwrap().code(), ".results[].url");
+    }
+
+    #[test]
+    fn jq_imports_are_refused_when_parsed() {
+        for code in [
+            "import \"data\" as $d; $d",
+            "include \"lib\"; .",
+            "import \"lib\" as lib; .",
+        ] {
+            let err = parse_jq(code)
+                .err()
+                .unwrap_or_else(|| panic!("{code} compiled"));
+            assert!(!err.is_empty(), "{code}");
+        }
+        let err = parse_jq("import \"data\" as $d; $d").err().unwrap();
+        assert!(err.contains("not supported"), "{err}");
     }
 
     #[test]

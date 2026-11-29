@@ -130,8 +130,7 @@ everything else as compact JSON. A filter that does not compile, an empty
 field name, or either flag with `-p` is a usage error (exit 2) before any
 request; a jq error at run time exits 1. Errors print the usual JSON error
 object, unfiltered. With `--fields` or `--jq`, `monitors create` and `update`
-also print the one-time webhook secret on stderr, so it is never lost. With `monitors`, give `--fields` either before or after the
-subcommand, not both: the subcommand's wins.
+also print the one-time webhook secret on stderr, so it is never lost.
 
 #### Excluding domains
 

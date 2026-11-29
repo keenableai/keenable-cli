@@ -799,10 +799,39 @@ fn tool_output(command: &Commands) -> Option<Output> {
 }
 
 /// The `--fields` / `--jq` of the agent-facing commands (empty otherwise).
-fn tool_selection(command: &Commands) -> filter::Selection {
-    tool_output_args(command)
-        .map(|(_, args)| args.selection())
-        .unwrap_or_default()
+/// `argv` is the command line without the program name.
+fn tool_selection(command: &Commands, argv: &[String]) -> filter::Selection {
+    match tool_output_args(command) {
+        // clap propagates a global flag given on `monitors` and on its
+        // subcommand by keeping only the subcommand's values; read every
+        // `--fields` from the command line instead, in order.
+        Some((_, args)) if matches!(command, Commands::Monitors(_)) => {
+            filter::Selection::new(fields_in_argv(argv), args.jq.clone())
+        }
+        Some((_, args)) => args.selection(),
+        None => filter::Selection::default(),
+    }
+}
+
+/// Every `--fields` value in `argv` (already accepted by clap), in order,
+/// split on commas. Stops at `--`, after which nothing is a flag.
+fn fields_in_argv(argv: &[String]) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut args = argv.iter();
+    while let Some(arg) = args.next() {
+        let value = match arg.as_str() {
+            "--" => break,
+            "--fields" => args.next().map(String::as_str),
+            _ => arg.strip_prefix("--fields="),
+        };
+        fields.extend(
+            value
+                .into_iter()
+                .flat_map(|v| v.split(','))
+                .filter_map(|f| filter::parse_field(f).ok()),
+        );
+    }
+    fields
 }
 
 /// The output flags of the agent-facing commands, with the subcommand name.
@@ -856,7 +885,11 @@ async fn run() {
     let mode = tool_output(&cli.command);
     // `--jq` already compiled while the flags were parsed (a bad filter is
     // exit 2 before this line), so no request is sent for a typo.
-    filter::install(tool_selection(&cli.command));
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    filter::install(tool_selection(&cli.command, &argv));
     net::set_verbose(cli.verbose);
     check_api_base(&cli.command, mode);
 
@@ -1392,7 +1425,8 @@ mod tests {
 
     fn selection_of(args: &[&str]) -> filter::Selection {
         let argv = std::iter::once(&"keenable").chain(args);
-        tool_selection(&Cli::try_parse_from(argv).unwrap().command)
+        let rest: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        tool_selection(&Cli::try_parse_from(argv).unwrap().command, &rest)
     }
 
     #[test]
@@ -1434,12 +1468,22 @@ mod tests {
             "monitors", "runs", "mon_1", "--fields", "id", "--fields", "status",
         ]);
         assert_eq!(s.fields, ["id", "status"]);
-        // clap: a global flag given on the subcommand replaces the one given
-        // on `monitors`.
+        // Given on `monitors` and on its subcommand, both count, in order.
         let s = selection_of(&[
-            "monitors", "--fields", "id", "runs", "mon_1", "--fields", "status",
+            "monitors",
+            "--fields",
+            "id",
+            "runs",
+            "mon_1",
+            "--fields",
+            "status,id",
         ]);
-        assert_eq!(s.fields, ["status"]);
+        assert_eq!(s.fields, ["id", "status"]);
+        let s = selection_of(&["monitors", "--fields=id", "list", "--fields", "name"]);
+        assert_eq!(s.fields, ["id", "name"]);
+        // After `--`, "--fields" is a value, not the flag.
+        let s = selection_of(&["monitors", "create", "--fields", "id", "--", "--fields"]);
+        assert_eq!(s.fields, ["id"]);
         // A filter may start with "-" (unary minus).
         let s = selection_of(&["search", "q", "--jq", "-1"]);
         assert_eq!(s.jq.as_ref().map(filter::Jq::code), Some("-1"));

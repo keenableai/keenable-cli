@@ -20,9 +20,11 @@ that heading into the version number.
   over the JSON and prints each value on its own line, strings without quotes.
   A filter that does not compile, an empty field name, or either flag with `-p`
   is a usage error (exit 2) before any request; a jq error at run time exits 1.
-  Errors print the usual JSON error object, unfiltered, and so do failed
-  entries of a multi-URL fetch. With either flag, a one-time webhook secret
-  also goes to stderr.
+  Errors print the usual JSON error object, unfiltered. In a multi-URL fetch,
+  `--fields` keeps a failed `{url, error}` entry whole and `--jq` sees it
+  whole; when every URL failed, both flags are ignored. With either flag, a
+  one-time webhook secret also goes to stderr. A jq filter cannot import
+  files (exit 2).
 - `--json` on `keenable search`, `fetch` and `monitors` prints compact
   one-line JSON on stdout instead of YAML: the same fields, and for errors the
   same keys as the YAML error object. It can't be combined with `-p` (exit 2).
