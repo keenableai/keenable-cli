@@ -172,7 +172,7 @@ The hidden `keenable man` prints the top-level page (`keenable.1`, roff from `cl
 - **No version and no date in the pages** (the `.TH` line is ours, the VERSION section is dropped), so the release flow's version bump (`cut-release.yml` only touches `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`) never makes them stale and the workflow needs no regenerate step. Keep it that way: anything per-build in a page would fail the drift test after a bump.
 - `dist-workspace.toml` ships them in every release archive (`include = ["man/"]`, so the archive has `man/man1/*.1` next to the binary and `man -M "$PWD/man" keenable` works). The installer scripts install only the binary; dist's Homebrew formula puts leftover archive files, `man/` included, in `pkgshare`. `.gitattributes` keeps the pages LF on Windows runners.
 - `after_help` text is laid out for the terminal, so the EXTRA section is emitted in no-fill mode (`.nf`) to keep its columns.
-- The SYNOPSIS line is ours (`man::synopsis`): clap_mangen 0.3.1 leaves out option values and repetition (`[--max-chars]`, `<URL>`), so it writes `[--max-chars <MAX_CHARS>]` and `<URL>...`.
+- The SYNOPSIS line is ours (`man::synopsis`): clap_mangen 0.3.1 leaves out option values and repetition (`[--max-chars]`, `<URL>`), so it writes `[--max-chars <MAX_CHARS>]`, `<URL>...` (several words at once) and `[--exclude-domain <DOMAIN>]...` (the option repeated, one value each).
 - `clap_mangen` is pinned to `=0.3.1`, the newest release that works with the locked clap 4.6.1 (0.3.2+ needs clap 4.6.6).
 
 ### Config Command (`src/commands/config_cmd.rs`)

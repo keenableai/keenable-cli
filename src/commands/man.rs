@@ -139,15 +139,20 @@ fn synopsis(cmd: &Command) -> String {
                 text.push_str(&value);
             }
         }
-        if values.max_values() > 1
-            || matches!(arg.get_action(), ArgAction::Append | ArgAction::Count)
-        {
+        // Several words for one occurrence (`<URL>...`) vs the option given
+        // again, one value each time (`[--exclude-domain <DOMAIN>]...`).
+        if values.max_values() > 1 {
             text.push_str("...");
         }
-        if arg.is_required_set() {
-            write!(line, " {text}").unwrap();
+        let repeated = if matches!(arg.get_action(), ArgAction::Append | ArgAction::Count) {
+            "..."
         } else {
-            write!(line, " [{text}]").unwrap();
+            ""
+        };
+        if arg.is_required_set() {
+            write!(line, " {text}{repeated}").unwrap();
+        } else {
+            write!(line, " [{text}]{repeated}").unwrap();
         }
     }
     if cmd.has_subcommands() {
@@ -341,10 +346,14 @@ mod tests {
         for part in [
             "[\\fB\\-\\-max\\-chars\\fR <\\fIMAX_CHARS\\fR>]",
             "[\\fB\\-p\\fR|\\fB\\-\\-pretty\\fR]",
+            // One --fields value per occurrence, repeatable: ... outside.
+            "[\\fB\\-\\-fields\\fR <\\fIFIELDS\\fR>]...",
+            // Several URLs after one `fetch`: ... on the operand.
             " <\\fIURL\\fR>...",
         ] {
             assert!(fetch.contains(part), "no {part} in {fetch}");
         }
+        assert!(!fetch.contains("FIELDS\\fR>..."), "{fetch}");
         assert!(fetch.starts_with("\\fBkeenable fetch\\fR "), "{fetch}");
         let top = synopsis_of("keenable.1");
         assert!(top.ends_with(" <\\fIcommand\\fR>"), "{top}");
