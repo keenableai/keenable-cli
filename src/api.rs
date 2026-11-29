@@ -545,24 +545,25 @@ pub fn resolved_api_base() -> Result<&'static str, &'static str> {
 pub fn api_base() -> &'static str {
     match resolved_api_base() {
         Ok(base) => base,
-        Err(msg) => exit_invalid_api_base(msg, false),
+        Err(msg) => exit_invalid_api_base(msg, None),
     }
 }
 
 /// Report an invalid `KEENABLE_API_URL` with the fix and exit 1: as a
-/// structured YAML error on stdout when `yaml` (agent-facing commands),
-/// otherwise as human text on stderr.
-pub fn exit_invalid_api_base(msg: &str, yaml: bool) -> ! {
+/// structured YAML or JSON error on stdout for machine output (agent-facing
+/// commands without `-p`), otherwise as human text on stderr.
+/// `output` is the tool command's mode; None prints human text.
+pub fn exit_invalid_api_base(msg: &str, output: Option<crate::output::Output>) -> ! {
     let hint = format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}.");
-    if yaml {
+    if let Some(output) = output.filter(|o| o.is_machine()) {
         let out = serde_json::json!({
             "error": format!("Invalid {API_URL_ENV}"),
             "message": msg,
             "hint": hint,
         });
-        // Like API errors in YAML mode: the structured error on stdout and
-        // a one-line summary on stderr.
-        crate::ui::stdout(&serde_yaml::to_string(&out).unwrap_or_default());
+        // Like API errors in YAML and JSON mode: the structured error on
+        // stdout and a one-line summary on stderr.
+        crate::output::print_machine(&out, output);
         crate::ui::error_line(msg);
     } else {
         crate::ui::error(msg);

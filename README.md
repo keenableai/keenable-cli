@@ -11,7 +11,7 @@ Web search, page fetch and monitors for AI agents, from your terminal or over MC
 - add Keenable search to Claude Code, Cursor, Codex and other clients with one command (`configure-mcp`),
 - run **monitors** that watch the web for news about a topic.
 
-Output is YAML by default, so agents and scripts can read it, and readable with `-p`. Full reference: **[docs.keenable.ai/cli](https://docs.keenable.ai/cli)**.
+Output is YAML by default, so agents and scripts can read it, and readable with `-p`. *(next release)* `--json` prints the same data as compact one-line JSON, and `-p` prints its results on stdout (so `-p > file` keeps them), with the header, warnings, hints and errors on stderr. Full reference: **[docs.keenable.ai/cli](https://docs.keenable.ai/cli)**.
 
 **Contributions welcome.** Found a bug or missing a flag? [Open an issue](https://github.com/keenableai/keenable-cli/issues/new/choose). Want to fix it yourself? Pull requests are welcome; [good first issues](https://github.com/keenableai/keenable-cli/issues?q=is%3Aopen+label%3A%22good+first+issue%22) are a place to start, and [CONTRIBUTING.md](CONTRIBUTING.md) has the setup. Follow [@KeenableAI on X](https://x.com/KeenableAI) for releases and news.
 
@@ -80,6 +80,7 @@ results:
 ```bash
 keenable search "query"                                    # YAML output (for agents)
 keenable search "query" -p                                 # Pretty output (for humans)
+keenable search "query" --json                             # Compact one-line JSON (for scripts, e.g. | jq; next release)
 keenable search "query" --mode realtime                    # Fastest response (default: pro, deeper retrieval)
 keenable search "query" --max-results 25                   # More results (1-50, default 10)
 keenable search "AI news" --site techcrunch.com            # Restrict to site
@@ -100,7 +101,7 @@ Works without login (free tier). Log in for higher rate limits.
 judges unsafe at that level; results are removed, never replaced, so a search
 can return fewer results or none. An empty value (`--moderation ""`) is the same
 as leaving the flag out. It works in the `pro` and `realtime` modes; the API
-rejects it (exit 8) for a URL query fetched as-is. When the API reports a deprecated request parameter, YAML output
+rejects it (exit 8) for a URL query fetched as-is. When the API reports a deprecated request parameter, YAML (and JSON) output
 carries its `warnings` list and each warning also goes to stderr as a
 `warning: …` line; `-p` prints each warning on stderr.
 
@@ -145,6 +146,7 @@ keenable search "security council vote" --exclude-domain blogs.un.org --exclude-
 ```bash
 keenable fetch https://example.com      # Fetch page content
 keenable fetch https://example.com -p   # Pretty output
+keenable fetch https://example.com --json   # Compact one-line JSON (next release)
 keenable fetch https://a.com https://b.com   # Several pages in one call (1 to 20 URLs, each once)
 keenable fetch https://example.com --max-age-hours 0    # Read the live page
 keenable fetch https://example.com --max-age-hours 24   # Re-read the page if the stored copy is older (0 to 720, fractions allowed)
@@ -171,6 +173,7 @@ keenable monitors create "new open-weights LLM releases" --every 1d     # Daily 
 keenable monitors create "Series A rounds in robotics" --cron "0 9 * * 1-5" --timezone Europe/Paris
 keenable monitors create "CVE in OpenSSL" --webhook https://example.com/hook   # Each result to a webhook as it is found
 keenable monitors list -p                                               # Your organization's monitors
+keenable monitors list --json                                           # The same as compact JSON (next release)
 keenable monitors results mon_123 --min-importance 4 -p                 # The important results it found
 keenable monitors update mon_123 --every 6h                             # Change only what you pass
 keenable monitors trigger mon_123                                       # Run now
@@ -179,13 +182,16 @@ keenable monitors pause mon_123                                         # Stop i
 keenable monitors delete mon_123 --yes                                  # Delete it and its results
 ```
 
-`create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. By default a webhook gets the lifecycle and run events plus `monitor.result.found` and `monitor.result.changed`, and `monitor.page.changed` once a page is attached; `--event` sends only the events you list. `--idempotency-key` makes a retried create return the same monitor. Output is YAML by default and readable with `-p`; errors and exit codes are the same as for search and fetch. `delete` asks first, and without a terminal it needs `--yes`.
+`create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. By default a webhook gets the lifecycle and run events plus `monitor.result.found` and `monitor.result.changed`, and `monitor.page.changed` once a page is attached; `--event` sends only the events you list. `--idempotency-key` makes a retried create return the same monitor. Output is YAML by default, compact JSON with `--json` *(next release)* and readable with `-p`; errors and exit codes are the same as for search and fetch. `delete` asks first, and without a terminal it needs `--yes`.
 
 ### Errors and exit codes in scripts
 
-On a failed `search` or `fetch`, YAML mode prints the structured error on
-stdout (`error`, `type`, `code`, `message`, `fix`, `retry_after`, `hint`, ...)
-and a one-line summary on stderr. `-p` prints only to stderr. The exit code
+On a failed `search`, `fetch` or `monitors` call, YAML mode prints the structured
+error on stdout (`error`, `type`, `code`, `message`, `fix`, `retry_after`, `hint`, ...)
+and a one-line summary on stderr; `--json` prints the same error object as one
+line of JSON *(next release)*. With `-p`, errors go only to stderr; from the next
+release the results of a successful call go to stdout (the header, warnings and
+hints stay on stderr). The exit code
 says what failed, so a script does not need to parse the output:
 
 | Code | Meaning |
