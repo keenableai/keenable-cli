@@ -871,15 +871,17 @@ fn looks_like_host(raw: &str) -> bool {
 /// `scheme://` or `//`. A path with an `@` is masked too, which is fine in
 /// an error message.
 fn shown_url(url: &str) -> String {
-    let start = url
+    // Only the part before the query or fragment can hold credentials; a
+    // `://` or `@` after it belongs to the query.
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    let head = &url[..end];
+    let start = head
         .find("://")
         .map(|i| i + 3)
-        .or_else(|| url.starts_with("//").then_some(2))
+        .or_else(|| head.starts_with("//").then_some(2))
         .unwrap_or(0);
-    let rest = &url[start..];
-    let end = rest.find(['?', '#']).unwrap_or(rest.len());
-    match rest[..end].rfind('@') {
-        Some(at) => format!("{}***@{}", &url[..start], &rest[at + 1..]),
+    match head[start..].rfind('@') {
+        Some(at) => format!("{}***@{}", &url[..start], &url[start + at + 1..]),
         None => url.to_string(),
     }
 }
@@ -1310,6 +1312,14 @@ mod tests {
                 "https://***@exa mple.com",
             ),
             ("//alice:secret@example.com/file", "//***@example.com/file"),
+            (
+                "//alice:secret@example.com/?next=https://example.org",
+                "//***@example.com/?next=https://example.org",
+            ),
+            (
+                "ftp://alice:secret@example.com/#x://y@z",
+                "ftp://***@example.com/#x://y@z",
+            ),
             ("alice:sec/ret@example.com", "***@example.com"),
         ] {
             let msg = check_fetch_url(url).unwrap_err();
