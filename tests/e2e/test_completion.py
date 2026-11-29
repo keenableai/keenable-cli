@@ -10,6 +10,8 @@ import subprocess
 
 import pytest
 
+pytestmark = pytest.mark.offline
+
 SHELLS = ("bash", "zsh", "fish", "powershell", "elvish")
 
 # The external shells are only run on POSIX: on Windows `bash` on PATH can be
