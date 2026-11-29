@@ -2,6 +2,7 @@ use serde_json::json;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::api::ApiError;
 use crate::config;
 use crate::constants::{GITHUB_REPO, UPDATE_CHECK_INTERVAL_SECONDS};
 
@@ -40,20 +41,126 @@ pub fn is_homebrew_install() -> bool {
 /// cannot self-update (no install receipt), so they get the brew command.
 pub fn update_hint() -> String {
     if is_homebrew_install() {
-        install_hint()
+        InstallMethod::Homebrew
     } else {
-        "keenable update".to_string()
+        InstallMethod::Installer
+    }
+    .update_command()
+}
+
+/// How Homebrew installs update.
+const BREW_UPGRADE: &str = "brew update && brew upgrade keenable-cli";
+
+/// The installer one-liner for this platform: installs (or reinstalls) the
+/// latest release.
+fn installer_command() -> &'static str {
+    if cfg!(windows) {
+        "powershell -c \"irm https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.ps1 | iex\""
+    } else {
+        "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh | sh"
     }
 }
 
 pub fn install_hint() -> String {
     if is_homebrew_install() {
-        "brew update && brew upgrade keenable-cli".to_string()
-    } else if cfg!(windows) {
-        "powershell -c \"irm https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.ps1 | iex\"".to_string()
+        InstallMethod::Homebrew
     } else {
-        "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh | sh".to_string()
+        InstallMethod::Other
     }
+    .update_command()
+}
+
+/// How this binary was installed, which decides how it updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallMethod {
+    /// The Keenable installer script: its receipt is for this executable,
+    /// so `keenable update` works.
+    Installer,
+    /// Homebrew: updates through brew.
+    Homebrew,
+    /// Anything else (cargo, a copied binary, a receipt for another path):
+    /// it can't self-update, so the installer reinstalls it.
+    Other,
+}
+
+impl InstallMethod {
+    /// The `install_method` value in `keenable update --check --json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Installer => "installer",
+            Self::Homebrew => "homebrew",
+            Self::Other => "other",
+        }
+    }
+
+    /// The command that updates an install made this way.
+    pub fn update_command(self) -> String {
+        match self {
+            Self::Installer => "keenable update".to_string(),
+            Self::Homebrew => BREW_UPGRADE.to_string(),
+            Self::Other => installer_command().to_string(),
+        }
+    }
+}
+
+/// What `keenable update --check` reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckReport {
+    pub current: String,
+    pub latest: String,
+    pub update_available: bool,
+    pub install_method: InstallMethod,
+}
+
+impl CheckReport {
+    pub fn new(current: &str, latest: &str, install_method: InstallMethod) -> Self {
+        CheckReport {
+            current: current.to_string(),
+            latest: latest.to_string(),
+            update_available: is_newer(latest, current),
+            install_method,
+        }
+    }
+
+    /// The machine-readable report, in this key order.
+    pub fn to_value(&self) -> serde_json::Value {
+        json!({
+            "current": self.current,
+            "latest": self.latest,
+            "update_available": self.update_available,
+            "install_method": self.install_method.as_str(),
+            "update_command": self.install_method.update_command(),
+        })
+    }
+}
+
+const RELEASES_HOST: &str = "api.github.com";
+
+fn latest_release_url() -> String {
+    format!(
+        "https://{}/repos/{}/releases/latest",
+        RELEASES_HOST, GITHUB_REPO
+    )
+}
+
+fn releases_hint() -> String {
+    format!(
+        "Retry later, or see https://github.com/{}/releases.",
+        GITHUB_REPO
+    )
+}
+
+/// Why `fetch_tag` failed, kept raw so the background notification check,
+/// which drops it, doesn't build an `ApiError`.
+enum FetchFailure {
+    /// `SSL_CERT_FILE` is unusable.
+    CertFile(crate::net::CertFileError),
+    /// No HTTP answer, or an unreadable body.
+    Transport(reqwest::Error),
+    /// GitHub answered with a non-2xx status.
+    Status(reqwest::StatusCode),
+    /// The latest release has no usable `tag_name`.
+    NoTag,
 }
 
 /// The latest release's notes. GitHub resolves `releases/latest` itself, so
@@ -63,25 +170,91 @@ pub fn release_notes_url() -> String {
     format!("https://github.com/{GITHUB_REPO}/releases/latest")
 }
 
-async fn fetch_latest_version() -> Option<String> {
+/// The tag of the latest GitHub release at `url`, without its `v`.
+async fn fetch_tag(url: &str) -> Result<String, FetchFailure> {
     let client = crate::net::client_builder()
-        .ok()?
+        .map_err(FetchFailure::CertFile)?
         .user_agent("keenable-cli")
         .build()
-        .ok()?;
-    let url = format!(
-        "https://api.github.com/repos/{}/releases/latest",
-        GITHUB_REPO
-    );
+        .map_err(FetchFailure::Transport)?;
     let resp = client
-        .get(&url)
+        .get(url)
         .timeout(std::time::Duration::from_secs(5))
         .send()
         .await
-        .ok()?;
-    let data: serde_json::Value = resp.json().await.ok()?;
-    let tag = data["tag_name"].as_str()?;
-    Some(tag.strip_prefix('v').unwrap_or(tag).to_string())
+        .map_err(FetchFailure::Transport)?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(FetchFailure::Status(status));
+    }
+    let data: serde_json::Value = resp.json().await.map_err(FetchFailure::Transport)?;
+    let tag = data["tag_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or(FetchFailure::NoTag)?;
+    Ok(tag.strip_prefix('v').unwrap_or(tag).to_string())
+}
+
+/// An HTTP error or unusable answer from the GitHub releases API. It counts
+/// as a transport failure (exit 7): GitHub didn't give us the version.
+fn github_error(message: String, hint: String) -> ApiError {
+    ApiError {
+        error: "Couldn't get the latest version from GitHub".into(),
+        message: Some(message),
+        transport_hint: Some(hint),
+        transport: true,
+        ..Default::default()
+    }
+}
+
+/// The tag of the latest GitHub release, without its `v`. The error exits
+/// 7 when GitHub didn't answer with it, 1 for an unusable SSL_CERT_FILE.
+pub async fn fetch_latest_release() -> Result<String, ApiError> {
+    let url = latest_release_url();
+    fetch_tag(&url).await.map_err(|failure| match failure {
+        FetchFailure::CertFile(e) => e.into(),
+        FetchFailure::Transport(e) => ApiError::from_transport_at(&e, &url),
+        FetchFailure::Status(status) => {
+            let hint = if matches!(status.as_u16(), 403 | 429) {
+                "GitHub limits how often one IP address can call its API. Retry later.".into()
+            } else {
+                releases_hint()
+            };
+            github_error(
+                format!("HTTP {} from {}", status.as_u16(), RELEASES_HOST),
+                hint,
+            )
+        }
+        FetchFailure::NoTag => {
+            github_error("the latest release has no tag_name".into(), releases_hint())
+        }
+    })
+}
+
+/// Save a check's outcome for `check_for_update`: `latest` when the fetch
+/// worked, else the previously cached version.
+fn write_cache(cache_file: &std::path::Path, latest: Option<&str>) {
+    let cache = json!({
+        "last_check": now_epoch(),
+        "latest_version": latest,
+    });
+    if config::ensure_private_config_dir().is_ok() {
+        config::atomic_write(
+            cache_file,
+            &serde_json::to_string(&cache).unwrap_or_default(),
+            false,
+        )
+        .ok();
+    }
+}
+
+/// Refresh the update-check cache with a freshly fetched version, so the
+/// next notification check doesn't fetch it again.
+pub fn record_latest_version(latest: &str) {
+    if let Some(cache_file) = config::update_check_file() {
+        write_cache(&cache_file, Some(latest));
+    }
 }
 
 pub async fn check_for_update() -> Option<String> {
@@ -104,22 +277,11 @@ pub async fn check_for_update() -> Option<String> {
         }
     }
 
-    let latest = fetch_latest_version().await;
+    let latest = fetch_tag(&latest_release_url()).await.ok();
 
     // Record the attempt even on failure — otherwise an unreachable GitHub
     // (firewall, rate limit) re-adds the 5s fetch to every single command.
-    let cache = json!({
-        "last_check": now_epoch(),
-        "latest_version": latest.as_deref().or(cached_version.as_deref()),
-    });
-    if config::ensure_private_config_dir().is_ok() {
-        config::atomic_write(
-            &cache_file,
-            &serde_json::to_string(&cache).unwrap_or_default(),
-            false,
-        )
-        .ok();
-    }
+    write_cache(&cache_file, latest.as_deref().or(cached_version.as_deref()));
 
     let latest = latest?;
     if is_newer(&latest, current_version()) {
@@ -165,6 +327,58 @@ mod tests {
             release_notes_url(),
             "https://github.com/keenableai/keenable-cli/releases/latest"
         );
+    }
+
+    #[test]
+    fn report_with_a_newer_release_says_so() {
+        let r = CheckReport::new("0.6.1", "0.7.0", InstallMethod::Installer);
+        assert!(r.update_available);
+        assert_eq!(
+            serde_json::to_string(&r.to_value()).unwrap(),
+            r#"{"current":"0.6.1","latest":"0.7.0","update_available":true,"install_method":"installer","update_command":"keenable update"}"#
+        );
+    }
+
+    #[test]
+    fn report_when_up_to_date_or_ahead() {
+        let same = CheckReport::new("0.7.0", "0.7.0", InstallMethod::Installer);
+        assert!(!same.update_available);
+        // A local build ahead of the latest release has nothing to update to.
+        let ahead = CheckReport::new("0.8.0", "0.7.0", InstallMethod::Other);
+        assert!(!ahead.update_available);
+        assert_eq!(ahead.to_value()["update_available"], false);
+    }
+
+    #[test]
+    fn report_command_follows_the_install_method() {
+        let brew = CheckReport::new("0.6.1", "0.7.0", InstallMethod::Homebrew);
+        assert_eq!(brew.to_value()["install_method"], "homebrew");
+        assert_eq!(
+            brew.to_value()["update_command"],
+            "brew update && brew upgrade keenable-cli"
+        );
+        let other = CheckReport::new("0.6.1", "0.7.0", InstallMethod::Other);
+        assert_eq!(other.to_value()["install_method"], "other");
+        let command = other.install_method.update_command();
+        assert!(command.contains("keenable-cli-installer"), "{command}");
+    }
+
+    #[test]
+    fn report_keeps_an_unparseable_latest_but_never_offers_it() {
+        let r = CheckReport::new("0.6.1", "nightly", InstallMethod::Installer);
+        assert_eq!(r.latest, "nightly");
+        assert!(!r.update_available);
+    }
+
+    #[test]
+    fn github_errors_exit_7_and_cert_file_errors_exit_1() {
+        assert_eq!(github_error("x".into(), releases_hint()).exit_code(), 7);
+        let cert: ApiError = crate::net::CertFileError {
+            path: "ca.pem".into(),
+            reason: "unreadable".into(),
+        }
+        .into();
+        assert_eq!(cert.exit_code(), 1);
     }
 
     #[test]

@@ -61,7 +61,7 @@ src/
   constants.rs         # Default API URL, KEENABLE_API_URL name, OAuth config
   config.rs            # ~/.keenable/ config and credentials read/write
   api.rs               # HTTP client factories (api_key_client, bare_client), ApiError, response handling
-  update.rs            # GitHub Releases version check (cached, non-blocking)
+  update.rs            # GitHub Releases version check (cached, non-blocking), `update --check` report shaping
   daemon.rs            # Background daemon for connection reuse (auth + unauth)
   net.rs               # Shared HTTP client builder: trust roots, proxy reporting, error chains + hints, --verbose
   commands/
@@ -74,7 +74,7 @@ src/
     status.rs          # status: key source, /v1/auth/user identity, /v1/billing balance (direct)
     stdin_args.rs      # `-` as the search query or among fetch URLs: read it from stdin
     monitors.rs        # monitors subcommands (/v1/monitors), direct HTTP, never through the daemon
-    update_cmd.rs      # Self-update via axoupdater (needs the installer's receipt)
+    update_cmd.rs      # Self-update via axoupdater (needs the installer's receipt); `update --check` dry run
 assets/
   login_success.html   # Styled OAuth callback success page
   login_failure.html   # Styled OAuth callback failure page
@@ -139,6 +139,16 @@ Management commands (`login`, `logout`, `configure-mcp`, `config`) always output
 - **`-` reads stdin** (`src/commands/stdin_args.rs`, run by `main::read_stdin_args` after clap parsing and the `KEENABLE_API_URL` check, before any request; what argv alone shows, the URL count and `-` twice, is checked earlier by `main::check_fetch_urls`, before the API URL): `keenable fetch -` replaces a single `-` among the URLs, in its position, by stdin's URLs (one per line, trimmed, blank lines and lines starting with `#` skipped); the total after expansion must be 1 to `MAX_FETCH_URLS` (checked there, not by clap, so `-` takes no slot), and stdin is read up to `MAX_STDIN_BYTES` (1 MiB), with a leading byte-order mark skipped; URLs are read a line at a time (`urls_from_reader`), so the first URL over the limit stops the read at once, even when the writer never ends. `keenable search -` makes all of stdin the query (lines trimmed, blank ones dropped, joined with single spaces); a literal `-` query can only come through stdin (`echo - | keenable search -`). Empty input, `-` twice, too many URLs, unreadable stdin, or `-` with a terminal on stdin (it never waits for typing) is a clap-style usage error (exit 2, `main::exit_usage_error`). The keyless one-URL rule applies to the expanded list.
 - `--live` is a hidden, deprecated alias of `--max-age-hours 0` (removed in 0.6.1, restored for 0.6.0 scripts): `main::apply_live_alias` maps it right after parsing and prints `warning: --live is deprecated; use --max-age-hours 0`; with `--max-age-hours` too it is a usage error (exit 2), before the `KEENABLE_API_URL` check and before stdin is read.
 - `DaemonRequest::fetch_request` builds the call for the daemon and the direct path: always a POST of `body`, to `/v1/fetch/public` without a key. A keyless transport error is resent (free); a keyed one never is (`bills_every_page`).
+
+### Update Command (`src/commands/update_cmd.rs`)
+
+`keenable update` installs the latest release through axoupdater; it needs the installer's receipt for this executable (`installer_receipt`) and refuses Homebrew installs. `keenable update --check` is a dry run that never installs or changes anything:
+
+- It fetches the latest release from the GitHub API (`update::fetch_latest_release`, bypassing the hourly cache, then refreshes the cache with `update::record_latest_version` so the next update notice doesn't fetch again; a failed fetch leaves the cache alone).
+- It reports `current`, `latest`, `update_available`, `install_method` and `update_command` (`update::CheckReport`, in that key order). The install method is `homebrew` (`update::is_homebrew_install`, checked first as in `update`), `installer` (the receipt loads and is for this executable; only reads files), else `other`; the command is `keenable update`, `brew update && brew upgrade keenable-cli`, or the installer one-liner.
+- Human output on stderr by default, always ending with the update command (`Run:` / `Update with:`, or `Reinstall with:` for an `other` install), whether or not an update exists; `--json` (clap `requires = "check"`, else exit 2) prints the report as one line on stdout via `output::print_machine`.
+- Exit 0 whether or not an update exists. When GitHub doesn't give the version (transport error, a non-2xx such as its 403/429 rate limit, or no `tag_name`), exit 7 with the error (`--json`: the error object on stdout plus the `error: …` line on stderr); an unusable `SSL_CERT_FILE` exits 1. Transport errors come from `ApiError::from_transport_at`, whose hint names `api.github.com` and the proxy for that URL (`net::describe_at`), not the Keenable API.
+- `tests/update_check.rs` runs it against a local TLS-intercepting stand-in for `api.github.com`; `tests/e2e/test_update.py` runs it against the real GitHub API and skips on exit 7 (GitHub's per-IP limit on shared runners).
 
 ### Config Command (`src/commands/config_cmd.rs`)
 
@@ -250,7 +260,7 @@ All sub-items are prefixed with `-` and word-wrapped so continuation lines align
 
 ### Network: Proxies and Certificates (`src/net.rs`)
 
-Build every HTTP client through `net::client_builder()` (or the `api::api_key_client` / `bare_client` helpers, which add `X-Keenable-Title`), never `reqwest::Client::new()`. Out of scope: `keenable update` downloads through axoupdater's own reqwest client, which this does not cover. `tests/tls_proxy.rs` runs the binary through a local TLS-intercepting proxy to check trust, and `tests/e2e/test_network.py` covers the error output, proxies and `--verbose`.
+Build every HTTP client through `net::client_builder()` (or the `api::api_key_client` / `bare_client` helpers, which add `X-Keenable-Title`), never `reqwest::Client::new()`. Out of scope: `keenable update` downloads through axoupdater's own reqwest client, which this does not cover (`keenable update --check` and the update notice fetch the version through `net::client_builder()`). `tests/tls_proxy.rs` runs the binary through a local TLS-intercepting proxy to check trust, and `tests/e2e/test_network.py` covers the error output, proxies and `--verbose`.
 
 - **Trust:** bundled Mozilla roots + the OS certificate store. `SSL_CERT_FILE` / `SSL_CERT_DIR` (PEM) replace the OS store when set; the bundled roots always stay. Empty values are removed in `main` before the runtime starts and count as unset. An unusable `SSL_CERT_FILE` is an `Invalid SSL_CERT_FILE` error naming the file (exit 1); `login` and `configure-mcp` check it before key validation so it isn't mistaken for a network blip.
 - **Proxy:** reqwest honors `HTTPS_PROXY` / `https_proxy`, `ALL_PROXY` / `all_proxy`, `HTTP_PROXY`, `NO_PROXY` / `no_proxy`, and with the `system-proxy` feature the macOS/Windows proxy settings. Never call `.no_proxy()`. Proxy passwords are never printed.
