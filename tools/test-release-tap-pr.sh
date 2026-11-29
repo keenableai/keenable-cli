@@ -82,7 +82,7 @@ scenario() {
     ! grep -q "^pr merge" "$dir/calls.log" || ok=0
   else
     [ "$code" = 0 ] || ok=0
-    grep -qx "pr merge $want --repo keenableai/homebrew-tap --squash --delete-branch --match-head-commit $sha" "$dir/calls.log" || ok=0
+    grep -qx "pr merge $want --repo keenableai/homebrew-tap --squash --delete-branch --match-head-commit $sha" "$dir/calls.log" || ok=0 # release-branches-kept: other-branch
     [ "$(grep -c "^pr merge" "$dir/calls.log")" = 1 ] || ok=0
   fi
   if [ "$ok" = 1 ]; then
