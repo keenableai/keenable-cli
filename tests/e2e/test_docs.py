@@ -11,6 +11,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.offline
+
 DOCS = "https://docs.keenable.ai"
 
 
