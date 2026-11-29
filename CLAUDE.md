@@ -132,6 +132,8 @@ Management commands (`login`, `logout`, `configure-mcp`, `config`) always output
 
 ### Fetch Command (`src/commands/search.rs`)
 
+- Inputs that are wrong on their face never reach the API: clap rejects an empty (after trimming) search query (`search::parse_query`), `main::check_fetch_urls` rejects a fetch argument that is not an absolute `http`/`https` URL (`search::check_fetch_url`, `-` excepted; not a clap value parser, since clap would echo the raw value and any password in it), both before the `KEENABLE_API_URL` check, and `stdin_args::urls_from_reader` applies the same check to each stdin URL (after the `KEENABLE_API_URL` check, before any request). All exit 2; messages show credentials as `***@`. Only this much is checked locally; everything else about a URL, and range checks like `--max-results`, stay with the server.
+
 `keenable fetch <URL>...` takes 1 to 20 URLs (clap caps the count; duplicates are left to the server).
 
 - **With a key** (override or stored, any base): one `POST /v1/fetch`. `FetchOptions::post_body` maps `--max-chars`, `--prompt`, `--schema`, `--links`, `--images` into `content` and `--max-age-hours` into `retrieval`; `--session-id` goes in the `X-Keenable-Session-Id` header, since the body rejects unknown fields. One URL prints `results[0]` as a page (a failed page goes through `handle_api_error` as that URL's error); several print the whole `results` list. Exit non-zero only when the call fails or every URL failed, with `dominant_exit_code` of the page errors.

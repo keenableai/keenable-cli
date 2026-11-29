@@ -401,12 +401,14 @@ def test_missing_query_arg(kn):
     assert "<QUERY>" in res.err
 
 
-def test_empty_query(kn):
-    res = kn("search", "")
-    assert res.code == 8
-    data = res.yaml()
-    assert data["error"] == "Missing required parameter"
-    assert '"query" is required' in data["message"]
+@pytest.mark.offline
+@pytest.mark.parametrize("query", ["", "   ", "\t\n"])
+def test_empty_query_is_a_usage_error(kn_fresh, query):
+    # Refused before any request, even with a bad KEENABLE_API_URL.
+    res = kn_fresh("search", query, key=False, env={"KEENABLE_API_URL": "not a url"})
+    assert res.code == 2, res.err
+    assert "the search query is empty" in res.err
+    assert res.out == ""
 
 
 def test_invalid_api_key(kn):

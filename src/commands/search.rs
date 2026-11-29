@@ -819,6 +819,77 @@ pub async fn search(
 }
 
 pub const MAX_FETCH_URLS: usize = 20;
+
+/// clap value parser for the search query: one that is empty after
+/// trimming is a usage error (exit 2) instead of a round trip to the API.
+pub fn parse_query(raw: &str) -> Result<String, String> {
+    if raw.trim().is_empty() {
+        return Err(
+            "the search query is empty (pass a query, or \"-\" to read it from stdin)".into(),
+        );
+    }
+    Ok(raw.to_string())
+}
+
+/// An absolute http(s) URL, else why not, with any credentials in the URL
+/// shown as `***`. Only this much is checked here; everything else about a
+/// URL is the server's call. Not a clap value parser: clap would echo the
+/// raw value, credentials and all.
+pub fn check_fetch_url(url: &str) -> Result<(), String> {
+    let shown = shown_url(url);
+    match reqwest::Url::parse(url) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => Ok(()),
+        // The parsed scheme is never echoed: in `alice:secret@host` it is
+        // the user name. The masked URL shows a real scheme anyway.
+        Ok(_) => Err(format!(
+            "\"{shown}\" is not an http or https URL; pass an absolute http:// or https:// URL"
+        )),
+        // A bare host such as example.com/page: suggest the scheme, if that
+        // makes a URL.
+        Err(_) if !url.contains("://") && looks_like_host(url) => Err(format!(
+            "\"{shown}\" is not an absolute URL (did you mean https://{shown}?)"
+        )),
+        Err(e) => Err(format!(
+            "\"{shown}\" is not a valid URL ({e}); pass an absolute http:// or https:// URL"
+        )),
+    }
+}
+
+/// Whether `https://` + `raw` is a URL with a dotted host.
+fn looks_like_host(raw: &str) -> bool {
+    reqwest::Url::parse(&format!("https://{raw}"))
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.contains('.')))
+        .unwrap_or(false)
+}
+
+/// `url` for an error message: everything before an `@` (before any `?` or
+/// `#`) may be a user and password, so it becomes `***@`, after any
+/// `scheme://` or `//`. A path with an `@` is masked too, which is fine in
+/// an error message.
+fn shown_url(url: &str) -> String {
+    // Only the part before the query or fragment can hold credentials; a
+    // `://` or `@` after it belongs to the query.
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    let head = &url[..end];
+    // Kept as is: a leading `scheme://` (RFC 3986 scheme characters from
+    // the first one) or `//`. A `://` anywhere else is part of the path.
+    let scheme_end = head.find("://").filter(|&i| {
+        head[..i].starts_with(|c: char| c.is_ascii_alphabetic())
+            && head[..i]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    });
+    let start = match scheme_end {
+        Some(i) => i + 3,
+        None if head.starts_with("//") => 2,
+        None => 0,
+    };
+    match head[start..].rfind('@') {
+        Some(at) => format!("{}***@{}", &url[..start], &url[start + at + 1..]),
+        None => url.to_string(),
+    }
+}
 const MAX_AGE_HOURS_LIMIT: f64 = 720.0;
 /// `--max-age-hours -1`: read only Keenable's stored copy, never the live page.
 pub const STORED_COPY_ONLY: f64 = -1.0;
@@ -1203,6 +1274,74 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_query_is_refused_and_any_other_kept_as_given() {
+        for q in ["", " ", "\t\n"] {
+            assert!(parse_query(q).unwrap_err().contains("empty"), "{q:?}");
+        }
+        assert_eq!(parse_query(" rust ").unwrap(), " rust ");
+        assert_eq!(parse_query("-").unwrap(), "-");
+    }
+
+    #[test]
+    fn only_absolute_http_urls_are_fetch_urls() {
+        for ok in [
+            "https://example.com",
+            "http://a.b/c?d#e",
+            "HTTPS://EXAMPLE.COM/x",
+        ] {
+            assert_eq!(check_fetch_url(ok), Ok(()), "{ok}");
+        }
+        let err = |u: &str| check_fetch_url(u).unwrap_err();
+        assert!(err("example.com/page").contains("did you mean https://example.com/page?"));
+        assert!(err("not-a-url").contains("not a valid URL"));
+        // A suggestion only when it would itself be a URL.
+        assert!(!err("not a host.com").contains("did you mean"));
+        assert!(
+            err("ftp://example.com").contains("\"ftp://example.com\" is not an http or https URL")
+        );
+        assert!(err("mailto:a@b.c").contains("not an http or https URL"));
+        assert!(err("https://").contains("not a valid URL"));
+        assert!(err("-").contains("not"));
+    }
+
+    #[test]
+    fn credentials_never_appear_in_url_errors() {
+        for (url, shown) in [
+            (
+                "ftp://alice:secret@example.com/f",
+                "ftp://***@example.com/f",
+            ),
+            ("alice:secret@example.com/f", "***@example.com/f"),
+            (
+                "https://alice:secret@exa mple.com",
+                "https://***@exa mple.com",
+            ),
+            ("//alice:secret@example.com/file", "//***@example.com/file"),
+            (
+                "alice:secret@example.com/archive/https://mirror.example",
+                "***@example.com/archive/https://mirror.example",
+            ),
+            (
+                "//alice:secret@example.com/?next=https://example.org",
+                "//***@example.com/?next=https://example.org",
+            ),
+            (
+                "//alice:secret@example.com/archive/https://mirror.example",
+                "//***@example.com/archive/https://mirror.example",
+            ),
+            (
+                "ftp://alice:secret@example.com/#x://y@z",
+                "ftp://***@example.com/#x://y@z",
+            ),
+            ("alice:sec/ret@example.com", "***@example.com"),
+        ] {
+            let msg = check_fetch_url(url).unwrap_err();
+            assert!(!msg.contains("secret") && !msg.contains("alice"), "{msg}");
+            assert!(msg.contains(shown), "{msg}");
+        }
+    }
 
     #[test]
     fn credits_remaining_line_shows_the_balance_only_when_sent() {

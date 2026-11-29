@@ -40,6 +40,12 @@ that heading into the version number.
 - Network hints name the host the CLI actually called: with
   `KEENABLE_API_URL` set, "Couldn't connect to …" and "add … to NO_PROXY" name
   that host instead of `api.keenable.ai` (#176).
+- **Breaking:** `keenable search` with an empty (or whitespace-only) query,
+  and `keenable fetch` with an argument or stdin line that is not an absolute
+  `http(s)` URL, are usage errors (exit 2, message on stderr, nothing on
+  stdout) before any request, instead of a round trip that the server rejects
+  with exit 8 and a YAML error on stdout. `example.com/page` gets a
+  `did you mean https://example.com/page?` hint (#177).
 
 ## 0.8.0 - 2026-11-29
 
