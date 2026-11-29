@@ -10,6 +10,8 @@ import subprocess
 
 import pytest
 
+pytestmark = pytest.mark.offline
+
 SUBCOMMAND_PAGES = (
     "keenable-search.1",
     "keenable-fetch.1",
