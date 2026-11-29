@@ -179,3 +179,15 @@ def test_top_level_help_mentions_docs(kn_fresh):
     assert res.code == 0
     assert "--print" in res.out
     assert "keenable docs errors invalid_api_key" in res.out
+
+
+@linux_only
+def test_print_with_a_terminal_on_stdout_prints_without_opening(kn_fresh, tmp_path):
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    _fake_openers(bin_dir)
+    code, out, err = _run_with_terminal_stdout(kn_fresh, bin_dir, "docs", "fetch", "--print")
+    assert code == 0, err
+    assert out.strip() == f"{DOCS}/cli#fetch"
+    assert err == ""
+    assert not (bin_dir / "opened").exists(), "a browser launcher ran"
