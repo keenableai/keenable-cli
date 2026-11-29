@@ -10,6 +10,10 @@ that heading into the version number.
 
 ## Unreleased
 
+- `keenable fetch --live` is back as a deprecated alias of `--max-age-hours 0`.
+  It prints a warning on stderr; `--live` with `--max-age-hours` exits 2 (#148).
+- **Breaking:** an invalid `keenable search --mode` exits 2 (a usage error)
+  instead of 1, and `--help` lists the values (#148).
 - `keenable search -` reads the query from stdin, and a `-` among the
   `keenable fetch` URLs is replaced by the URLs read from stdin, one per line
   (blank lines and `#` comments skipped). Empty input, more than 20 URLs in
