@@ -37,6 +37,9 @@ that heading into the version number.
   that updates it, without installing anything. `--json` prints the same as
   one line of JSON on stdout. It exits 0 whether or not an update exists, and
   7 when the latest version can't be fetched from GitHub.
+- Network hints name the host the CLI actually called: with
+  `KEENABLE_API_URL` set, "Couldn't connect to …" and "add … to NO_PROXY" name
+  that host instead of `api.keenable.ai` (#176).
 
 ## 0.8.0 - 2026-11-29
 
