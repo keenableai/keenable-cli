@@ -6,8 +6,8 @@
 #   gh api -X POST repos/keenableai/keenable-cli/rulesets --input .github/rulesets/keep-release-branches.json
 # The live check sees which rules apply, not who may bypass them: reading a
 # ruleset's bypass_actors needs admin rights, so keep that list empty by review.
-# A line that deletes some other branch (not release/*) carries the marker
-# `release-branches-kept: other-branch` in a comment, which the static check skips.
+# The one exception is the Homebrew tap's formula branch: tools/release-tap-pr.sh
+# (and its test) may delete it on a line marked `release-branches-kept: other-branch`.
 # CHECK_PATHS (default "tools .github") is what the static check scans;
 # tools/test-check-release-branches-kept.sh points it at fixtures.
 set -euo pipefail
@@ -31,19 +31,62 @@ patterns=(
 pattern=$(IFS='|'; echo "${patterns[*]}")
 
 read -r -a paths <<<"${CHECK_PATHS:-tools .github}"
-rc=0
-hits=$(grep -rnE --exclude=check-release-branches-kept.sh --exclude=test-check-release-branches-kept.sh \
-  -e "$pattern" "${paths[@]}") || rc=$?
-if [ "$rc" = 0 ]; then
-  hits=$(printf '%s\n' "$hits" | grep -v 'release-branches-kept: other-branch' || true)
-  [ -n "$hits" ] || rc=1
+
+# One logical command per output line, as file:line:text: a line ending in a
+# backslash is joined with the next, so a command split across lines is
+# matched whole and reported at its first line.
+logical_lines() {
+  local files rc=0
+  files=$(find "${paths[@]}" -type f ! -name check-release-branches-kept.sh \
+    ! -name test-check-release-branches-kept.sh) || return 2
+  [ -n "$files" ] || return 0
+  # shellcheck disable=SC2086 # tooling paths contain no spaces
+  awk '
+    FNR == 1 && buf != "" { print prev ":" start ":" buf; buf = "" }
+    {
+      if (buf == "") start = FNR
+      line = $0
+      if (sub(/\\$/, "", line)) { buf = buf line " "; prev = FILENAME; next }
+      print FILENAME ":" start ":" buf line
+      buf = ""
+    }
+    END { if (buf != "") print prev ":" start ":" buf }
+  ' $files || rc=$?
+  return "$rc"
+}
+
+# The one allowed deletion: the Homebrew tap's formula branch, merged by
+# tools/release-tap-pr.sh (and expected by its test). Only those two files may
+# carry the marker, and only on a command aimed at the tap.
+allowed() {
+  case $1 in
+    */tools/release-tap-pr.sh:* | tools/release-tap-pr.sh:* | */tools/test-release-tap-pr.sh:* | tools/test-release-tap-pr.sh:*) ;;
+    *) return 1 ;;
+  esac
+  case $1 in *'release-branches-kept: other-branch'*) ;; *) return 1 ;; esac
+  case $1 in *'--repo "$tap"'* | *'--repo keenableai/homebrew-tap'*) return 0 ;; esac
+  return 1
+}
+
+scan_rc=0
+lines=$(logical_lines) || scan_rc=$?
+if [ "$scan_rc" != 0 ]; then
+  err "could not scan ${paths[*]} (exit $scan_rc)"
+else
+  rc=0
+  hits=$(printf '%s\n' "$lines" | grep -E -e "$pattern") || rc=$?
+  case $rc in
+    0)
+      bad=""
+      while IFS= read -r hit; do
+        allowed "$hit" || bad+="$hit"$'\n'
+      done <<<"$hits"
+      [ -z "$bad" ] || err "tooling deletes branches; release branches must be kept:
+${bad%$'\n'}" ;;
+    1) ;;
+    *) err "could not scan ${paths[*]} (grep exit $rc)" ;;
+  esac
 fi
-case $rc in
-  0) err "tooling deletes branches; release branches must be kept:
-$hits" ;;
-  1) ;;
-  *) err "could not scan ${paths[*]} (grep exit $rc)" ;;
-esac
 
 if [ "${1:-}" = "--live" ]; then
   # Rules that apply to a release branch name, from every active ruleset (repo
@@ -54,7 +97,9 @@ if [ "${1:-}" = "--live" ]; then
     case $ref in release/*) refs+=("$ref") ;; esac
   done
   for ref in "${refs[@]}"; do
-    rules=$(gh api "repos/$repo/rules/branches/$ref" --jq '[.[].type] | join(",")')
+    # --paginate: the endpoint returns 30 rules a page, and the deletion rule
+    # may be on any page; --jq then prints each page's rule types.
+    rules=$(gh api --paginate "repos/$repo/rules/branches/$ref" --jq '.[].type' | paste -sd, -)
     case ",$rules," in
       *,deletion,*) ;;
       *) err "GitHub does not block deleting $ref in $repo (rules: ${rules:-none}). Ask an admin to run:
