@@ -692,19 +692,11 @@ async fn run_monitors(action: MonitorsAction, human: bool, api_key: Option<&str>
                 .as_object()
                 .is_some_and(|b| b.is_empty())
             {
-                use clap::CommandFactory;
-                let mut cli = Cli::command();
-                cli.build();
-                let update = cli
-                    .find_subcommand_mut("monitors")
-                    .and_then(|c| c.find_subcommand_mut("update"))
-                    .expect("monitors update is a subcommand");
-                update
-                    .error(
-                        clap::error::ErrorKind::MissingRequiredArgument,
-                        "nothing to change: pass at least one flag (see `keenable monitors update --help`)",
-                    )
-                    .exit();
+                exit_usage_error(
+                    &["monitors", "update"],
+                    clap::error::ErrorKind::MissingRequiredArgument,
+                    "nothing to change: pass at least one flag (see `keenable monitors update --help`)",
+                );
             }
             (m::update_call(&id, &fields), View::Monitor)
         }
@@ -734,7 +726,7 @@ async fn run_monitors(action: MonitorsAction, human: bool, api_key: Option<&str>
 
 /// Exit 2 with clap's usage-error output for the subcommand at `path`, for
 /// argument checks clap can't express.
-fn exit_usage_error(path: &[&str], msg: &str) -> ! {
+fn exit_usage_error(path: &[&str], kind: clap::error::ErrorKind, msg: &str) -> ! {
     use clap::CommandFactory;
     let mut cmd = Cli::command();
     cmd.build();
@@ -744,7 +736,7 @@ fn exit_usage_error(path: &[&str], msg: &str) -> ! {
             .find_subcommand_mut(name)
             .expect("path names a subcommand");
     }
-    sub.error(clap::error::ErrorKind::InvalidValue, msg).exit()
+    sub.error(kind, msg).exit()
 }
 
 /// Fail fast on an invalid `KEENABLE_API_URL` before any command talks to
@@ -897,7 +889,7 @@ async fn run() {
         Commands::Docs { topic, code, print } => {
             match commands::docs::resolve(topic, code.as_deref()) {
                 Ok(target) => commands::docs::docs(target, print),
-                Err(msg) => exit_usage_error(&["docs"], &msg),
+                Err(msg) => exit_usage_error(&["docs"], clap::error::ErrorKind::InvalidValue, &msg),
             }
         }
         Commands::Update => {

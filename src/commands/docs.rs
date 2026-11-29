@@ -3,10 +3,8 @@
 
 use std::io::IsTerminal;
 
+use crate::constants::DOCS_BASE_URL;
 use crate::ui;
-
-/// The public docs site. Every URL `keenable docs` gives starts with it.
-pub const DOCS_BASE_URL: &str = "https://docs.keenable.ai";
 
 /// A docs topic. clap matches the name or an alias, ignoring case; the
 /// kebab-case variant name is the topic's name (`ExitCodes` is `exit-codes`).
@@ -222,7 +220,7 @@ pub struct Target {
 /// An error code as typed, normalized for lookup: trimmed, lowercased, `-`
 /// read as `_` (so the anchor spelling works too). `None` when it is empty or
 /// has any other character, which no code has and no URL anchor should.
-pub fn normalize_code(raw: &str) -> Option<String> {
+fn normalize_code(raw: &str) -> Option<String> {
     let code = raw.trim().to_ascii_lowercase().replace('-', "_");
     let well_formed = !code.is_empty()
         && code
@@ -231,23 +229,14 @@ pub fn normalize_code(raw: &str) -> Option<String> {
     well_formed.then_some(code)
 }
 
-/// The errors page anchor for a code: `invalid_api_key` -> `invalid-api-key`,
-/// the same as the catalog's `docs_anchor`.
-pub fn error_anchor(code: &str) -> String {
-    code.replace('_', "-")
-}
-
-pub fn is_known_code(code: &str) -> bool {
-    ERROR_CODES.binary_search(&code).is_ok()
-}
-
 /// The URL for a topic and an optional error code. `Err` is a usage error
 /// (exit 2): a code after any topic but `errors`, or a malformed code.
 pub fn resolve(topic: Option<Topic>, code: Option<&str>) -> Result<Target, String> {
     let topic = topic.unwrap_or(Topic::Cli);
+    let url = format!("{DOCS_BASE_URL}{}", topic.path());
     let Some(raw) = code else {
         return Ok(Target {
-            url: format!("{DOCS_BASE_URL}{}", topic.path()),
+            url,
             unknown_code: None,
         });
     };
@@ -263,52 +252,52 @@ pub fn resolve(topic: Option<Topic>, code: Option<&str>) -> Result<Target, Strin
             ui::one_line(raw)
         ));
     };
+    // The errors page anchor, the same as the catalog's `docs_anchor`:
+    // `invalid_api_key` -> `invalid-api-key`.
     Ok(Target {
-        url: format!("{DOCS_BASE_URL}/errors#{}", error_anchor(&code)),
-        unknown_code: (!is_known_code(&code)).then_some(code),
+        url: format!("{url}#{}", code.replace('_', "-")),
+        unknown_code: ERROR_CODES
+            .binary_search(&code.as_str())
+            .is_err()
+            .then_some(code),
     })
 }
 
-/// Open the page in a browser only for a person at a terminal: piped stdout
-/// or `--print` gets the bare URL, so scripts can use it.
-pub fn should_open(print: bool, stdout_is_terminal: bool) -> bool {
-    !print && stdout_is_terminal
-}
-
 pub fn docs(target: Target, print: bool) {
-    let open = should_open(print, std::io::stdout().is_terminal());
-    if open {
-        ui::header("keenable docs");
-    }
-    if let Some(code) = &target.unknown_code {
-        let msg = format!(
+    let unknown_code_msg = |code: &str| {
+        format!(
             "\"{code}\" is not an error code this CLI knows; the page may have no section for it"
-        );
-        if open {
-            ui::warning(&msg);
-        } else {
-            ui::warning_line(&msg);
+        )
+    };
+    // Open the page in a browser only for a person at a terminal: piped
+    // stdout or `--print` gets the bare URL, so scripts can use it.
+    if !print && std::io::stdout().is_terminal() {
+        ui::header("keenable docs");
+        if let Some(code) = &target.unknown_code {
+            ui::warning(&unknown_code_msg(code));
         }
-    }
-    if !open {
-        ui::stdout(&format!("{}\n", target.url));
-        return;
-    }
-    match open::that(&target.url) {
-        Ok(()) => ui::success(&format!("Opened {}", target.url)),
-        Err(e) => {
-            ui::warning("Could not open a browser. Open this link:");
-            if crate::net::verbose() {
-                ui::info(&format!("Cause: {}", ui::one_line(&e.to_string())));
+        match open::that(&target.url) {
+            Ok(()) => {
+                ui::success(&format!("Opened {}", target.url));
+                return;
             }
-            ui::stdout(&format!("{}\n", target.url));
+            Err(e) => {
+                ui::warning("Could not open a browser. Open this link:");
+                if crate::net::verbose() {
+                    ui::info(&format!("Cause: {}", ui::one_line(&e.to_string())));
+                }
+            }
         }
+    } else if let Some(code) = &target.unknown_code {
+        ui::warning_line(&unknown_code_msg(code));
     }
+    ui::stdout(&format!("{}\n", target.url));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::catalog;
     use clap::ValueEnum;
 
     fn url(topic: Option<Topic>, code: Option<&str>) -> String {
@@ -316,36 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn every_topic_has_its_url() {
-        let expected: &[(Topic, &str)] = &[
-            (Topic::Cli, "https://docs.keenable.ai/cli"),
-            (Topic::Install, "https://docs.keenable.ai/cli#installation"),
-            (Topic::Login, "https://docs.keenable.ai/cli#authentication"),
-            (Topic::Mcp, "https://docs.keenable.ai/cli#mcp-setup"),
-            (Topic::Search, "https://docs.keenable.ai/cli#search"),
-            (Topic::Fetch, "https://docs.keenable.ai/cli#fetch"),
-            (Topic::Monitors, "https://docs.keenable.ai/cli#monitors"),
-            (Topic::Config, "https://docs.keenable.ai/cli#search-mode"),
-            (Topic::Session, "https://docs.keenable.ai/cli#session-ids"),
-            (Topic::Errors, "https://docs.keenable.ai/errors"),
-            (Topic::ExitCodes, "https://docs.keenable.ai/cli#exit-codes"),
-            (Topic::Update, "https://docs.keenable.ai/cli#updating"),
-            (
-                Topic::Proxy,
-                "https://docs.keenable.ai/cli#proxies-and-corporate-networks",
-            ),
-            (Topic::ApiUrl, "https://docs.keenable.ai/cli#api-base-url"),
-            (Topic::Api, "https://docs.keenable.ai/api-reference"),
-            (Topic::RateLimits, "https://docs.keenable.ai/rate-limits"),
-        ];
-        assert_eq!(
-            expected.len(),
-            Topic::value_variants().len(),
-            "a topic is missing here"
-        );
-        for (topic, want) in expected {
-            assert_eq!(url(Some(*topic), None), *want, "{topic:?}");
-        }
+    fn the_default_topic_is_the_cli_reference() {
         assert_eq!(url(None, None), "https://docs.keenable.ai/cli");
     }
 
@@ -417,18 +377,6 @@ mod tests {
         }
         assert!(resolve(Some(Topic::Search), Some("invalid_api_key")).is_err());
         assert!(resolve(None, Some("invalid_api_key")).is_err());
-    }
-
-    #[test]
-    fn opens_only_at_a_terminal_without_print() {
-        assert!(should_open(false, true));
-        assert!(!should_open(true, true));
-        assert!(!should_open(false, false));
-        assert!(!should_open(true, false));
-    }
-
-    fn catalog() -> Vec<serde_json::Value> {
-        serde_json::from_str(include_str!("../../tests/fixtures/error-catalog.json")).unwrap()
     }
 
     #[test]

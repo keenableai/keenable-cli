@@ -1,8 +1,8 @@
 """`keenable docs [TOPIC] [CODE]`: offline, no API call, no key.
 
 Under pytest stdout is a pipe, so the command never opens a browser: it prints
-the URL. The terminal path (open the browser, `Opened <url>`) is covered by the
-Rust unit test `should_open`.
+the URL. The terminal path (open the browser, `Opened <url>`) is not covered
+here: it needs a terminal on stdout.
 """
 
 import os
