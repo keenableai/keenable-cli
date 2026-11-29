@@ -277,11 +277,11 @@ pub fn docs(target: Target, print: bool) {
 
 /// Opens the page with `opener` when `open_browser`, reporting on stderr.
 /// Returns the URL when it belongs on stdout: not opening, or opening failed.
-fn open_or_print<'a>(
-    target: &'a Target,
+fn open_or_print(
+    target: &Target,
     open_browser: bool,
     opener: impl FnOnce(&str) -> std::io::Result<()>,
-) -> Option<&'a str> {
+) -> Option<&str> {
     let unknown_code_msg = target.unknown_code.as_ref().map(|code| {
         format!(
             "\"{code}\" is not an error code this CLI knows; the page may have no section for it"

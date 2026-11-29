@@ -7,11 +7,15 @@ that fails) runs with a pseudo-terminal on stdout and a fake launcher, on Linux.
 
 import os
 import stat
+import subprocess
 import sys
 
 import pytest
 
 pytestmark = pytest.mark.offline
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="fake launchers are for Linux"
+)
 
 DOCS = "https://docs.keenable.ai"
 
@@ -62,8 +66,7 @@ def _fake_openers(directory, exit_code: int = 0) -> None:
 
 def _run_with_terminal_stdout(kn_fresh, bin_dir, *args):
     """Run keenable with a pseudo-terminal as stdout; returns (code, stdout, stderr)."""
-    import pty
-    import subprocess
+    import pty  # POSIX only
 
     leader, follower = pty.openpty()
     try:
@@ -91,7 +94,7 @@ def _run_with_terminal_stdout(kn_fresh, bin_dir, *args):
     return proc.returncode, out.decode(), proc.stderr.decode()
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="fake launchers are for Linux")
+@linux_only
 def test_terminal_stdout_opens_the_page(kn_fresh, tmp_path):
     bin_dir = tmp_path / "fake-bin"
     bin_dir.mkdir()
@@ -103,7 +106,7 @@ def test_terminal_stdout_opens_the_page(kn_fresh, tmp_path):
     assert f"Opened {DOCS}/cli#fetch" in err
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="fake launchers are for Linux")
+@linux_only
 def test_terminal_stdout_prints_the_url_when_no_browser_opens(kn_fresh, tmp_path):
     bin_dir = tmp_path / "fake-bin"
     bin_dir.mkdir()
