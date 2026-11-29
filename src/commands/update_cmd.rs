@@ -83,15 +83,17 @@ fn print_report(report: &CheckReport) {
         }
     ));
     // The command is printed either way, as the help text and docs promise
-    // (`--json` always has `update_command` too).
-    let command = report.install_method.update_command();
-    match (report.install_method, report.update_available) {
-        (InstallMethod::Other, _) => ui::hint(&format!(
-            "This binary can't self-update. Reinstall with: {command}"
-        )),
-        (_, true) => ui::hint(&format!("Run: {command}")),
-        (_, false) => ui::hint(&format!("Update with: {command}")),
-    }
+    // (`--json` always has `update_command` too), on a line of its own and
+    // never wrapped, so it can be copied whole.
+    ui::hint(match (report.install_method, report.update_available) {
+        (InstallMethod::Other, _) => {
+            "This binary can't update itself. The installer puts the latest release in its own \
+             install directory (not over this copy). Reinstall with:"
+        }
+        (_, true) => "Run:",
+        (_, false) => "Update with:",
+    });
+    eprintln!("    {}", report.install_method.update_command());
     eprintln!();
 }
 

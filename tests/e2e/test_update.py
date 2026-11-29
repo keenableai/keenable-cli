@@ -27,8 +27,9 @@ def test_update_without_receipt_fails_with_hint(kn_fresh, tmp_path, monkeypatch)
 
 # `keenable update --check` asks the GitHub releases API for the latest
 # version. GitHub limits unauthenticated calls per IP address (60 an hour),
-# which shared CI runners can exhaust; the CLI then exits 7, and these tests
-# skip rather than fail on GitHub's limit.
+# which shared CI runners can exhaust. Only that limit (the CLI's rate-limit
+# hint) skips these tests: any other exit 7, such as a wrong release URL or
+# an unreadable tag, fails them.
 CHECK_KEYS = ["current", "latest", "update_available", "install_method", "update_command"]
 
 
@@ -46,8 +47,9 @@ def _fingerprint(path: str) -> tuple:
 
 def _check_or_skip(kn_fresh, *args):
     res = kn_fresh("update", "--check", *args, key=False)
-    if res.code == 7:
-        pytest.skip(f"GitHub releases API unreachable or rate limited: {res.err.strip()}")
+    text = " ".join((res.out + res.err).split())
+    if res.code == 7 and "limits how often one IP address can call its API" in text:
+        pytest.skip(f"GitHub rate limit: {res.err.strip()}")
     return res
 
 

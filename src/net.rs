@@ -251,12 +251,23 @@ fn roots() -> Result<&'static Roots, CertFileError> {
     ROOTS.get_or_init(load_roots).as_ref().map_err(Clone::clone)
 }
 
-/// A reqwest builder that trusts the bundled roots plus the OS store and
-/// SSL_CERT_FILE / SSL_CERT_DIR. Proxy env vars are honored by reqwest itself.
+/// A reqwest builder for the Keenable API that trusts the bundled roots plus
+/// the OS store and SSL_CERT_FILE / SSL_CERT_DIR. Proxy env vars are honored
+/// by reqwest itself.
 pub fn client_builder() -> Result<reqwest::ClientBuilder, CertFileError> {
+    builder(None)
+}
+
+/// `client_builder` for requests to `url` outside the Keenable API: `-v`
+/// reports the proxy for `url`, and never reads `KEENABLE_API_URL`.
+pub fn client_builder_for(url: &str) -> Result<reqwest::ClientBuilder, CertFileError> {
+    builder(Some(url))
+}
+
+fn builder(target: Option<&str>) -> Result<reqwest::ClientBuilder, CertFileError> {
     let roots = roots()?;
     if verbose() {
-        REPORTED.call_once(|| report(roots));
+        REPORTED.call_once(|| report(roots, target));
     }
     let mut builder = reqwest::Client::builder().redirect(redirect_policy());
     for cert in &roots.certs {
@@ -300,8 +311,13 @@ fn redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
-fn report(roots: &Roots) {
-    match proxy_for_api() {
+/// `-v`: the proxy for `target` (None: the Keenable API) and the trusted CAs.
+fn report(roots: &Roots, target: Option<&str>) {
+    let proxy = match target {
+        Some(url) => proxy_for(url),
+        None => proxy_for_api(),
+    };
+    match proxy {
         Some(p) => ui::info(&format!("Proxy: {} (from {})", p.url, p.source)),
         None => ui::info("Proxy: none (direct connection)"),
     }

@@ -61,6 +61,8 @@ fn installer_command() -> &'static str {
     }
 }
 
+/// Command to suggest when `keenable update` can't run: brew for a
+/// Homebrew install, else the installer one-liner.
 pub fn install_hint() -> String {
     if is_homebrew_install() {
         InstallMethod::Homebrew
@@ -157,10 +159,16 @@ enum FetchFailure {
     CertFile(crate::net::CertFileError),
     /// No HTTP answer, or an unreadable body.
     Transport(reqwest::Error),
-    /// GitHub answered with a non-2xx status.
-    Status(reqwest::StatusCode),
-    /// The latest release has no usable `tag_name`.
+    /// GitHub answered with a non-2xx status; `rate_limited` when it says
+    /// so (429, or 403 with `x-ratelimit-remaining: 0`).
+    Status {
+        status: reqwest::StatusCode,
+        rate_limited: bool,
+    },
+    /// The latest release has no `tag_name`.
     NoTag,
+    /// `tag_name` is not a version this CLI can compare (e.g. "nightly").
+    BadTag(String),
 }
 
 /// The latest release's notes. GitHub resolves `releases/latest` itself, so
@@ -172,7 +180,7 @@ pub fn release_notes_url() -> String {
 
 /// The tag of the latest GitHub release at `url`, without its `v`.
 async fn fetch_tag(url: &str) -> Result<String, FetchFailure> {
-    let client = crate::net::client_builder()
+    let client = crate::net::client_builder_for(url)
         .map_err(FetchFailure::CertFile)?
         .user_agent("keenable-cli")
         .build()
@@ -185,15 +193,24 @@ async fn fetch_tag(url: &str) -> Result<String, FetchFailure> {
         .map_err(FetchFailure::Transport)?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(FetchFailure::Status(status));
+        let out_of_calls = resp
+            .headers()
+            .get("x-ratelimit-remaining")
+            .is_some_and(|v| v.as_bytes() == b"0");
+        return Err(FetchFailure::Status {
+            status,
+            rate_limited: status.as_u16() == 429 || (status.as_u16() == 403 && out_of_calls),
+        });
     }
     let data: serde_json::Value = resp.json().await.map_err(FetchFailure::Transport)?;
-    let tag = data["tag_name"]
-        .as_str()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .ok_or(FetchFailure::NoTag)?;
-    Ok(tag.strip_prefix('v').unwrap_or(tag).to_string())
+    let tag = data["tag_name"].as_str().ok_or(FetchFailure::NoTag)?.trim();
+    let version = tag.strip_prefix('v').unwrap_or(tag);
+    // Only a comparable version counts: anything else would read as "up to
+    // date" and go into the notification cache.
+    if parse_version(version).is_none() {
+        return Err(FetchFailure::BadTag(tag.to_string()));
+    }
+    Ok(version.to_string())
 }
 
 /// An HTTP error or unusable answer from the GitHub releases API. It counts
@@ -215,8 +232,11 @@ pub async fn fetch_latest_release() -> Result<String, ApiError> {
     fetch_tag(&url).await.map_err(|failure| match failure {
         FetchFailure::CertFile(e) => e.into(),
         FetchFailure::Transport(e) => ApiError::from_transport_at(&e, &url),
-        FetchFailure::Status(status) => {
-            let hint = if matches!(status.as_u16(), 403 | 429) {
+        FetchFailure::Status {
+            status,
+            rate_limited,
+        } => {
+            let hint = if rate_limited {
                 "GitHub limits how often one IP address can call its API. Retry later.".into()
             } else {
                 releases_hint()
@@ -229,6 +249,13 @@ pub async fn fetch_latest_release() -> Result<String, ApiError> {
         FetchFailure::NoTag => {
             github_error("the latest release has no tag_name".into(), releases_hint())
         }
+        FetchFailure::BadTag(tag) => github_error(
+            format!(
+                "the latest release's tag {:?} is not a version",
+                crate::ui::one_line(&tag)
+            ),
+            releases_hint(),
+        ),
     })
 }
 
