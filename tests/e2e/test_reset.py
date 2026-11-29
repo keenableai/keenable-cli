@@ -122,6 +122,7 @@ def test_reset_without_yes_non_tty_exits(mcp):
     assert "--yes" in res.err or "not a terminal" in res.err.lower()
 
 
+@pytest.mark.offline
 def test_keenable_yes_resets_without_a_terminal(mcp):
     """KEENABLE_YES acts as --yes for reset too."""
     home = Path(mcp.home)
@@ -133,6 +134,7 @@ def test_keenable_yes_resets_without_a_terminal(mcp):
     assert "keenable" not in read_json(cursor_cfg(home)).get("mcpServers", {})
 
 
+@pytest.mark.offline
 def test_reset_without_keenable_yes_non_tty_names_it_in_the_hint(mcp):
     home = Path(mcp.home)
     (home / ".cursor").mkdir()

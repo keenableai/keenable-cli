@@ -126,11 +126,12 @@ def test_keenable_non_interactive_makes_login_print_the_code(kn_fresh):
     assert data["next_step"][:3] == ["keenable", "login", "--complete"], data
 
 
-def test_keenable_non_interactive_reports_a_bad_api_url_as_json(kn_fresh):
+@pytest.mark.offline
+def test_keenable_non_interactive_reports_a_bad_api_url_as_json(kn_offline):
     """Offline: under KEENABLE_NON_INTERACTIVE a plain `login` fails like
     --non-interactive, with one JSON line (the interactive flow prints no
     JSON)."""
-    res = kn_fresh(
+    res = kn_offline(
         "login", key=False,
         env={"KEENABLE_NON_INTERACTIVE": "true",
              "KEENABLE_API_URL": "http://api.keenable.example"},

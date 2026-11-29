@@ -266,6 +266,7 @@ def test_configure_without_yes_non_tty_exits(mcp):
 # ── KEENABLE_YES (headless agents, CI) ──────────────────────────────
 
 
+@pytest.mark.offline
 @pytest.mark.parametrize("value", ["1", "TRUE", "yes", "On"])
 def test_keenable_yes_configures_without_a_terminal(mcp, value):
     """KEENABLE_YES acts as --yes: with stdin not a terminal, every detected
@@ -282,6 +283,7 @@ def test_keenable_yes_configures_without_a_terminal(mcp, value):
     assert "warning:" not in res.err
 
 
+@pytest.mark.offline
 @pytest.mark.parametrize("value,warns", [("0", False), ("", False), ("maybe", True)])
 def test_keenable_yes_off_still_refuses_without_a_terminal(mcp, value, warns):
     """Off, empty or unrecognized: still the non-terminal refusal (it writes
