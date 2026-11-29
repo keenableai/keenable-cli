@@ -18,7 +18,6 @@ that heading into the version number.
   `--mode`). The report goes to stdout; `--json` prints it as one line of
   JSON. Without a key it says so and exits 0, naming any other API address
   that has a saved key; a rejected key exits 3, a network failure 7.
-
 - Rate-limit and out-of-credits errors say what to do next. A wait of a
   minute or more reads as minutes and hours, with the exact seconds after it:
   `Retry after 10m 22s (622s)`, `Retry after 1h 2m (3720s)` (under a minute
