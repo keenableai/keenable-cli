@@ -5,7 +5,7 @@ use crate::api::{
     ApiError, CAUSE_SEPARATOR, api_key_client, api_url, bare_client, handle_response,
 };
 use crate::config;
-use crate::constants::SEARCH_MODES;
+use crate::constants::{LEGACY_STANDARD_MODE, SEARCH_MODES};
 use crate::daemon::{self, DaemonRequest};
 use crate::filter::Shape;
 use crate::net;
@@ -82,6 +82,19 @@ impl Moderation {
 /// which counts as not given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModerationFlag(pub Option<Moderation>);
+
+/// `--mode` values: the search modes, plus the legacy "standard" (sent as
+/// "realtime"), which is accepted but not listed in `--help`.
+pub fn mode_value_parser() -> clap::builder::PossibleValuesParser {
+    use clap::builder::{PossibleValue, PossibleValuesParser};
+    PossibleValuesParser::new(
+        SEARCH_MODES
+            .iter()
+            .copied()
+            .map(PossibleValue::new)
+            .chain([PossibleValue::new(LEGACY_STANDARD_MODE).hide(true)]),
+    )
+}
 
 /// Parses `--moderation`: `moderate` or `strict` (any case, surrounding
 /// spaces ignored), or an empty value for no moderation.
@@ -657,7 +670,7 @@ fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
 /// values — they would otherwise pass straight through to the server.
 fn config_mode(cfg: &Value, key: &str) -> Option<String> {
     let m = cfg[key].as_str()?;
-    if SEARCH_MODES.contains(&m) || m == "standard" {
+    if SEARCH_MODES.contains(&m) || m == LEGACY_STANDARD_MODE {
         Some(m.to_string())
     } else {
         ui::warning(&format!(
@@ -717,27 +730,9 @@ pub async fn search(
     output: Output,
     api_key: Option<&str>,
 ) {
-    // Validate --mode flag if provided ("standard" is a legacy alias for "realtime")
-    if let Some(m) = mode
-        && !SEARCH_MODES.contains(&m)
-        && m != "standard"
-    {
-        // Through handle_api_error, so YAML and JSON get the error object too.
-        let err = ApiError {
-            error: format!(
-                "Invalid mode \"{}\". Must be \"{}\".",
-                m,
-                SEARCH_MODES.join("\" or \"")
-            ),
-            transport_hint: Some(format!("Pass --mode {}.", SEARCH_MODES.join(" or --mode "))),
-            ..Default::default()
-        };
-        handle_api_error((err, false), output);
-    }
-
     let effective_mode = resolve_mode(mode).map(|m| {
         // Graceful fallback: "standard" → "realtime"
-        if m == "standard" {
+        if m == LEGACY_STANDARD_MODE {
             "realtime".to_string()
         } else {
             m

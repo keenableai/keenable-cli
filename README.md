@@ -84,7 +84,7 @@ keenable search "query" --json                             # Compact one-line JS
 keenable search "query" --fields title,url                 # Only these keys of each result, as JSON (next release)
 keenable search "query" --jq '.results[].url'              # Built-in jq filter: one URL per line (next release)
 echo "rust async" | keenable search -                      # Read the query from stdin (next release)
-keenable search "query" --mode realtime                    # Fastest response (default: pro, deeper retrieval)
+keenable search "query" --mode realtime                    # Fastest response (pro or realtime; default: pro, deeper retrieval)
 keenable search "query" --max-results 25                   # More results (1-50, default 10)
 keenable search "AI news" --site techcrunch.com            # Restrict to site
 keenable search "query" --exclude-domain spam.com          # Never these domains
@@ -199,6 +199,8 @@ With a key (`keenable login`, `--api-key` or `KEENABLE_API_KEY`), fetch sends on
 
 *(next release)* A `-` among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed, with blank lines and lines starting with `#` skipped (`keenable fetch https://a.com -` works). `-` can appear once, and the total after reading stdin must still be 1 to 20 URLs; anything else, or `-` when stdin is a terminal, is a usage error (exit 2) before any request. Without a key, the one-URL rule applies to the total.
 
+*(next release)* `--live` (removed in 0.6.1) is back as a deprecated alias of `--max-age-hours 0`, so scripts written for 0.6.0 keep working: it prints `warning: --live is deprecated; use --max-age-hours 0` on stderr and is left out of `--help`. Passing both `--live` and `--max-age-hours` is a usage error (exit code 2).
+
 One URL prints the page as before. Several URLs print `results`: one page or `{url, error}` per URL, in the order given; `-p` shows each in turn. A page can also carry `image`, `favicon`, `images`, `links`, `structured`, `answer_error` (why `structured` is missing) and `stale` (an older stored copy, because a fresh read failed). The command fails only when the call fails as a whole or every URL failed; then it exits with the code of the most common page error.
 
 When content is cut at the character cap, it ends with the API's truncation note and the YAML output carries `truncated: true`.
@@ -237,8 +239,8 @@ says what failed, so a script does not need to parse the output:
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Any other error: a local setup problem such as a bad `SSL_CERT_FILE`, an invalid `KEENABLE_API_URL` or an invalid `--mode` |
-| 2 | Invalid arguments (the CLI's own usage error) |
+| 1 | Any other error: a local setup problem such as a bad `SSL_CERT_FILE` or an invalid `KEENABLE_API_URL` |
+| 2 | Invalid arguments (the CLI's own usage error), such as an invalid `--mode` |
 | 3 | Authentication or permission: the key is invalid, revoked or not allowed this |
 | 4 | Rate limited: wait `retry_after` seconds (or until `rate_limit_reset`), then retry |
 | 5 | Out of credits: add credits at https://keenable.ai/console |
