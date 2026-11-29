@@ -7,6 +7,7 @@ import pytest
 
 from conftest import (
     SEARCH_QUERY,
+    assert_pretty_on_stdout,
     host_of,
     host_under,
     parse_ts,
@@ -34,11 +35,57 @@ def test_basic_search(basic_search):
 
 def test_pretty_output(kn):
     res = kn("search", "rust async", "-p")
-    assert res.code == 0
-    # Human output goes to stderr; stdout stays clean for machine output.
-    assert res.out == ""
+    # The results go to stdout (so `-p > file` keeps them); the header stays
+    # on stderr.
+    assert_pretty_on_stdout(res)
     assert "keenable search" in res.err
-    assert "http" in res.err
+    urls = re.findall(r"https?://\S+", res.out)
+    assert urls, res.out
+    # stderr may carry hints with links of their own (a keyed run's
+    # "Credits left: N (https://keenable.ai/console)"), but never a result URL.
+    err_lines = [l for l in res.err.splitlines() if "Credits left:" not in l]
+    for url in urls:
+        assert not any(url in l for l in err_lines), f"{url} on stderr:\n{res.err}"
+
+
+def test_json_output(kn):
+    res = kn("search", "rust async", "--json")
+    assert res.code == 0, res.err
+    data = res.json()
+    assert data["query"] == "rust async"
+    assert results_of(data)
+    assert res.err == ""
+
+
+def test_json_and_yaml_carry_the_same_fields(kn):
+    yaml_data = kn("search", SEARCH_QUERY, "--max-results", "3").yaml()
+    json_data = kn("search", SEARCH_QUERY, "--max-results", "3", "--json").json()
+    assert list(json_data) == list(yaml_data)
+    for r in results_of(json_data):
+        for field in RESULT_FIELDS:
+            assert field in r, f"result missing {field}: {list(r)}"
+
+
+@pytest.mark.offline
+def test_json_conflicts_with_pretty(kn):
+    for args in (["--json", "-p"], ["--pretty", "--json"]):
+        res = kn("search", "rust async", *args, key=False)
+        assert res.code == 2, args
+        assert res.out == ""
+        assert "cannot be used with" in res.err
+
+
+def test_json_error_has_the_yaml_keys(kn):
+    yaml_res = kn("search", "rust", "--api-key", "keen_bad", key=False)
+    json_res = kn("search", "rust", "--api-key", "keen_bad", "--json", key=False)
+    assert yaml_res.code == json_res.code == 3  # authentication
+    data = json_res.json()
+    assert data["error"] == "Authentication failed"
+    assert "keenable login" in data["hint"]
+    assert set(data) == set(yaml_res.yaml())
+    # The one-line stderr summary is the same in both modes.
+    assert json_res.err.startswith("error: ")
+    assert len(json_res.err.strip().splitlines()) == 1
 
 
 def test_result_schema(basic_search):
@@ -116,10 +163,14 @@ def test_no_mode_flag_uses_server_default(kn):
     print(f"\nServer default mode: {data['mode']}")
 
 
+@pytest.mark.offline
 def test_invalid_mode(kn):
-    res = kn("search", "x", "--mode", "bogus")
-    assert res.code == 1
-    assert 'Invalid mode "bogus". Must be "realtime" or "pro".' in res.err
+    # A usage error before any request, so no key is needed.
+    res = kn("search", "x", "--mode", "bogus", key=False)
+    assert res.code == 2
+    assert res.out == ""
+    assert "invalid value 'bogus' for '--mode <MODE>'" in res.err
+    assert "[possible values: realtime, pro]" in res.err
 
 
 def test_mode_standard_legacy_alias(kn):
@@ -350,12 +401,14 @@ def test_missing_query_arg(kn):
     assert "<QUERY>" in res.err
 
 
-def test_empty_query(kn):
-    res = kn("search", "")
-    assert res.code == 8
-    data = res.yaml()
-    assert data["error"] == "Missing required parameter"
-    assert '"query" is required' in data["message"]
+@pytest.mark.offline
+@pytest.mark.parametrize("query", ["", "   ", "\t\n"])
+def test_empty_query_is_a_usage_error(kn_fresh, query):
+    # Refused before any request, even with a bad KEENABLE_API_URL.
+    res = kn_fresh("search", query, key=False, env={"KEENABLE_API_URL": "not a url"})
+    assert res.code == 2, res.err
+    assert "the search query is empty" in res.err
+    assert res.out == ""
 
 
 def test_invalid_api_key(kn):

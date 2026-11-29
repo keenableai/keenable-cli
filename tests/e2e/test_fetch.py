@@ -3,13 +3,7 @@
 import pytest
 from urllib.parse import urlparse
 
-from conftest import e2e_name
-
-
-# Body text of example.com. The page is not frozen: in Sep 2026 it dropped its
-# <h1> and reworded this paragraph (was "...for use in illustrative examples in
-# documents"). When it changes again, update this one line.
-EXAMPLE_BODY = "This domain is for use in documentation examples"
+from conftest import EXAMPLE_BODY, assert_pretty_on_stdout, e2e_name
 
 
 def test_fetch_single_url(kn):
@@ -39,7 +33,12 @@ def test_fetch_stored_copy_only_never_reads_live(kn):
     assert res.code == 8, res.out
     data = res.yaml()
     assert data["code"] == "not_stored", data
-    assert "max_age_hours 0" in data["hint"], data
+    # The CLI has no hint of its own for this 404, so the hint is the server's
+    # fix as sent. Its wording is the backend's: on 2026-11-28 it changed from
+    # "send max_age_hours 0" to "use another URL or search result", which a
+    # check on the text would treat as a CLI failure.
+    assert data["fix"], data
+    assert data["hint"] == data["fix"], data
 
 
 @pytest.mark.semantic  # asserts live LLM extraction output
@@ -70,16 +69,10 @@ def test_fetch_max_chars(kn):
     assert res.code == 0
     data = res.yaml()
     # The cap is the load-bearing assert: a stale daemon that drops
-    # `max_chars` returns the full page with exit code 0. The API used to
-    # append a ~70-character notice; it now cuts to at most `max_chars`
-    # characters ending in "..." and sets `truncated` (keenable-backend-ts#691).
-    # Accept both until that change is deployed; remove the notice branch
-    # then (keenable-cli#95). Branch on the notice, not on `truncated`: since
-    # 0.3.0 the CLI adds `truncated: true` itself when it sees the old notice.
+    # `max_chars` returns the full page with exit code 0. The API cuts to at
+    # most `max_chars` characters ending in "..." (keenable-backend-ts#691).
     content = data["content"]
     assert data["truncated"] is True
-    if "truncated to stay below 50 characters" in content:
-        return
     assert len(content) <= 50
     assert content.endswith("...")
     assert data["total_chars"] > 50
@@ -93,15 +86,63 @@ def test_fetch_max_chars_rejects_zero(kn):
 
 def test_pretty_fetch(kn):
     res = kn("fetch", "https://example.com", "-p")
-    assert res.code == 0
-    assert res.out == ""
-    assert "Example Domain" in res.err
+    assert_pretty_on_stdout(res)
+    assert "Example Domain" in res.out
+    assert EXAMPLE_BODY in res.out
+    assert "Example Domain" not in res.err
 
 
-def test_live_flag_is_gone(kn):
-    res = kn("fetch", "https://example.com", "--live")
+def test_json_fetch(kn):
+    res = kn("fetch", "https://example.com", "--json")
+    assert res.code == 0, res.err
+    data = res.json()
+    assert data["title"] == "Example Domain"
+    assert EXAMPLE_BODY in data["content"]
+    assert res.err == ""
+    assert list(data) == list(kn("fetch", "https://example.com").yaml())
+
+
+@pytest.mark.offline
+def test_json_fetch_conflicts_with_pretty(kn):
+    res = kn("fetch", "https://example.com", "--json", "-p", key=False)
     assert res.code == 2
-    assert "unexpected argument" in res.err
+    assert res.out == ""
+
+
+def test_json_fetch_error_has_the_yaml_keys(kn):
+    yaml_res = kn("fetch", "https://example.com", "--api-key", "keen_bad", key=False)
+    json_res = kn("fetch", "https://example.com", "--api-key", "keen_bad", "--json", key=False)
+    assert yaml_res.code == json_res.code == 3  # authentication
+    data = json_res.json()
+    assert data["error"] == "Authentication failed"
+    assert set(data) == set(yaml_res.yaml())
+    assert json_res.err.startswith("error: ")
+
+
+def test_live_flag_is_a_deprecated_alias(kn):
+    # Removed in 0.6.1, back as a hidden alias of --max-age-hours 0.
+    res = kn("fetch", "https://example.com", "--live")
+    assert res.code == 0
+    assert "warning: --live is deprecated; use --max-age-hours 0" in res.err
+    assert res.yaml()["title"] == "Example Domain"
+
+
+@pytest.mark.offline
+def test_live_flag_with_max_age_hours_is_a_usage_error(kn_fresh):
+    res = kn_fresh("fetch", "https://example.com", "--live", "--max-age-hours", "24", key=False)
+    assert res.code == 2
+    assert "send only --max-age-hours" in res.err
+
+
+@pytest.mark.offline
+def test_live_conflict_comes_before_the_api_url_check(kn_fresh):
+    res = kn_fresh(
+        "fetch", "-", "--live", "--max-age-hours", "0", key=False,
+        env={"KEENABLE_API_URL": "not a url"}, input="https://example.com\n",
+    )
+    assert res.code == 2, res.err
+    assert "send only --max-age-hours" in res.err
+    assert res.out == ""
 
 
 def test_multiple_urls(kn):
@@ -118,15 +159,47 @@ def test_multiple_urls(kn):
 
 def test_multiple_urls_pretty(kn):
     res = kn("fetch", "https://example.com", "https://example.org", "-p")
-    assert res.code == 0
-    assert res.out == ""
-    assert "[1/2]" in res.err and "[2/2]" in res.err
+    assert_pretty_on_stdout(res)
+    assert "[1/2]" in res.out and "[2/2]" in res.out
+    assert "keenable fetch (2 URLs)" in res.err
+
+
+def test_multiple_urls_pretty_failed_page(kn):
+    bad = "https://www.iana.org/nonexistent-xyz-12345"
+    res = kn("fetch", "https://example.com", bad, "-p")
+    assert res.code == 0, res.err
+    assert "\x1b" not in res.out
+    # `-p > file` names the failed URL under its label; details stay on stderr.
+    assert "[2/2]" in res.out
+    assert f"{bad}: failed" in res.out
+    assert bad in res.err
+
+
+def test_multiple_urls_json(kn):
+    res = kn("fetch", "https://example.com", "https://www.iana.org/nonexistent-xyz-12345", "--json")
+    assert res.code == 0, res.err
+    results = res.json()["results"]
+    assert len(results) == 2
+    assert results[0]["title"] == "Example Domain"
+    assert results[1]["error"]["status"] == 404
+    assert res.err == ""
 
 
 def test_every_url_failed(kn):
     res = kn("fetch", "https://www.iana.org/nonexistent-xyz-1", "https://www.iana.org/nonexistent-xyz-2")
     assert res.code == 6  # the most common page error: not found
     results = res.yaml()["results"]
+    assert [r["error"]["status"] for r in results] == [404, 404]
+    assert "all 2 URLs failed" in res.err
+
+
+@pytest.mark.parametrize("flags", [["--fields", "url,title"], ["--jq", ".results[].content | ascii_downcase"]])
+def test_every_url_failed_is_unfiltered_with_fields_or_jq(kn, flags):
+    res = kn("fetch", "https://www.iana.org/nonexistent-xyz-1",
+             "https://www.iana.org/nonexistent-xyz-2", *flags)
+    # The fetch's own exit code, not a jq error's 1; the errors in full.
+    assert res.code == 6, res.err
+    results = res.json()["results"]
     assert [r["error"]["status"] for r in results] == [404, 404]
     assert "all 2 URLs failed" in res.err
 
@@ -168,12 +241,42 @@ def test_fetch_schema_must_be_an_object(kn):
     assert "JSON object" in res.err
 
 
-def test_unparseable_url(kn):
-    res = kn("fetch", "not-a-url")
-    assert res.code == 8  # invalid request
-    data = res.yaml()
-    assert data["error"] == "Bad request"
-    assert "Could not parse the provided URL" in data["message"]
+# Refused before any request (exit 2), even with a bad KEENABLE_API_URL.
+@pytest.mark.offline
+@pytest.mark.parametrize("arg, why", [
+    ("not-a-url", "not a valid URL"),
+    ("example.com/page", "did you mean https://example.com/page?"),
+    ("ftp://example.com/x", "not an http or https URL"),
+])
+def test_a_non_url_is_a_usage_error(kn_fresh, arg, why):
+    res = kn_fresh("fetch", "https://example.com", arg, key=False,
+                   env={"KEENABLE_API_URL": "not a url"})
+    assert res.code == 2, res.err
+    assert why in res.err
+    assert res.out == ""
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("stdin", [False, True])
+@pytest.mark.parametrize("url, shown", [
+    ("ftp://alice:secret@example.com/file", "ftp://***@example.com/file"),
+    ("//alice:secret@example.com/file", "//***@example.com/file"),
+])
+def test_credentials_in_a_rejected_url_are_not_shown(kn_fresh, stdin, url, shown):
+    args, inp = (["-"], url + "\n") if stdin else ([url], None)
+    res = kn_fresh("fetch", *args, key=False, input=inp)
+    assert res.code == 2, res.err
+    assert shown in res.err
+    assert "secret" not in res.err and "alice" not in res.err
+
+
+@pytest.mark.offline
+def test_a_non_url_from_stdin_is_a_usage_error(kn_fresh):
+    res = kn_fresh("fetch", "-", key=False, input="https://example.com\nnot-a-url\n")
+    assert res.code == 2, res.err
+    assert '"not-a-url" is not a valid URL' in res.err
+    assert "(read from stdin)" in res.err
+    assert res.out == ""
 
 
 def test_dead_page(kn):

@@ -251,20 +251,40 @@ fn roots() -> Result<&'static Roots, CertFileError> {
     ROOTS.get_or_init(load_roots).as_ref().map_err(Clone::clone)
 }
 
-/// A reqwest builder that trusts the bundled roots plus the OS store and
-/// SSL_CERT_FILE / SSL_CERT_DIR. Proxy env vars are honored by reqwest itself.
+/// A reqwest builder for the Keenable API that trusts the bundled roots plus
+/// the OS store and SSL_CERT_FILE / SSL_CERT_DIR. Proxy env vars are honored
+/// by reqwest itself.
 pub fn client_builder() -> Result<reqwest::ClientBuilder, CertFileError> {
+    builder(None)
+}
+
+/// `client_builder` for requests to `url` outside the Keenable API: `-v`
+/// reports the proxy for `url`, and never reads `KEENABLE_API_URL`.
+pub fn client_builder_for(url: &str) -> Result<reqwest::ClientBuilder, CertFileError> {
+    builder(Some(url))
+}
+
+/// `client_builder` for a background request: `-v` reports nothing for it.
+pub fn quiet_client_builder() -> Result<reqwest::ClientBuilder, CertFileError> {
+    Ok(with_roots(roots()?))
+}
+
+fn builder(target: Option<&str>) -> Result<reqwest::ClientBuilder, CertFileError> {
     let roots = roots()?;
     if verbose() {
-        REPORTED.call_once(|| report(roots));
+        REPORTED.call_once(|| report(roots, target));
     }
+    Ok(with_roots(roots))
+}
+
+fn with_roots(roots: &Roots) -> reqwest::ClientBuilder {
     let mut builder = reqwest::Client::builder().redirect(redirect_policy());
     for cert in &roots.certs {
         if let Ok(c) = reqwest::Certificate::from_der(cert.as_ref()) {
             builder = builder.add_root_certificate(c);
         }
     }
-    Ok(builder)
+    builder
 }
 
 /// Scheme, host and port all match. reqwest only strips the standard auth
@@ -300,8 +320,13 @@ fn redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
-fn report(roots: &Roots) {
-    match proxy_for_api() {
+/// `-v`: the proxy for `target` (None: the Keenable API) and the trusted CAs.
+fn report(roots: &Roots, target: Option<&str>) {
+    let proxy = match target {
+        Some(url) => proxy_for(url),
+        None => proxy_for_api(),
+    };
+    match proxy {
         Some(p) => ui::info(&format!("Proxy: {} (from {})", p.url, p.source)),
         None => ui::info("Proxy: none (direct connection)"),
     }
@@ -323,7 +348,12 @@ pub struct ProxyInfo {
 /// The proxy reqwest will use for the Keenable API, if any. Mirrors reqwest's
 /// own lookup (env vars first, then OS settings, minus NO_PROXY).
 pub fn proxy_for_api() -> Option<ProxyInfo> {
-    let uri: http::Uri = crate::api::api_base().parse().ok()?;
+    proxy_for(crate::api::api_base())
+}
+
+/// The proxy reqwest will use for `url`, if any (see `proxy_for_api`).
+pub fn proxy_for(url: &str) -> Option<ProxyInfo> {
+    let uri: http::Uri = url.parse().ok()?;
     let intercept = hyper_util::client::proxy::matcher::Matcher::from_system().intercept(&uri)?;
     let source = proxy_env_source(|n| std::env::var(n).ok())
         .unwrap_or("system proxy settings")
@@ -394,6 +424,9 @@ pub struct FailureContext<'a> {
     pub connect: bool,
     pub proxy: Option<&'a ProxyInfo>,
     pub cert_file: Option<&'a Path>,
+    /// The host the request went to, named in the hint; None means the
+    /// Keenable API (`api.keenable.ai`).
+    pub host: Option<&'a str>,
 }
 
 const PROXY_EXAMPLE: &str = "for example HTTPS_PROXY=http://proxy.example.com:8080";
@@ -419,6 +452,7 @@ pub fn transport_hint(chain: &[String], ctx: &FailureContext) -> Option<String> 
         });
     }
 
+    let host = ctx.host.unwrap_or("api.keenable.ai");
     let via = ctx
         .proxy
         .map(|p| format!("the proxy at {} (from {})", p.url, p.source));
@@ -442,20 +476,20 @@ pub fn transport_hint(chain: &[String], ctx: &FailureContext) -> Option<String> 
 
     match (&via, ctx.timeout, connect) {
         (Some(via), true, _) => Some(format!(
-            "The request timed out through {}. Check that the proxy is reachable, or add api.keenable.ai to NO_PROXY to bypass it.",
-            via
+            "The request timed out through {}. Check that the proxy is reachable, or add {} to NO_PROXY to bypass it.",
+            via, host
         )),
         (Some(via), false, true) => Some(format!(
-            "Couldn't connect through {}. Check the proxy address, or add api.keenable.ai to NO_PROXY to bypass it.",
-            via
+            "Couldn't connect through {}. Check the proxy address, or add {} to NO_PROXY to bypass it.",
+            via, host
         )),
         (None, true, _) => Some(format!(
             "The request timed out. If your network requires a proxy, set HTTPS_PROXY ({}).",
             PROXY_EXAMPLE
         )),
         (None, false, true) => Some(format!(
-            "Couldn't connect to api.keenable.ai. If your network requires a proxy, set HTTPS_PROXY ({}).",
-            PROXY_EXAMPLE
+            "Couldn't connect to {}. If your network requires a proxy, set HTTPS_PROXY ({}).",
+            host, PROXY_EXAMPLE
         )),
         _ => None,
     }
@@ -477,15 +511,35 @@ pub struct TransportFailure {
     pub timeout: bool,
 }
 
+/// The host a failed request went to: from its URL, else from the API base
+/// (`KEENABLE_API_URL` when set), so the hint never names a host the CLI
+/// didn't call. An IPv6 address comes without URL brackets, as `NO_PROXY`
+/// expects it.
+fn request_host(url: Option<&reqwest::Url>, api_base: &str) -> String {
+    let base = reqwest::Url::parse(api_base).ok();
+    url.and_then(|u| u.host_str())
+        .or_else(|| base.as_ref()?.host_str())
+        .map(|h| h.trim_start_matches('[').trim_end_matches(']').to_string())
+        .unwrap_or_else(|| "api.keenable.ai".to_string())
+}
+
 pub fn describe(err: &reqwest::Error) -> TransportFailure {
+    describe_at(err, crate::api::api_base(), None)
+}
+
+/// `describe` for a request to `url`: the proxy is looked up for `url`, and
+/// the hint names `host`, else the host of the failed request, else of `url`.
+pub fn describe_at(err: &reqwest::Error, url: &str, host: Option<&str>) -> TransportFailure {
     let chain = error_chain(err);
-    let proxy = proxy_for_api();
+    let proxy = proxy_for(url);
     let cert_file = cert_file_path();
+    let host = host.map_or_else(|| request_host(err.url(), url), str::to_string);
     let ctx = FailureContext {
         timeout: err.is_timeout(),
         connect: err.is_connect(),
         proxy: proxy.as_ref(),
         cert_file: cert_file.as_deref(),
+        host: Some(&host),
     };
     let hint = transport_hint(&chain, &ctx);
     TransportFailure {
@@ -635,6 +689,82 @@ mod tests {
             "{hint}"
         );
         assert!(hint.contains("NO_PROXY"), "{hint}");
+    }
+
+    #[test]
+    fn connect_hints_name_another_host_when_given() {
+        let c = chain(&["client error (Connect)"]);
+        let ctx = FailureContext {
+            host: Some("api.github.com"),
+            ..Default::default()
+        };
+        let hint = transport_hint(&c, &ctx).unwrap();
+        assert!(
+            hint.starts_with("Couldn't connect to api.github.com"),
+            "{hint}"
+        );
+        let p = proxy();
+        let ctx = FailureContext {
+            proxy: Some(&p),
+            host: Some("api.github.com"),
+            ..Default::default()
+        };
+        let hint = transport_hint(&c, &ctx).unwrap();
+        assert!(hint.contains("add api.github.com to NO_PROXY"), "{hint}");
+    }
+
+    #[test]
+    fn connect_hints_name_the_host_that_was_called() {
+        let c = chain(&["client error (Connect)"]);
+        let ctx = FailureContext {
+            host: Some("127.0.0.1"),
+            ..Default::default()
+        };
+        let hint = transport_hint(&c, &ctx).unwrap();
+        assert!(hint.starts_with("Couldn't connect to 127.0.0.1."), "{hint}");
+        let p = proxy();
+        for timeout in [false, true] {
+            let ctx = FailureContext {
+                timeout,
+                proxy: Some(&p),
+                host: Some("api.staging.example"),
+                ..Default::default()
+            };
+            let hint = transport_hint(&c, &ctx).unwrap();
+            assert!(
+                hint.contains("add api.staging.example to NO_PROXY"),
+                "{hint}"
+            );
+            assert!(!hint.contains("api.keenable.ai"), "{hint}");
+        }
+    }
+
+    #[test]
+    fn the_request_url_names_the_host_else_the_api_base() {
+        let url = reqwest::Url::parse("http://127.0.0.1:9/v1/search/public").unwrap();
+        assert_eq!(
+            request_host(Some(&url), "https://api.keenable.ai"),
+            "127.0.0.1"
+        );
+        assert_eq!(request_host(None, "http://localhost:8080"), "localhost");
+        assert_eq!(
+            request_host(None, "https://api.keenable.ai"),
+            "api.keenable.ai"
+        );
+        assert_eq!(request_host(None, "not a url"), "api.keenable.ai");
+        // A request URL without a host falls back to the base.
+        let hostless = reqwest::Url::parse("file:///tmp/request").unwrap();
+        assert_eq!(
+            request_host(Some(&hostless), "https://staging.example"),
+            "staging.example"
+        );
+        // NO_PROXY matches an IPv6 address without brackets.
+        assert_eq!(request_host(None, "http://[::1]:8080"), "::1");
+        let v6 = reqwest::Url::parse("http://[2001:db8::1]/v1/search").unwrap();
+        assert_eq!(
+            request_host(Some(&v6), "https://api.keenable.ai"),
+            "2001:db8::1"
+        );
     }
 
     #[test]

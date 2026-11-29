@@ -7,7 +7,12 @@
 #      release/vX.Y.Z branch and dispatches CI on it)
 #   2. opens the PR as you, waits for that CI run and the approval, and
 #      squash-merges the exact commit it checked
-#   3. waits for the tag job and the dist release workflow, prints the release
+#   3. waits for the tag job and the dist release workflow; asks for your one
+#      approval in the `release` environment (opens the run page, notifies on
+#      macOS; it covers the GitHub Release and the Homebrew formula)
+#   4. opens the Homebrew tap PR as you (the workflow pushed the formula to a
+#      keenable-cli-vX.Y.Z branch there) once the release and the formula's
+#      files match, waits for its approval and merges it
 # Nothing is built or pushed from this machine.
 set -euo pipefail
 
@@ -19,7 +24,7 @@ for a in "$@"; do
   case "$a" in
     --yes | -y) yes=1 ;;
     --dry-run) dry=1 ;;
-    -h | --help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) bump=$a ;;
   esac
 done
@@ -90,7 +95,7 @@ gh run watch "$ci" --repo "$repo" --exit-status >/dev/null || die "CI failed on 
 ci_sha=$(gh run view "$ci" --repo "$repo" --json headSha --jq .headSha)
 
 me=$(gh api user --jq .login)
-allowed='^(Cargo\.toml|Cargo\.lock)$'
+allowed='^(Cargo\.toml|Cargo\.lock|CHANGELOG\.md)$'
 pr=$(gh pr list --repo "$repo" --head "$branch" --state open --json number --jq '.[0].number // empty')
 if [ -n "$pr" ]; then
   # Someone else's PR on our branch name is not ours to merge.
@@ -143,31 +148,25 @@ done
 # and that head must be the commit the CI run we watched tested.
 head=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid)
 [ "$ci_sha" = "$head" ] || die "CI ran on ${ci_sha:0:7} but PR #$pr head is ${head:0:7}; the branch changed after CI started, re-run"
-extra=$(gh api "repos/$repo/pulls/$pr/files" --paginate --jq '.[].filename' | grep -v -E "$allowed" || true)
+# A failed request stops here (no fallback): the file list must be read.
+files=$(gh api "repos/$repo/pulls/$pr/files" --paginate --jq '.[].filename')
+[ -n "$files" ] || die "could not read the files of PR #$pr"
+extra=$(printf '%s\n' "$files" | grep -v -E "$allowed" || true)
 [ -z "$extra" ] || die "PR #$pr changes more than the release files ($extra); review it, then merge by hand"
 
 log "merging PR #$pr"
 gh pr merge "$pr" --repo "$repo" --squash --delete-branch --match-head-commit "$head"
 
 log "waiting for the dist release of v$next"
-seen=0
-merged=$SECONDS # the 15 min "no run appeared" timeout counts from the merge, not script start
-for _ in $(seq 1 360); do
-  runs=$(gh run list --repo "$repo" --workflow release.yml --branch "v$next" --json status,conclusion 2>/dev/null || echo '[]')
-  if [ "$(jq '[.[] | select(.conclusion == "success")] | length' <<<"$runs")" != 0 ]; then
-    log "released: https://github.com/$repo/releases/tag/v$next"
-    exit 0
-  fi
-  total=$(jq 'length' <<<"$runs")
-  if [ "$total" != 0 ]; then
-    seen=1
-    # Every run finished and none succeeded (failed, cancelled, timed out).
-    if [ "$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")" = 0 ]; then
-      die "release.yml did not succeed for v$next ($(jq -r '[.[].conclusion] | join(", ")' <<<"$runs")): https://github.com/$repo/actions/workflows/release.yml"
-    fi
-  elif [ "$seen" = 0 ] && [ $((SECONDS - merged)) -gt 900 ]; then
-    die "no release.yml run for v$next after 15 min; the tag job may have failed: https://github.com/$repo/actions/workflows/cut-release.yml"
-  fi
-  sleep 10
-done
-die "v$next is not released after 60 min: https://github.com/$repo/actions"
+# Asks for your one approval (browser + notification) and returns once the
+# release is published.
+RELEASE_REPO=$repo "$(dirname "$0")/release-wait.sh" "$next"
+
+# Prereleases don't update Homebrew (release.yml skips the formula job).
+if [[ "$next" == *-* ]]; then
+  exit 0
+fi
+
+# The formula job pushed the new formula to a keenable-cli-vX.Y.Z branch on
+# the tap; land it through a tap PR opened as you.
+RELEASE_REPO=$repo RELEASE_TAP=keenableai/homebrew-tap "$(dirname "$0")/release-tap-pr.sh" "$next"
