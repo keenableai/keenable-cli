@@ -875,11 +875,19 @@ fn shown_url(url: &str) -> String {
     // `://` or `@` after it belongs to the query.
     let end = url.find(['?', '#']).unwrap_or(url.len());
     let head = &url[..end];
-    let start = head
-        .find("://")
-        .map(|i| i + 3)
-        .or_else(|| head.starts_with("//").then_some(2))
-        .unwrap_or(0);
+    // Kept as is: a leading `scheme://` (RFC 3986 scheme characters from
+    // the first one) or `//`. A `://` anywhere else is part of the path.
+    let scheme_end = head.find("://").filter(|&i| {
+        head[..i].starts_with(|c: char| c.is_ascii_alphabetic())
+            && head[..i]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    });
+    let start = match scheme_end {
+        Some(i) => i + 3,
+        None if head.starts_with("//") => 2,
+        None => 0,
+    };
     match head[start..].rfind('@') {
         Some(at) => format!("{}***@{}", &url[..start], &url[start + at + 1..]),
         None => url.to_string(),
@@ -1315,6 +1323,10 @@ mod tests {
             (
                 "//alice:secret@example.com/?next=https://example.org",
                 "//***@example.com/?next=https://example.org",
+            ),
+            (
+                "//alice:secret@example.com/archive/https://mirror.example",
+                "//***@example.com/archive/https://mirror.example",
             ),
             (
                 "ftp://alice:secret@example.com/#x://y@z",
