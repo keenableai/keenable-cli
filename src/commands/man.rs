@@ -354,6 +354,12 @@ mod tests {
             assert!(fetch.contains(part), "no {part} in {fetch}");
         }
         assert!(!fetch.contains("FIELDS\\fR>..."), "{fetch}");
+        // Hidden flags (the deprecated --live alias) stay out, as in --help.
+        let (_, fetch_page) = pages.iter().find(|(n, _)| n == "keenable-fetch.1").unwrap();
+        assert!(
+            !fetch_page.contains("\\-\\-live"),
+            "--live in keenable-fetch.1"
+        );
         assert!(fetch.starts_with("\\fBkeenable fetch\\fR "), "{fetch}");
         let top = synopsis_of("keenable.1");
         assert!(top.ends_with(" <\\fIcommand\\fR>"), "{top}");
