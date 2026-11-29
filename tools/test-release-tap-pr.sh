@@ -136,6 +136,17 @@ FORMULA="$(printf '%s\n' "$formula_ok" | grep -v "sha256 \"$lin\"")" \
   scenario refuses_a_url_without_its_sha256 refuse "$own_pr" "$formula_only"
 FORMULA='class KeenableCli < Formula
 end' scenario refuses_a_formula_without_urls refuse "$own_pr" "$formula_only"
+# A url whose own block has no checksum must not borrow the next block's.
+FORMULA="class KeenableCli < Formula
+  on_linux do
+    on_arm do
+      url \"$dl/kc-mac.tar.gz\"
+    end
+    on_intel do
+      sha256 \"$mac\"
+    end
+  end
+end" scenario refuses_a_checksum_from_another_block refuse "$own_pr" "$formula_only"
 grep -qx "api repos/keenableai/keenable-cli/releases/tags/v9.9.9 --jq .*" "$work/opens_and_merges/calls.log" ||
   fail "the release is not checked before merging"
 

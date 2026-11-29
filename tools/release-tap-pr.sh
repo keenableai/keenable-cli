@@ -59,12 +59,15 @@ head=$(gh pr view "$pr" --repo "$tap" --json headRefOid --jq .headRefOid)
 # and SHA-256 digest. The formula job runs alongside the GitHub Release job,
 # so its branch can exist while the release failed or was rebuilt.
 src=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$tap/contents/$formula?ref=$head")
-# "URL SHA256" per url line; UNPAIRED for a url without its sha256 (or a
-# sha256 without a url), so nothing in the formula goes unchecked.
+# "URL SHA256" per url line; UNPAIRED for a url whose very next non-blank line
+# is not its sha256 (or a sha256 without a url right before it), so a checksum
+# can't be taken from another platform's block and nothing goes unchecked.
 pairs=$(printf '%s\n' "$src" | awk '
   function quoted(line) { return match(line, /"[^"]*"/) ? substr(line, RSTART + 1, RLENGTH - 2) : "" }
   /^[[:space:]]*url[[:space:]]/ { if (u != "") bad = 1; u = quoted($0); if (u == "") bad = 1; next }
   /^[[:space:]]*sha256[[:space:]]/ { h = quoted($0); if (u == "" || h == "") { bad = 1; next } print u " " h; u = ""; next }
+  /^[[:space:]]*$/ { next }
+  { if (u != "") bad = 1 }
   END { if (u != "" || bad) print "UNPAIRED" }')
 [ -n "$pairs" ] || die "the formula in tap PR #$pr has no url/sha256 pairs"
 published=$(gh api "repos/$repo/releases/tags/v$version" \

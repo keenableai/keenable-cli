@@ -43,7 +43,8 @@ ask_approval() { # <url> <what>
 }
 
 announced=" " # ids of the waiting jobs already asked for, space-separated
-asked_run="" # fallback when the jobs can't be read: once per run
+asked_run=""   # run already asked for (by either path)
+covered_run="" # run asked for while its jobs were unreadable
 seen=0
 start=$SECONDS
 for _ in $(seq 1 "$tries"); do
@@ -69,11 +70,21 @@ for _ in $(seq 1 "$tries"); do
           names="${names:+$names + }${job#* }"
           case "$announced" in *" $id "*) fresh=0 ;; esac
         done <<<"$jobs"
-        [ "$fresh" = 1 ] && ask_approval "${waiting#* }" "publish v$version ($names)"
+        # Jobs first seen right after an ask made without them were part of
+        # that ask: record them, don't ask again.
+        [ "$covered_run" = "$run_id" ] && fresh=0
+        covered_run=""
+        if [ "$fresh" = 1 ]; then
+          ask_approval "${waiting#* }" "publish v$version ($names)"
+          asked_run=$run_id
+        fi
         while IFS= read -r job; do announced="$announced${job%% *} "; done <<<"$jobs"
       elif [ "$asked_run" != "$run_id" ]; then
+        # Jobs unreadable (e.g. a transient gh error): ask once for the run,
+        # unless this run was asked for already.
         ask_approval "${waiting#* }" "publish v$version"
         asked_run=$run_id
+        covered_run=$run_id
       fi
     fi
     # Every run finished and none succeeded (failed, cancelled, timed out).
