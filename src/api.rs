@@ -45,10 +45,16 @@ fn base_headers() -> reqwest::header::HeaderMap {
 pub const CONSOLE_URL: &str = "https://keenable.ai/console";
 
 /// An absolute https URL with a host (the scheme in any case), the only
-/// kind of server-sent link the CLI prints as a place to go.
+/// kind of server-sent link the CLI prints as a place to go. The host is
+/// checked on the string as sent too: the parser turns `https:///billing`
+/// into host `billing`, but the CLI prints the original.
 fn is_https_url(url: &str) -> bool {
-    reqwest::Url::parse(url)
-        .is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| !h.is_empty()))
+    let authority = url
+        .get(..8)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        .map(|_| &url[8..]);
+    authority.is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        && reqwest::Url::parse(url).is_ok_and(|u| u.host_str().is_some_and(|h| !h.is_empty()))
 }
 
 /// Structured API error matching the backend's flat error body: the legacy
