@@ -87,7 +87,7 @@ enum ConfigAction {
 enum Commands {
     /// Authenticate with Keenable and provision an API key
     #[command(
-        after_help = "Agent-friendly device flow: shows a code for the user to approve.\nWorks on local machines, remote servers, and agent environments.\n\nWith --api-key, saves the key directly (useful for CI and servers).\n\nAgents that can't wait on one command can log in in two steps:\n  1. keenable login --non-interactive prints one line of JSON and exits:\n     {\"browser_url\": ..., \"verification_code\": ..., \"expires_in\": 600, \"interval\": 5,\n      \"next_step\": [\"keenable\", \"login\", \"--complete\", \"<DEVICE_CODE>\"]}\n     Show the person browser_url and verification_code.\n  2. Run next_step: it waits (up to 10 minutes) for the approval, saves the key\n     and prints {\"ok\":true}, plus org_id, key_id and label when the API sends them.\n  The device code is short-lived (expires_in seconds) and single-use: a code that\n  expired or was already used needs a new --non-interactive.\n  On failure, both steps print a JSON error ({\"error\", \"message\", \"hint\", ...}) on\n  stdout and a one-line summary on stderr. Exit codes: 1 expired, denied or invalid\n  code, or a local error; 7 network; 9 the login service keeps failing (the code\n  is still valid: run the same --complete again later). When the API refuses the\n  code request, --non-interactive exits like search and fetch: 3 auth, 4 rate\n  limited, 5 out of credits, 6 not found (e.g. a wrong KEENABLE_API_URL path),\n  8 invalid request, 9 server error.\n\nAfter login, run: keenable configure-mcp --all\n\nExamples:\n  keenable login                             Device flow (agent-friendly)\n  keenable login --non-interactive           Agent step 1: print the link and code as JSON\n  keenable login --complete <DEVICE_CODE>    Agent step 2: wait for approval, save the key\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                             Save a key from stdin (stays out of\n                                             the process list and shell history)\n  keenable login --api-key \"$KEY\"            Save API key directly (visible to other\n                                             processes; an empty key is refused, exit 1)\n  keenable login -v                          Show proxy, trusted CAs and full errors\n\nBehind a corporate proxy: set HTTPS_PROXY, and SSL_CERT_FILE to your company's CA bundle\nif it inspects TLS."
+        after_help = "Agent-friendly device flow: shows a code for the user to approve.\nWorks on local machines, remote servers, and agent environments.\n\nWith --api-key, saves the key directly (useful for CI and servers).\n\nAgents that can't wait on one command can log in in two steps:\n  1. keenable login --non-interactive prints one line of JSON and exits:\n     {\"browser_url\": ..., \"verification_code\": ..., \"expires_in\": 600, \"interval\": 5,\n      \"next_step\": [\"keenable\", \"login\", \"--complete\", \"<DEVICE_CODE>\",\n                   \"--interval\", \"5\", \"--expires-at\", \"<UNIX_TIME>\"]}\n     Show the person browser_url and verification_code. Run next_step as argv\n     (not through a shell). The device code appears only there, never on stderr.\n  2. Run next_step: it waits for the approval until the code expires, saves the\n     key and prints {\"ok\":true}, plus org_id, key_id and label when the API sends them.\n  The device code is short-lived (expires_in seconds) and single-use: a code that\n  expired or was already used needs a new --non-interactive.\n  On failure, both steps print a JSON error ({\"error\", \"message\", \"hint\", ...}) on\n  stdout and a one-line summary on stderr. Exit codes: 1 expired, denied or invalid\n  code, or a local error; 7 network; 9 the login service keeps failing (the code\n  is still valid: run the same --complete again later). When the API refuses the\n  code request, --non-interactive exits like search and fetch: 3 auth, 4 rate\n  limited, 5 out of credits, 6 not found (e.g. a wrong KEENABLE_API_URL path),\n  8 invalid request, 9 server error.\n\nAfter login, run: keenable configure-mcp --all\n\nExamples:\n  keenable login                             Device flow (agent-friendly)\n  keenable login --non-interactive           Agent step 1: print the link and code as JSON\n  keenable login --complete <DEVICE_CODE>    Agent step 2 (run next_step): wait for approval, save the key\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                             Save a key from stdin (stays out of\n                                             the process list and shell history)\n  keenable login --api-key \"$KEY\"            Save API key directly (visible to other\n                                             processes; an empty key is refused, exit 1)\n  keenable login -v                          Show proxy, trusted CAs and full errors\n\nBehind a corporate proxy: set HTTPS_PROXY, and SSL_CERT_FILE to your company's CA bundle\nif it inspects TLS."
     )]
     Login {
         /// API key to save directly (skips browser login); `-` reads it from stdin
@@ -100,9 +100,16 @@ enum Commands {
         #[arg(
             long = "complete",
             value_name = "DEVICE_CODE",
-            conflicts_with = "api_key"
+            conflicts_with = "api_key",
+            allow_hyphen_values = true
         )]
         complete: Option<String>,
+        /// Seconds between polls, from next_step (default 5)
+        #[arg(long, value_name = "SECS", requires = "complete")]
+        interval: Option<u64>,
+        /// When the device code expires, in Unix seconds, from next_step (default: wait 10 minutes)
+        #[arg(long = "expires-at", value_name = "UNIX_TIME", requires = "complete")]
+        expires_at: Option<u64>,
     },
 
     /// Show who the CLI calls the API as: account, key, balance
@@ -1025,9 +1032,11 @@ async fn run() {
         }
         Commands::Login {
             complete: Some(device_code),
+            interval,
+            expires_at,
             ..
         } => {
-            commands::login::login_complete(&device_code).await;
+            commands::login::login_complete(&device_code, interval, expires_at).await;
         }
         Commands::Login { api_key, .. } => {
             commands::login::login(api_key.as_deref()).await;

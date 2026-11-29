@@ -770,15 +770,8 @@ pub fn api_url_at(base: &str, path: &str) -> String {
 /// `Result` small as ApiError grows.
 pub async fn handle_response(resp: reqwest::Response) -> Result<Value, Box<ApiError>> {
     let status = resp.status();
-    let request_id = resp
-        .headers()
-        .get("x-request-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
-
     if status.is_success() {
+        let request_id = request_id(&resp);
         return resp.json::<Value>().await.map_err(|e| {
             Box::new(ApiError {
                 status: status.as_u16(),
@@ -789,7 +782,26 @@ pub async fn handle_response(resp: reqwest::Response) -> Result<Value, Box<ApiEr
             })
         });
     }
+    Err(Box::new(error_response(resp).await.0))
+}
 
+/// The API's `X-Request-Id`, for support.
+fn request_id(resp: &reqwest::Response) -> Option<String> {
+    resp.headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+/// The error a non-2xx response carries: the body's `error`, `message`,
+/// v1 fields and retry time, plus `X-Request-Id` (`request_id`) and, on a
+/// 429, `X-RateLimit-Reset`. Also returns the body when it was JSON, for
+/// callers that read more of it.
+pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>) {
+    let status = resp.status();
+    let request_id = request_id(&resp);
     // The API sends X-RateLimit-* on other statuses too (e.g. 400s); it is
     // only a retry time on a 429.
     let rate_limit_reset = resp
@@ -842,7 +854,7 @@ pub async fn handle_response(resp: reqwest::Response) -> Result<Value, Box<ApiEr
         request_id,
         ..Default::default()
     };
-    Err(Box::new(err.with_v1_fields_opt(body_json.as_ref())))
+    (err.with_v1_fields_opt(body_json.as_ref()), body_json)
 }
 
 #[cfg(test)]

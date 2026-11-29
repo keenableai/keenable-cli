@@ -109,8 +109,12 @@ def test_non_interactive_prints_the_code_as_json_and_exits(kn_fresh):
     assert isinstance(data["interval"], int), data
     step = data["next_step"]
     assert step[:3] == ["keenable", "login", "--complete"], step
-    assert len(step) == 4 and step[3], step
-    assert "--complete" in res.err
+    assert len(step) == 8 and step[3], step
+    assert step[4:6] == ["--interval", str(data["interval"])], step
+    assert step[6] == "--expires-at" and int(step[7]) > 0, step
+    # The device code redeems the key: never on stderr.
+    assert "next_step" in res.err
+    assert step[3] not in res.err
     # Nothing is saved until --complete.
     cfg = Path(kn.home) / ".keenable" / "config.json"
     assert not cfg.exists() or "api_key" not in json.loads(cfg.read_text())
@@ -153,3 +157,25 @@ def test_agent_login_reports_a_bad_api_url_as_json(kn_offline):
     data = res.json()
     assert data["error"] == "Invalid KEENABLE_API_URL", data
     assert "KEENABLE_API_URL" in data["hint"], data
+
+
+@pytest.mark.offline
+def test_complete_options_need_complete(kn_offline):
+    """Offline: --interval and --expires-at only go with --complete (exit 2)."""
+    for args in (("--interval", "5"), ("--expires-at", "1")):
+        res = kn_offline("login", *args, key=False)
+        assert res.code == 2, res.out + res.err
+
+
+@pytest.mark.offline
+def test_complete_past_its_expiry_sends_nothing(kn_offline):
+    """Offline: a code whose --expires-at has passed fails at once, as JSON,
+    without a request (the API URL points nowhere reachable)."""
+    res = kn_offline(
+        "login", "--complete", "dev", "--expires-at", "1", key=False,
+        env={"KEENABLE_API_URL": "http://127.0.0.1:9"},
+    )
+    assert res.code == 1, res.out + res.err
+    data = res.json()
+    assert data["message"] == "No approval before the device code expired.", data
+    assert "--non-interactive" in data["hint"], data

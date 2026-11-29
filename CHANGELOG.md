@@ -12,9 +12,11 @@ that heading into the version number.
 
 - `keenable login --non-interactive` and `keenable login --complete
   <DEVICE_CODE>` log an agent in in two steps: the first prints the sign-in
-  link, the code and the next command as one line of JSON and exits; the
-  second waits for the approval, saves the key and prints `{"ok":true}` with
-  the new key's `org_id`, `key_id` and `label`. Failures are a JSON error on
+  link, the code and the next command (`next_step`, with the poll interval
+  and the code's expiry) as one line of JSON and exits; the second waits for
+  the approval, saves the key and prints `{"ok":true}` with the new key's
+  `org_id`, `key_id` and `label`. The device code is only in `next_step`,
+  never on stderr. Failures are a JSON error on
   stdout, with the same exit codes as search and fetch; a code that is still
   valid (network error, login service failing) exits 7 or 9, not 1. Plain
   `keenable login` is unchanged, and points at the two-step flow on stderr

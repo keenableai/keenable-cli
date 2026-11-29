@@ -99,10 +99,6 @@ fn parse_config_for_write(content: Option<&str>) -> Result<Value, String> {
     }
 }
 
-fn read_config_for_write() -> Value {
-    read_config_checked().unwrap_or_else(|(path, why)| exit_config_error(&path, &why))
-}
-
 /// The config, or why it can't be used: a file that can't be read or isn't
 /// a JSON object (a missing file is an empty config). `get_config` treats
 /// those as empty, which is fine for defaults but not for a report.
@@ -119,16 +115,65 @@ pub fn read_config_checked() -> Result<Value, (PathBuf, String)> {
 /// Exit 1 now if a later write to config.json would be refused, before a
 /// command does anything that can't be undone (provisioning a key).
 pub fn ensure_config_writable() {
-    read_config_for_write();
+    if let Err((path, why)) = read_config_checked() {
+        exit_config_error(&path, &why);
+    }
 }
 
-/// Like `ensure_config_writable`, for callers that report the error
-/// themselves (`login --non-interactive` / `--complete` print it as JSON):
-/// the message `ensure_config_writable` would print, or None.
-pub fn config_write_error() -> Option<String> {
-    read_config_checked()
-        .err()
-        .map(|(path, why)| config_error_message(&path, &why))
+/// Why config.json can't be changed, for callers that report it themselves
+/// (`login --non-interactive` / `--complete` print it as JSON).
+#[derive(Debug)]
+pub enum ConfigError {
+    /// The file can't be read or is not a JSON object: never overwritten.
+    Refused(PathBuf, String),
+    /// Writing it failed.
+    Write(PathBuf, std::io::Error),
+}
+
+impl ConfigError {
+    pub fn message(&self) -> String {
+        match self {
+            ConfigError::Refused(path, why) => config_error_message(path, why),
+            ConfigError::Write(path, e) => format!("Failed to write {}: {}", path.display(), e),
+        }
+    }
+
+    /// Print the error the way the human-facing commands do and exit 1.
+    fn exit(&self) -> ! {
+        match self {
+            ConfigError::Refused(path, why) => exit_config_error(path, why),
+            ConfigError::Write(..) => {
+                crate::ui::error(&self.message());
+                eprintln!();
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+/// Whether config.json can take a write now: it parses (as
+/// `ensure_config_writable` checks) and a file can be created next to where
+/// the write lands (the link's target for a symlink). Creates `~/.keenable`
+/// when missing. For a command that is about to get a key it must not lose.
+pub fn check_config_writable() -> Result<(), ConfigError> {
+    read_config_checked().map_err(|(path, why)| ConfigError::Refused(path, why))?;
+    let target = write_target(&config_file());
+    let dir = target.parent().unwrap_or(Path::new("."));
+    let mut probe_name = target.file_name().unwrap_or_default().to_os_string();
+    probe_name.push(format!(".{}.probe", std::process::id()));
+    let probe = dir.join(probe_name);
+    ensure_private_config_dir()
+        .and_then(|_| fs::create_dir_all(dir))
+        .and_then(|()| {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe)
+        })
+        .map(|_| {
+            fs::remove_file(&probe).ok();
+        })
+        .map_err(|e| ConfigError::Write(target, e))
 }
 
 pub const CONFIG_ERROR_HINT: &str = "Fix the file, or delete it and run keenable login again.";
@@ -226,15 +271,12 @@ pub fn atomic_write(path: &Path, content: &str, restrict: bool) -> std::io::Resu
     result
 }
 
-fn write_json(path: &Path, data: &Value) {
+fn write_json(path: &Path, data: &Value) -> Result<(), ConfigError> {
     let content = serde_json::to_string_pretty(data).unwrap();
     // restrict: the config holds API keys — never world-readable, even briefly
-    let written = ensure_private_config_dir().and_then(|_| atomic_write(path, &content, true));
-    if let Err(e) = written {
-        crate::ui::error(&format!("Failed to write {}: {}", path.display(), e));
-        eprintln!();
-        std::process::exit(1);
-    }
+    ensure_private_config_dir()
+        .and_then(|_| atomic_write(path, &content, true))
+        .map_err(|e| ConfigError::Write(path.to_path_buf(), e))
 }
 
 pub fn get_config() -> Value {
@@ -244,15 +286,23 @@ pub fn get_config() -> Value {
 /// Read-modify-write of the config object. Refuses (exit 1) to touch a
 /// config file that exists but can't be parsed.
 fn update_config(change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    try_update_config(change).unwrap_or_else(|e| e.exit())
+}
+
+/// `update_config` that returns the error instead of exiting.
+fn try_update_config(
+    change: impl FnOnce(&mut serde_json::Map<String, Value>),
+) -> Result<(), ConfigError> {
     // Two commands updating the config at once (say, logins for two API
     // bases) must not both read the old file: the later write would drop
     // the earlier one's change. The lock is released when `_lock` drops.
     let _lock = lock_config();
-    let mut config = read_config_for_write();
+    let mut config =
+        read_config_checked().map_err(|(path, why)| ConfigError::Refused(path, why))?;
     if let Value::Object(map) = &mut config {
         change(map);
     }
-    write_json(&config_file(), &config);
+    write_json(&config_file(), &config)
 }
 
 /// An exclusive lock on `config.json.lock`, held for a read-modify-write of
@@ -417,13 +467,18 @@ pub fn get_api_key() -> Option<String> {
 /// Returns whether the key was saved.
 #[must_use]
 pub fn set_api_key(key: &str) -> bool {
+    try_set_api_key(key).unwrap_or_else(|e| e.exit())
+}
+
+/// `set_api_key` that returns a config error instead of exiting.
+pub fn try_set_api_key(key: &str) -> Result<bool, ConfigError> {
     let key = key.trim();
     if key.is_empty() {
-        return false;
+        return Ok(false);
     }
     let base = crate::api::api_base();
     let key = Value::String(key.to_string());
-    update_config(|map| {
+    try_update_config(|map| {
         if is_production(base) {
             map.insert(API_KEY.into(), key);
             return;
@@ -438,8 +493,8 @@ pub fn set_api_key(key: &str) -> bool {
             keys.retain(|saved_for, _| !same_base(saved_for, base));
             keys.insert(base.to_string(), key);
         }
-    });
-    true
+    })?;
+    Ok(true)
 }
 
 /// Remove the key for the current API base. Returns the other bases that
