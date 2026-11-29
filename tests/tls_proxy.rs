@@ -17,6 +17,9 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
+mod common;
+use common::seed_update_cache;
+
 const API_HOST: &str = "api.keenable.ai";
 const CANNED_RESULT_URL: &str = "https://intercepted.example/ok";
 
@@ -322,22 +325,6 @@ async fn corrupt_ssl_cert_file_is_a_clear_error() {
     let tunnels = tunnels.lock().unwrap().clone();
     assert!(tunnels.is_empty(), "{tunnels:?}");
     std::fs::remove_dir_all(&dir).ok();
-}
-
-/// A fresh update-check cache, so commands with human output never look
-/// for a release through the proxy.
-fn seed_update_cache(home: &Path) {
-    let keen = home.join(".keenable");
-    std::fs::create_dir_all(&keen).unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    std::fs::write(
-        keen.join(".update_check"),
-        format!(r#"{{"last_check":{now},"latest_version":"0.0.0"}}"#),
-    )
-    .unwrap();
 }
 
 /// `configure-mcp --verify` searches the production API (here: the MITM

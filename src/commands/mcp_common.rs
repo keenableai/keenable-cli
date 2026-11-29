@@ -62,7 +62,11 @@ pub struct ProductStatus {
 }
 
 pub fn get_product_status(ide: &IDEDef, api_key: Option<&str>) -> ProductStatus {
-    let config = read_config_lenient(&ide.config_path);
+    product_status_of(ide, &read_config_lenient(&ide.config_path), api_key)
+}
+
+/// `get_product_status` of an already parsed `config`.
+fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> ProductStatus {
     let existing = config
         .pointer(&format!("/{}/{}", ide.servers_key, ENTRY_NAME))
         .cloned();
@@ -406,19 +410,8 @@ async fn exit_unless_verified(api_key: Option<&str>) {
         )),
         Err(err) => {
             ui::error(&format!("Verify: search failed: {}", err.display()));
-            err.print_cause();
-            if let Some(hint) = err.hint(api_key.is_some()) {
-                let hint = ui::printable(&hint);
-                ui::hint(
-                    &hint.replace("`keenable login`", &format!("{}", "keenable login".cyan())),
-                );
-            }
-            if let Some(id) = &err.request_id {
-                ui::hint(&format!(
-                    "Request ID: {} (quote it when contacting support)",
-                    ui::one_line(id)
-                ));
-            }
+            let hint = err.hint(api_key.is_some());
+            crate::commands::search::print_error_hints(&err, hint.as_deref(), false);
             eprintln!();
             std::process::exit(1);
         }
@@ -869,16 +862,17 @@ pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
         .iter()
         .filter(|ide| is_detected(ide))
         .map(|ide| {
-            let status = get_product_status(ide, api_key);
             let mut issues = Vec::new();
-            // The status reads the file leniently (unreadable reads as
-            // empty); say why it looks unconfigured.
-            if let Err(e) = read_config(&ide.config_path) {
+            // An unreadable file reads as empty, as for configure-mcp's
+            // status; say why it looks unconfigured.
+            let config = read_config(&ide.config_path).unwrap_or_else(|e| {
                 issues.push(ui::one_line(&format!(
                     "Can't read {}: {e}",
                     ide.config_path.display()
                 )));
-            }
+                json!({})
+            });
+            let status = product_status_of(ide, &config, api_key);
             if status.has_entry {
                 issues.extend(status_issues(ide, &status));
             }

@@ -393,18 +393,12 @@ impl From<net::CertFileError> for ApiError {
     }
 }
 
-/// The `Invalid SSL_CERT_FILE` error when SSL_CERT_FILE is set but
-/// unusable; None when it is unset or fine. `exit_on_bad_cert_file` exits
-/// on it, `keenable doctor` reports it.
-pub fn cert_file_problem() -> Option<ApiError> {
-    net::check_cert_file().err().map(ApiError::from)
-}
-
 /// Exit 1 with a clear error when SSL_CERT_FILE is set but unusable. Called
 /// before key validation, which would otherwise treat a bad file as a network
 /// blip and let the command succeed.
 pub fn exit_on_bad_cert_file() {
-    if let Some(err) = cert_file_problem() {
+    if let Err(e) = net::check_cert_file() {
+        let err = ApiError::from(e);
         ui::error(&err.display());
         err.print_details();
         eprintln!();

@@ -365,23 +365,28 @@ pub fn proxy_for_base(base: &str) -> Option<ProxyInfo> {
 /// URI, else the first present of ALL_PROXY/all_proxy under the same rule.
 /// None means no env proxy (reqwest then falls back to the OS settings).
 fn proxy_env_source(get: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
-    let usable = |names: [&'static str; 2]| {
+    PROXY_ENV_VARS.into_iter().find_map(|names| {
         let name = names.into_iter().find(|n| get(n).is_some())?;
-        let value = get(name)?;
-        (!value.trim().is_empty() && value.parse::<http::Uri>().is_ok()).then_some(name)
-    };
-    usable(["HTTPS_PROXY", "https_proxy"]).or_else(|| usable(["ALL_PROXY", "all_proxy"]))
+        proxy_value_usable(&get(name)?).then_some(name)
+    })
+}
+
+/// The proxy env vars hyper-util reads for HTTPS, in lookup order.
+const PROXY_ENV_VARS: [[&str; 2]; 2] = [["HTTPS_PROXY", "https_proxy"], ["ALL_PROXY", "all_proxy"]];
+
+/// Whether hyper-util uses a proxy env var's value: non-blank and a URI.
+fn proxy_value_usable(value: &str) -> bool {
+    !value.trim().is_empty() && value.parse::<http::Uri>().is_ok()
 }
 
 /// Proxy env vars that are set but that the proxy lookup skips because
 /// they don't parse as a URL (see `proxy_env_source`). Only the names: a
 /// value may hold a password.
 pub fn unusable_proxy_vars(get: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
-    ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+    PROXY_ENV_VARS
         .into_iter()
-        .filter(|name| {
-            get(name).is_some_and(|v| !v.trim().is_empty() && v.parse::<http::Uri>().is_err())
-        })
+        .flatten()
+        .filter(|name| get(name).is_some_and(|v| !v.trim().is_empty() && !proxy_value_usable(&v)))
         .collect()
 }
 

@@ -182,6 +182,21 @@ pub fn printable(text: &str) -> String {
         .collect()
 }
 
+/// `printable` hint text with each command in backticks colored, e.g.
+/// "Run `keenable login`".
+pub fn color_commands(text: &str) -> String {
+    let text = printable(text);
+    let mut out = String::new();
+    for (i, part) in text.split('`').enumerate() {
+        if i % 2 == 1 {
+            out.push_str(&format!("{}", part.cyan()));
+        } else {
+            out.push_str(part);
+        }
+    }
+    out
+}
+
 /// Bidirectional embedding, override and isolate controls: they are not
 /// control characters to Unicode, but they reorder what the terminal shows.
 fn is_bidi_control(c: char) -> bool {

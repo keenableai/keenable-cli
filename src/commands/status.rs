@@ -38,7 +38,7 @@ pub(crate) enum KeySource {
 
 impl KeySource {
     /// The `key_source` value in JSON.
-    pub(crate) fn as_str(self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
             KeySource::Flag => "flag",
             KeySource::Env => "env",

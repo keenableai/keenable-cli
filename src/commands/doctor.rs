@@ -35,11 +35,41 @@ pub(crate) enum Status {
     Fail,
 }
 
+/// Which check: its JSON `name` and its label for people.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CheckName {
+    CliVersion,
+    ApiUrl,
+    Certificates,
+    Proxy,
+    ApiReachable,
+    ApiKey,
+    Daemon,
+    McpClients,
+}
+
+impl CheckName {
+    /// The check's name for people.
+    fn label(self) -> &'static str {
+        match self {
+            CheckName::CliVersion => "CLI version",
+            CheckName::ApiUrl => "API address",
+            CheckName::Certificates => "Certificates",
+            CheckName::Proxy => "Proxy",
+            CheckName::ApiReachable => "API reachable",
+            CheckName::ApiKey => "API key",
+            CheckName::Daemon => "Daemon",
+            CheckName::McpClients => "MCP clients",
+        }
+    }
+}
+
 /// One check: `fix` is the next step, given only when it is not ok.
 /// `clients` is the per-client detail of `mcp_clients`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Check {
-    pub name: &'static str,
+    pub name: CheckName,
     pub status: Status,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,7 +79,7 @@ pub(crate) struct Check {
 }
 
 impl Check {
-    fn new(name: &'static str, status: Status, message: String, fix: Option<String>) -> Self {
+    fn new(name: CheckName, status: Status, message: String, fix: Option<String>) -> Self {
         Check {
             name,
             status,
@@ -59,31 +89,16 @@ impl Check {
         }
     }
 
-    fn ok(name: &'static str, message: impl Into<String>) -> Self {
+    fn ok(name: CheckName, message: impl Into<String>) -> Self {
         Self::new(name, Status::Ok, message.into(), None)
     }
 
-    fn warn(name: &'static str, message: impl Into<String>, fix: Option<String>) -> Self {
+    fn warn(name: CheckName, message: impl Into<String>, fix: Option<String>) -> Self {
         Self::new(name, Status::Warn, message.into(), fix)
     }
 
-    fn fail(name: &'static str, message: impl Into<String>, fix: Option<String>) -> Self {
+    fn fail(name: CheckName, message: impl Into<String>, fix: Option<String>) -> Self {
         Self::new(name, Status::Fail, message.into(), fix)
-    }
-
-    /// The check's name for people.
-    fn label(&self) -> &'static str {
-        match self.name {
-            "cli_version" => "CLI version",
-            "api_url" => "API address",
-            "certificates" => "Certificates",
-            "proxy" => "Proxy",
-            "api_reachable" => "API reachable",
-            "api_key" => "API key",
-            "daemon" => "Daemon",
-            "mcp_clients" => "MCP clients",
-            other => other,
-        }
     }
 }
 
@@ -110,14 +125,14 @@ pub(crate) fn report_json(checks: &[Check]) -> Value {
 fn cli_version_check(current: &str, newer: Option<&str>, update_hint: &str) -> Check {
     match newer {
         Some(latest) => Check::warn(
-            "cli_version",
+            CheckName::CliVersion,
             format!(
                 "keenable {current}; a newer version ({}) is available",
                 ui::one_line(latest)
             ),
             Some(format!("Run `{update_hint}`")),
         ),
-        None => Check::ok("cli_version", format!("keenable {current}")),
+        None => Check::ok(CheckName::CliVersion, format!("keenable {current}")),
     }
 }
 
@@ -125,35 +140,29 @@ fn cli_version_check(current: &str, newer: Option<&str>, update_hint: &str) -> C
 /// `KEENABLE_API_URL` is set.
 fn api_url_check(resolved: Result<&str, &str>, from_env: bool) -> Check {
     match resolved {
-        Ok(base) if from_env => Check::ok("api_url", format!("{base} (from {API_URL_ENV})")),
-        Ok(base) => Check::ok("api_url", base),
-        Err(msg) => Check::fail("api_url", msg, Some(api::invalid_api_base_hint())),
+        Ok(base) if from_env => {
+            Check::ok(CheckName::ApiUrl, format!("{base} (from {API_URL_ENV})"))
+        }
+        Ok(base) => Check::ok(CheckName::ApiUrl, base),
+        Err(msg) => Check::fail(CheckName::ApiUrl, msg, Some(api::invalid_api_base_hint())),
     }
 }
 
 const CERT_DIR_HINT: &str =
     "Point SSL_CERT_DIR at a directory of PEM CA certificates, or unset it.";
 
-/// `problem` is the `Invalid SSL_CERT_FILE` error, `bad_dirs` the
-/// `SSL_CERT_DIR` entries that can't be read, `trust` where the trusted
-/// CAs come from and the non-fatal load problems.
+/// `bad_dirs` is the `SSL_CERT_DIR` entries that can't be read, `trust`
+/// where the trusted CAs come from and the non-fatal load problems, or the
+/// `Invalid SSL_CERT_FILE` error.
 fn certificates_check(
-    problem: Option<ApiError>,
     bad_dirs: &[std::path::PathBuf],
     trust: Result<(Vec<String>, Vec<String>), net::CertFileError>,
 ) -> Check {
-    if let Some(err) = problem {
-        return Check::fail(
-            "certificates",
-            err.display(),
-            Some(net::CERT_FILE_HINT.into()),
-        );
-    }
     let (sources, warnings) = match trust {
         Ok(t) => t,
         Err(e) => {
             return Check::fail(
-                "certificates",
+                CheckName::Certificates,
                 ApiError::from(e).display(),
                 Some(net::CERT_FILE_HINT.into()),
             );
@@ -163,7 +172,7 @@ fn certificates_check(
     if !bad_dirs.is_empty() {
         let dirs: Vec<String> = bad_dirs.iter().map(|d| d.display().to_string()).collect();
         return Check::warn(
-            "certificates",
+            CheckName::Certificates,
             format!(
                 "SSL_CERT_DIR {} is not a readable directory. {trusted}",
                 dirs.join(", ")
@@ -173,12 +182,12 @@ fn certificates_check(
     }
     if !warnings.is_empty() {
         return Check::warn(
-            "certificates",
+            CheckName::Certificates,
             format!("{trusted}. {}", warnings.join("; ")),
             None,
         );
     }
-    Check::ok("certificates", trusted)
+    Check::ok(CheckName::Certificates, trusted)
 }
 
 /// `proxy` is the proxy requests to the API go through (password masked),
@@ -189,14 +198,14 @@ fn proxy_check(proxy: Option<&ProxyInfo>, unusable: &[&str]) -> Check {
         None => "None (direct connection)".to_string(),
     };
     if unusable.is_empty() {
-        return Check::ok("proxy", in_use);
+        return Check::ok(CheckName::Proxy, in_use);
     }
     let (names, verb) = match unusable {
         [one] => (one.to_string(), "is"),
         many => (many.join(", "), "are"),
     };
     Check::warn(
-        "proxy",
+        CheckName::Proxy,
         format!("{names} {verb} set but not a valid URL, so ignored. In use: {in_use}"),
         Some("Set it to a URL such as http://proxy.example.com:8080, or unset it.".into()),
     )
@@ -210,7 +219,12 @@ fn api_reachable_check(
     overridden: bool,
 ) -> Check {
     let err = match outcome {
-        Ok(()) => return Check::ok("api_reachable", format!("{base} answered in {ms} ms")),
+        Ok(()) => {
+            return Check::ok(
+                CheckName::ApiReachable,
+                format!("{base} answered in {ms} ms"),
+            );
+        }
         Err(err) => err,
     };
     if err.status == 0 {
@@ -220,21 +234,21 @@ fn api_reachable_check(
             .map(|c| format!(" ({})", ui::one_line(&c)))
             .unwrap_or_default();
         return Check::fail(
-            "api_reachable",
+            CheckName::ApiReachable,
             format!("Couldn't reach {base}: {}{cause}", err.display()),
             err.hint(false),
         );
     }
     if err.status >= 500 || err.exit_code() == exit_code::SERVER {
         return Check::fail(
-            "api_reachable",
+            CheckName::ApiReachable,
             format!("{base} answered with a server error: {}", err.display()),
             Some("The API is having trouble; retry later.".into()),
         );
     }
     if err.status == 429 {
         return Check::warn(
-            "api_reachable",
+            CheckName::ApiReachable,
             format!(
                 "{base} is reachable but rate limited the check: {}",
                 err.display()
@@ -250,7 +264,7 @@ fn api_reachable_check(
         err.hint(false)
     };
     Check::warn(
-        "api_reachable",
+        CheckName::ApiReachable,
         format!("{base} answered {}: {}", err.status, err.display()),
         fix,
     )
@@ -263,7 +277,7 @@ fn api_key_check_of(key: &str, source: KeySource, result: Result<Value, Box<ApiE
     let which = format!("{} from {}", mask_key(key), source.shown());
     match result {
         Ok(user) => Check::ok(
-            "api_key",
+            CheckName::ApiKey,
             format!("{} (key {which})", logged_in_line(&user)),
         ),
         Err(err) if err.exit_code() == exit_code::AUTH => {
@@ -278,34 +292,33 @@ fn api_key_check_of(key: &str, source: KeySource, result: Result<Value, Box<ApiE
                 }
             };
             Check::fail(
-                "api_key",
+                CheckName::ApiKey,
                 format!("The key {which} was rejected: {}", err.display()),
                 Some(fix),
             )
         }
         Err(err) => Check::warn(
-            "api_key",
+            CheckName::ApiKey,
             format!("Couldn't check the key {which}: {}", err.display()),
             err.hint(true),
         ),
     }
 }
 
-/// The key check when no key is sent: none at all, or only another
-/// base's (never sent here).
-fn api_key_check_unsent(base: &str, resolved: &Resolved) -> Option<Check> {
-    match resolved {
-        Resolved::Keyless => Some(Check::warn(
-            "api_key",
+/// The key check when no key is sent: none at all (`saved_for` None), or
+/// only one saved for another base (never sent here).
+fn api_key_check_unsent(base: &str, saved_for: Option<&str>) -> Check {
+    match saved_for {
+        None => Check::warn(
+            CheckName::ApiKey,
             "No API key: search and fetch use the free tier (IP-based rate limits)",
             Some(format!("{LOGIN_FIX} for higher limits.")),
-        )),
-        Resolved::OtherBase { saved_for } => Some(Check::warn(
-            "api_key",
+        ),
+        Some(saved_for) => Check::warn(
+            CheckName::ApiKey,
             format!("The stored API key was saved for {saved_for} and is not sent to {base}"),
             stored_key_not_used(saved_for).transport_hint,
-        )),
-        Resolved::Key { .. } => None,
+        ),
     }
 }
 
@@ -317,16 +330,17 @@ const DAEMON_REPLACED: &str = "Nothing to do: the next search or fetch replaces 
 
 fn daemon_check(probe: DaemonProbe, current: &DaemonIdentity) -> Check {
     match probe {
-        DaemonProbe::Unsupported(why) => Check::ok("daemon", format!("Not used: {why}")),
-        DaemonProbe::NotRunning => {
-            Check::ok("daemon", "Not running; the next search or fetch starts it")
-        }
+        DaemonProbe::Unsupported(why) => Check::ok(CheckName::Daemon, format!("Not used: {why}")),
+        DaemonProbe::NotRunning => Check::ok(
+            CheckName::Daemon,
+            "Not running; the next search or fetch starts it",
+        ),
         DaemonProbe::StaleSocket => Check::ok(
-            "daemon",
+            CheckName::Daemon,
             "Not running (a socket file is left over; the next search or fetch cleans it up and starts a new daemon)",
         ),
         DaemonProbe::Unresponsive { pid } => Check::warn(
-            "daemon",
+            CheckName::Daemon,
             format!("Running{} but not answering", pid_shown(pid)),
             Some(match pid {
                 Some(pid) => {
@@ -342,7 +356,7 @@ fn daemon_check(probe: DaemonProbe, current: &DaemonIdentity) -> Check {
             pid,
             identity: Some(identity),
         } if identity == *current => Check::ok(
-            "daemon",
+            CheckName::Daemon,
             format!(
                 "Running{}, same version and build as this binary",
                 pid_shown(pid)
@@ -357,7 +371,7 @@ fn daemon_check(probe: DaemonProbe, current: &DaemonIdentity) -> Check {
                 None => "from an older keenable".to_string(),
             };
             Check::warn(
-                "daemon",
+                CheckName::Daemon,
                 format!("Running{} {from}, not this binary", pid_shown(pid)),
                 Some(DAEMON_REPLACED.into()),
             )
@@ -367,14 +381,15 @@ fn daemon_check(probe: DaemonProbe, current: &DaemonIdentity) -> Check {
 
 fn mcp_clients_check(clients: Vec<ClientReport>) -> Check {
     if clients.is_empty() {
-        let mut check = Check::ok("mcp_clients", "No supported clients detected");
+        let mut check = Check::ok(CheckName::McpClients, "No supported clients detected");
         check.clients = Some(clients);
         return check;
     }
     let names = |pick: &dyn Fn(&ClientReport) -> bool| -> Vec<&str> {
         clients.iter().filter(|c| pick(c)).map(|c| c.name).collect()
     };
-    let fine = names(&|c| c.configured && c.issues.is_empty());
+    let is_fine = |c: &ClientReport| c.configured && c.issues.is_empty();
+    let fine = names(&is_fine);
     let issues = names(&|c| !c.issues.is_empty());
     let unconfigured = names(&|c| !c.configured && c.issues.is_empty());
     let mut parts = Vec::new();
@@ -391,19 +406,16 @@ fn mcp_clients_check(clients: Vec<ClientReport>) -> Check {
     if let Some(first) = message.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
-    let needs_work: Vec<&ClientReport> = clients
-        .iter()
-        .filter(|c| !c.configured || !c.issues.is_empty())
-        .collect();
+    let needs_work: Vec<&ClientReport> = clients.iter().filter(|c| !is_fine(c)).collect();
     let mut check = match needs_work.as_slice() {
-        [] => Check::ok("mcp_clients", message),
+        [] => Check::ok(CheckName::McpClients, message),
         [one] => Check::warn(
-            "mcp_clients",
+            CheckName::McpClients,
             message,
             Some(format!("Run `keenable configure-mcp --{}`", one.flag)),
         ),
         _ => Check::warn(
-            "mcp_clients",
+            CheckName::McpClients,
             message,
             Some("Run `keenable configure-mcp --all`".into()),
         ),
@@ -412,7 +424,7 @@ fn mcp_clients_check(clients: Vec<ClientReport>) -> Check {
     check
 }
 
-fn skipped(name: &'static str, why: &str) -> Check {
+fn skipped(name: CheckName, why: &str) -> Check {
     Check::warn(name, format!("Skipped: {why}"), None)
 }
 
@@ -426,32 +438,28 @@ async fn probe_api(base: &str) -> (u128, Result<(), ApiError>) {
         Ok(c) => c,
         Err(e) => return (0, Err(ApiError::from(e))),
     };
-    let sent = client
-        .get(api::api_url_at(base, "/v1/billing"))
-        .timeout(TIMEOUT)
-        .send()
-        .await;
+    let sent = api::get_at(&client, base, "/v1/billing", TIMEOUT).await;
     let ms = started.elapsed().as_millis();
     let outcome = match sent {
-        Err(e) => Err(ApiError::from_transport(&e)),
+        Err(e) => Err(*e),
         Ok(resp) if resp.status().is_success() => Ok(()),
-        Ok(resp) => match api::handle_response(resp).await {
-            Ok(_) => Ok(()),
-            Err(e) => Err(*e),
-        },
+        Ok(resp) => api::handle_response(resp).await.map(drop).map_err(|e| *e),
     };
     (ms, outcome)
 }
 
 async fn api_key_check(base: &str, resolved: Resolved) -> Check {
-    if let Some(check) = api_key_check_unsent(base, &resolved) {
-        return check;
+    match resolved {
+        Resolved::Key { key, source } => {
+            let result = match api::api_key_client(&key) {
+                Ok(client) => api::get_json_at(&client, base, "/v1/auth/user", TIMEOUT).await,
+                Err(e) => Err(Box::new(ApiError::from(e))),
+            };
+            api_key_check_of(&key, source, result)
+        }
+        Resolved::Keyless => api_key_check_unsent(base, None),
+        Resolved::OtherBase { saved_for } => api_key_check_unsent(base, Some(&saved_for)),
     }
-    let Resolved::Key { key, source } = resolved else {
-        unreachable!("unsent keys are handled above");
-    };
-    let result = api::auth_user_at(base, &key, TIMEOUT).await;
-    api_key_check_of(&key, source, result)
 }
 
 fn env_set(name: &str) -> bool {
@@ -470,19 +478,27 @@ pub async fn doctor(json: bool, api_key: Option<&str>) {
     let has_home = config::home_dir().is_some();
     let no_home = format!("{}. {}", config::NO_HOME, config::NO_HOME_HINT);
 
-    let api_url = api_url_check(resolved_base, env_set(API_URL_ENV));
-    let certificates = certificates_check(
-        api::cert_file_problem(),
-        &net::unusable_cert_dirs(),
-        net::trust_summary(),
-    );
+    let from_env = env_set(API_URL_ENV);
+    let api_url = api_url_check(resolved_base, from_env);
+    let certificates = certificates_check(&net::unusable_cert_dirs(), net::trust_summary());
     let proxy = proxy_check(
         net::proxy_for_base(resolved_base.unwrap_or(DEFAULT_API_BASE_URL)).as_ref(),
         &net::unusable_proxy_vars(|n| std::env::var(n).ok()),
     );
 
+    // The local checks block (a socket, file reads): run them on blocking
+    // threads alongside the remote ones.
     let newer = update::check_for_update();
-    let (newer, reachable, key) = match resolved_base {
+    let mcp_clients = async {
+        if !has_home {
+            return Check::warn(CheckName::McpClients, no_home.clone(), None);
+        }
+        let reports = tokio::task::spawn_blocking(|| {
+            client_reports(config::api_key_for(DEFAULT_API_BASE_URL).as_deref())
+        });
+        mcp_clients_check(reports.await.expect("client config scan panicked"))
+    };
+    let (newer, reachable, key, daemon, mcp_clients) = match resolved_base {
         Ok(base) => {
             let stored = match (&override_key, has_home) {
                 (Some(_), _) | (None, false) => StoredKey::None,
@@ -491,38 +507,38 @@ pub async fn doctor(json: bool, api_key: Option<&str>) {
             let resolved = resolve(api_key.is_some(), override_key, stored);
             let key_check = async {
                 if !has_home && resolved == Resolved::Keyless {
-                    Check::warn("api_key", no_home.clone(), None)
+                    Check::warn(CheckName::ApiKey, no_home.clone(), None)
                 } else {
                     api_key_check(base, resolved).await
                 }
             };
             let reach = async {
                 let (ms, outcome) = probe_api(base).await;
-                api_reachable_check(base, ms, outcome, env_set(API_URL_ENV))
+                api_reachable_check(base, ms, outcome, from_env)
             };
-            tokio::join!(newer, reach, key_check)
+            let daemon = async {
+                if !has_home {
+                    return Check::warn(CheckName::Daemon, no_home.clone(), None);
+                }
+                let probe = tokio::task::spawn_blocking(crate::daemon::probe_daemon);
+                daemon_check(
+                    probe.await.expect("daemon probe panicked"),
+                    &DaemonIdentity::current(),
+                )
+            };
+            tokio::join!(newer, reach, key_check, daemon, mcp_clients)
         }
         Err(_) => {
             let why = format!("{API_URL_ENV} is invalid");
+            let (newer, mcp_clients) = tokio::join!(newer, mcp_clients);
             (
-                newer.await,
-                skipped("api_reachable", &why),
-                skipped("api_key", &why),
+                newer,
+                skipped(CheckName::ApiReachable, &why),
+                skipped(CheckName::ApiKey, &why),
+                skipped(CheckName::Daemon, &why),
+                mcp_clients,
             )
         }
-    };
-
-    let daemon = match (resolved_base, has_home) {
-        (Err(_), _) => skipped("daemon", &format!("{API_URL_ENV} is invalid")),
-        (_, false) => Check::warn("daemon", no_home.clone(), None),
-        (Ok(_), true) => daemon_check(crate::daemon::probe_daemon(), &DaemonIdentity::current()),
-    };
-    let mcp_clients = if has_home {
-        mcp_clients_check(client_reports(
-            config::api_key_for(DEFAULT_API_BASE_URL).as_deref(),
-        ))
-    } else {
-        Check::warn("mcp_clients", no_home, None)
     };
 
     let checks = vec![
@@ -548,23 +564,9 @@ pub async fn doctor(json: bool, api_key: Option<&str>) {
     std::process::exit(exit_code_of(&checks));
 }
 
-/// A fix for people: commands in backticks are colored.
-fn fix_shown(fix: &str) -> String {
-    let fix = ui::printable(fix);
-    let mut out = String::new();
-    for (i, part) in fix.split('`').enumerate() {
-        if i % 2 == 1 {
-            out.push_str(&format!("{}", part.cyan()));
-        } else {
-            out.push_str(part);
-        }
-    }
-    out
-}
-
 fn print_human(checks: &[Check]) {
     for check in checks {
-        let line = format!("{}: {}", check.label(), ui::printable(&check.message));
+        let line = format!("{}: {}", check.name.label(), ui::printable(&check.message));
         match check.status {
             Status::Ok => ui::success(&line),
             Status::Warn => ui::warning(&line),
@@ -584,7 +586,7 @@ fn print_human(checks: &[Check]) {
             }
         }
         if let Some(fix) = &check.fix {
-            ui::sub_info(&format!("Fix: {}", fix_shown(fix)));
+            ui::sub_info(&format!("Fix: {}", ui::color_commands(fix)));
         }
     }
     let failed = checks.iter().filter(|c| c.status == Status::Fail).count();
@@ -608,20 +610,26 @@ fn print_human(checks: &[Check]) {
 mod tests {
     use super::*;
 
-    fn check(name: &'static str, status: Status) -> Check {
+    fn check(name: CheckName, status: Status) -> Check {
         Check::new(name, status, "m".into(), None)
     }
 
     #[test]
     fn any_failure_exits_1_and_warnings_do_not() {
-        let ok = [check("a", Status::Ok), check("b", Status::Ok)];
+        let ok = [
+            check(CheckName::CliVersion, Status::Ok),
+            check(CheckName::ApiUrl, Status::Ok),
+        ];
         assert_eq!(exit_code_of(&ok), 0);
-        let warned = [check("a", Status::Ok), check("b", Status::Warn)];
+        let warned = [
+            check(CheckName::CliVersion, Status::Ok),
+            check(CheckName::ApiUrl, Status::Warn),
+        ];
         assert_eq!(exit_code_of(&warned), 0);
         let failed = [
-            check("a", Status::Warn),
-            check("b", Status::Fail),
-            check("c", Status::Ok),
+            check(CheckName::CliVersion, Status::Warn),
+            check(CheckName::ApiUrl, Status::Fail),
+            check(CheckName::Proxy, Status::Ok),
         ];
         assert_eq!(exit_code_of(&failed), 1);
         assert_eq!(exit_code_of(&[]), 0);
@@ -630,9 +638,13 @@ mod tests {
     #[test]
     fn json_has_ok_and_the_checks_in_order() {
         let checks = vec![
-            Check::ok("cli_version", "keenable 1.2.3"),
-            Check::warn("api_key", "No API key", Some("Run `keenable login`".into())),
-            Check::fail("api_reachable", "Couldn't reach", None),
+            Check::ok(CheckName::CliVersion, "keenable 1.2.3"),
+            Check::warn(
+                CheckName::ApiKey,
+                "No API key",
+                Some("Run `keenable login`".into()),
+            ),
+            Check::fail(CheckName::ApiReachable, "Couldn't reach", None),
         ];
         assert_eq!(
             report_json(&checks),
@@ -724,7 +736,7 @@ mod tests {
 
     #[test]
     fn other_checks_omit_clients() {
-        let v = serde_json::to_value(Check::ok("proxy", "None")).unwrap();
+        let v = serde_json::to_value(Check::ok(CheckName::Proxy, "None")).unwrap();
         assert!(v.get("clients").is_none() && v.get("fix").is_none(), "{v}");
     }
 
@@ -758,11 +770,11 @@ mod tests {
 
     #[test]
     fn certificates_fail_on_a_bad_file_and_warn_on_a_bad_dir() {
-        let bad = ApiError::from(net::CertFileError {
+        let bad = net::CertFileError {
             path: "/tmp/x.pem".into(),
             reason: "no certificates found".into(),
-        });
-        let c = certificates_check(Some(bad), &[], Ok((vec![], vec![])));
+        };
+        let c = certificates_check(&[], Err(bad));
         assert_eq!(c.status, Status::Fail);
         assert_eq!(
             c.message,
@@ -771,7 +783,7 @@ mod tests {
         assert_eq!(c.fix.as_deref(), Some(net::CERT_FILE_HINT));
 
         let sources = || vec!["bundled Mozilla roots".to_string()];
-        let c = certificates_check(None, &["/nope".into()], Ok((sources(), vec![])));
+        let c = certificates_check(&["/nope".into()], Ok((sources(), vec![])));
         assert_eq!(c.status, Status::Warn);
         assert!(
             c.message
@@ -779,9 +791,9 @@ mod tests {
         );
         assert_eq!(c.fix.as_deref(), Some(CERT_DIR_HINT));
 
-        let c = certificates_check(None, &[], Ok((sources(), vec!["Couldn't load x".into()])));
+        let c = certificates_check(&[], Ok((sources(), vec!["Couldn't load x".into()])));
         assert_eq!(c.status, Status::Warn);
-        let c = certificates_check(None, &[], Ok((sources(), vec![])));
+        let c = certificates_check(&[], Ok((sources(), vec![])));
         assert_eq!(
             (c.status, c.message.as_str()),
             (Status::Ok, "Trusting bundled Mozilla roots")
@@ -919,15 +931,17 @@ mod tests {
 
     #[test]
     fn api_key_unsent_cases() {
-        let c = api_key_check_unsent("https://api.keenable.ai", &Resolved::Keyless).unwrap();
+        let c = api_key_check_unsent("https://api.keenable.ai", None);
         assert_eq!(c.status, Status::Warn);
         assert!(c.message.contains("free tier"));
         assert!(c.fix.unwrap().contains("keenable login"));
-        let key = Resolved::Key {
-            key: "k".into(),
-            source: KeySource::Config,
-        };
-        assert!(api_key_check_unsent("https://api.keenable.ai", &key).is_none());
+        let c = api_key_check_unsent("https://api.keenable.ai", Some("http://127.0.0.1:9"));
+        assert_eq!(c.status, Status::Warn);
+        assert!(
+            c.message.contains("saved for http://127.0.0.1:9"),
+            "{}",
+            c.message
+        );
     }
 
     fn identity(version: &str, build: &str) -> DaemonIdentity {
@@ -998,7 +1012,7 @@ mod tests {
 
     #[test]
     fn fixes_color_only_the_commands() {
-        let shown = fix_shown("Run `keenable login` now");
+        let shown = ui::color_commands("Run `keenable login` now");
         assert!(!shown.contains('`'), "{shown}");
         assert!(
             shown.starts_with("Run ") && shown.ends_with(" now"),

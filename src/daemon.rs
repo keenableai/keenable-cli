@@ -253,6 +253,12 @@ mod platform {
     /// sun_path size, including the trailing NUL.
     const MAX_SOCKET_PATH: usize = if cfg!(target_os = "macos") { 104 } else { 108 };
 
+    /// Whether this base's socket path is too long to bind: commands go
+    /// direct then.
+    fn socket_path_too_long() -> bool {
+        socket_path().as_os_str().len() >= MAX_SOCKET_PATH
+    }
+
     /// Serialize a response as one protocol line, tagged with the daemon's
     /// identity so clients can tell who served it. Older daemons omit the
     /// tag, which clients treat as a mismatch.
@@ -702,10 +708,10 @@ mod platform {
     /// request starts with), which counts as activity for its idle timer.
     pub fn probe_daemon() -> DaemonProbe {
         use std::io::{BufRead, Write};
-        let sock = socket_path();
-        if sock.as_os_str().len() >= MAX_SOCKET_PATH {
+        if socket_path_too_long() {
             return DaemonProbe::Unsupported("its socket path is too long, so commands go direct");
         }
+        let sock = socket_path();
         if !sock.exists() {
             return DaemonProbe::NotRunning;
         }
@@ -717,7 +723,7 @@ mod platform {
             .and_then(|p| p.trim().parse().ok());
         stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
         stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
-        let request = format!("{{\"command\":\"{HANDSHAKE_COMMAND}\"}}\n");
+        let request = serde_json::json!({ "command": HANDSHAKE_COMMAND }).to_string() + "\n";
         let mut line = String::new();
         let answered = stream.write_all(request.as_bytes()).is_ok()
             && std::io::BufReader::new(&stream)
@@ -754,7 +760,7 @@ mod platform {
     pub fn ensure_daemon() -> Result<(), String> {
         // bind() would fail on an over-long path; go direct right away
         // instead of waiting for a daemon that can never start.
-        if socket_path().as_os_str().len() >= MAX_SOCKET_PATH {
+        if socket_path_too_long() {
             return Err("Daemon socket path is too long".to_string());
         }
         if !is_daemon_running() {

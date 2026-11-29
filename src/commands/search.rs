@@ -613,20 +613,7 @@ fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
 
     if output.is_human() {
         ui::error(&err.display());
-        err.print_cause();
-        if let Some(hint) = &hint {
-            let hint = ui::printable(hint);
-            ui::hint(&hint.replace("`keenable login`", &format!("{}", "keenable login".cyan())));
-        }
-        if let Some(url) = &err.docs_url {
-            ui::hint(&format!("Docs: {}", ui::one_line(url)));
-        }
-        if let Some(id) = &err.request_id {
-            ui::hint(&format!(
-                "Request ID: {} (quote it when contacting support)",
-                ui::one_line(id)
-            ));
-        }
+        print_error_hints(err, hint.as_deref(), true);
         eprintln!();
     } else {
         // YAML or JSON error output for agents (retry_after, request_id,
@@ -647,6 +634,25 @@ fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
         // One line on stderr too, so a script that reads only stderr (or
         // only checks it) sees the failure; the exit code says which kind.
         ui::error_line(&err.display());
+    }
+}
+
+/// The lines under a human error headline: the cause, `hint` (with
+/// `keenable login` colored), the docs link when `docs`, and the request id.
+pub(crate) fn print_error_hints(err: &ApiError, hint: Option<&str>, docs: bool) {
+    err.print_cause();
+    if let Some(hint) = hint {
+        let hint = ui::printable(hint);
+        ui::hint(&hint.replace("`keenable login`", &format!("{}", "keenable login".cyan())));
+    }
+    if docs && let Some(url) = &err.docs_url {
+        ui::hint(&format!("Docs: {}", ui::one_line(url)));
+    }
+    if let Some(id) = &err.request_id {
+        ui::hint(&format!(
+            "Request ID: {} (quote it when contacting support)",
+            ui::one_line(id)
+        ));
     }
 }
 
