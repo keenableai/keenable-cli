@@ -839,11 +839,8 @@ pub fn check_fetch_url(url: &str) -> Result<(), String> {
     let shown = shown_url(url);
     match reqwest::Url::parse(url) {
         Ok(u) if matches!(u.scheme(), "http" | "https") => Ok(()),
-        // Without "://" the "scheme" may be a user name (`alice:secret@…`).
-        Ok(u) if url.contains("://") => Err(format!(
-            "\"{shown}\" is not an http or https URL (scheme \"{}\")",
-            u.scheme()
-        )),
+        // The parsed scheme is never echoed: in `alice:secret@host` it is
+        // the user name. The masked URL shows a real scheme anyway.
         Ok(_) => Err(format!(
             "\"{shown}\" is not an http or https URL; pass an absolute http:// or https:// URL"
         )),
@@ -1301,7 +1298,9 @@ mod tests {
         assert!(err("not-a-url").contains("not a valid URL"));
         // A suggestion only when it would itself be a URL.
         assert!(!err("not a host.com").contains("did you mean"));
-        assert!(err("ftp://example.com").contains("scheme \"ftp\""));
+        assert!(
+            err("ftp://example.com").contains("\"ftp://example.com\" is not an http or https URL")
+        );
         assert!(err("mailto:a@b.c").contains("not an http or https URL"));
         assert!(err("https://").contains("not a valid URL"));
         assert!(err("-").contains("not"));
@@ -1320,6 +1319,10 @@ mod tests {
                 "https://***@exa mple.com",
             ),
             ("//alice:secret@example.com/file", "//***@example.com/file"),
+            (
+                "alice:secret@example.com/archive/https://mirror.example",
+                "***@example.com/archive/https://mirror.example",
+            ),
             (
                 "//alice:secret@example.com/?next=https://example.org",
                 "//***@example.com/?next=https://example.org",
