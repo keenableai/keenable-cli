@@ -10,6 +10,13 @@ that heading into the version number.
 
 ## Unreleased
 
+- `keenable search -` reads the query from stdin, and a `-` among the
+  `keenable fetch` URLs is replaced by the URLs read from stdin, one per line
+  (blank lines and `#` comments skipped). Empty input, more than 20 URLs in
+  total, `-` twice, more than 1 MiB of input, or `-` with a terminal on stdin
+  is a usage error (exit 2).
+- **Breaking:** `keenable search -` reads stdin instead of searching for `-`
+  (to search for `-`, pipe it in: `echo - | keenable search -`).
 - `--fields <a,b,...>` and `--jq <EXPR>` on `keenable search`, `fetch` and
   `monitors` (like `gh --json fields` / `--jq`), both implying `--json`.
   `--fields` keeps only the named keys in each result (search results, each
@@ -20,9 +27,11 @@ that heading into the version number.
   over the JSON and prints each value on its own line, strings without quotes.
   A filter that does not compile, an empty field name, or either flag with `-p`
   is a usage error (exit 2) before any request; a jq error at run time exits 1.
-  Errors print the usual JSON error object, unfiltered, and so do failed
-  entries of a multi-URL fetch. With either flag, a one-time webhook secret
-  also goes to stderr.
+  Errors print the usual JSON error object, unfiltered. In a multi-URL fetch,
+  `--fields` keeps a failed `{url, error}` entry whole and `--jq` sees it
+  whole; when every URL failed, both flags are ignored. With either flag, a
+  one-time webhook secret also goes to stderr. A jq filter cannot import
+  files (exit 2).
 - `--json` on `keenable search`, `fetch` and `monitors` prints compact
   one-line JSON on stdout instead of YAML: the same fields, and for errors the
   same keys as the YAML error object. It can't be combined with `-p` (exit 2).

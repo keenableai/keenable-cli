@@ -83,6 +83,7 @@ keenable search "query" -p                                 # Pretty output (for 
 keenable search "query" --json                             # Compact one-line JSON (for scripts, e.g. | jq; next release)
 keenable search "query" --fields title,url                 # Only these keys of each result, as JSON (next release)
 keenable search "query" --jq '.results[].url'              # Built-in jq filter: one URL per line (next release)
+echo "rust async" | keenable search -                      # Read the query from stdin (next release)
 keenable search "query" --mode realtime                    # Fastest response (default: pro, deeper retrieval)
 keenable search "query" --max-results 25                   # More results (1-50, default 10)
 keenable search "AI news" --site techcrunch.com            # Restrict to site
@@ -98,6 +99,12 @@ KEENABLE_API_KEY="$KEY" keenable search "query"            # Use a specific API 
 ```
 
 Works without login (free tier). Log in for higher rate limits.
+
+*(next release)* A query of `-` reads the query from stdin: all of it, trimmed,
+with its lines joined by single spaces (to search for `-` itself, pipe it in:
+`echo - | keenable search -`).
+Empty stdin is a usage error (exit 2), and so is `-` when stdin is a terminal,
+so the command never waits for typing.
 
 *(next release)* `--moderation moderate` or `--moderation strict` removes results a safety model
 judges unsafe at that level; results are removed, never replaced, so a search
@@ -130,8 +137,7 @@ everything else as compact JSON. A filter that does not compile, an empty
 field name, or either flag with `-p` is a usage error (exit 2) before any
 request; a jq error at run time exits 1. Errors print the usual JSON error
 object, unfiltered. With `--fields` or `--jq`, `monitors create` and `update`
-also print the one-time webhook secret on stderr, so it is never lost. With `monitors`, give `--fields` either before or after the
-subcommand, not both: the subcommand's wins.
+also print the one-time webhook secret on stderr, so it is never lost.
 
 #### Excluding domains
 
@@ -177,6 +183,8 @@ keenable fetch https://example.com -p   # Pretty output
 keenable fetch https://example.com --json   # Compact one-line JSON (next release)
 keenable fetch https://example.com --jq .content   # Just the page text, as plain text (next release)
 keenable fetch https://a.com https://b.com   # Several pages in one call (1 to 20 URLs, each once)
+printf "https://a.com\nhttps://b.com\n" | keenable fetch -   # URLs from stdin, one per line (next release)
+cat urls.txt | keenable fetch - -p                         # Same, pretty output (next release)
 keenable fetch https://example.com --max-age-hours 0    # Read the live page
 keenable fetch https://example.com --max-age-hours 24   # Re-read the page if the stored copy is older (0 to 720, fractions allowed)
 keenable fetch https://example.com --max-age-hours -1   # Stored copy only, of any age, never the live page (next release)
@@ -188,6 +196,8 @@ keenable fetch https://example.com --session-id agent-run-42   # Group with rela
 ```
 
 With a key (`keenable login`, `--api-key` or `KEENABLE_API_KEY`), fetch sends one `POST /v1/fetch` for all URLs. The call counts as one request toward the rate limit, and each page is billed at the fetch price. Without a key, fetch sends one `POST /v1/fetch/public` for one URL through the free tier and takes only `--max-chars`, `--prompt` and `--max-age-hours` (0.6.1 and older: only `--max-age-hours 0`); several URLs, `--schema`, `--links` or `--images` stop before any request with `API key required` and exit code 2.
+
+*(next release)* A `-` among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed, with blank lines and lines starting with `#` skipped (`keenable fetch https://a.com -` works). `-` can appear once, and the total after reading stdin must still be 1 to 20 URLs; anything else, or `-` when stdin is a terminal, is a usage error (exit 2) before any request. Without a key, the one-URL rule applies to the total.
 
 One URL prints the page as before. Several URLs print `results`: one page or `{url, error}` per URL, in the order given; `-p` shows each in turn. A page can also carry `image`, `favicon`, `images`, `links`, `structured`, `answer_error` (why `structured` is missing) and `stale` (an older stored copy, because a fresh read failed). The command fails only when the call fails as a whole or every URL failed; then it exits with the code of the most common page error.
 
