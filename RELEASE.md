@@ -8,7 +8,7 @@ tools/release.sh patch      # or minor (new features, or breaking: we stay below
 
 It prints the next version and asks once. Then it runs on its own. **One approval:** when the release is built, your browser opens the run page (and macOS shows a notification): click **Review deployments → Approve**. That publishes the GitHub Release and the Homebrew formula; the script then lands the Homebrew tap PR and prints where the release is. Users upgrade with `keenable update` or `brew update && brew upgrade keenable-cli`.
 
-Don't use the **Release build (runs from the tag)** workflow's Run button to release: it only re-runs a release that failed, by tag.
+Don't use the **Release build (runs from the tag)** workflow's Run button to release. If a release run fails, open that run and use **Re-run failed jobs**, never **Re-run all jobs**: a full re-run rebuilds the archives with new checksums, which no longer match the published release (the Homebrew job then refuses to replace the formula branch, and `tools/release-tap-pr.sh` refuses to merge).
 
 ## Cutting a release (automated)
 
@@ -26,7 +26,7 @@ It runs the **Cut release** workflow (bumps `Cargo.toml` + `Cargo.lock` on a `re
 
 Without the script: Actions -> **Cut release** -> Run workflow, then open the PR from the `release/vX.Y.Z` branch yourself and merge it. The workflow doesn't open the PR itself: a PR authored by `github-actions[bot]` can't be approved by the approval bridge, which also runs as that bot.
 
-No tokens: the workflow uses the default `GITHUB_TOKEN`, so `release.yml` has a hand-added `workflow_dispatch` trigger (`allow-dirty = ["ci"]` in `dist-workspace.toml`); it takes a required `tag` input and a `Resolve release tag` step in the `plan` job feeds every `--tag` (a dispatch from `main` is rejected); re-add both if you ever run `dist generate`. To re-run a release by hand: `gh workflow run release.yml --ref v0.5.1 -f tag=v0.5.1`.
+No tokens: the workflow uses the default `GITHUB_TOKEN`, so `release.yml` has a hand-added `workflow_dispatch` trigger (`allow-dirty = ["ci"]` in `dist-workspace.toml`); it takes a required `tag` input and a `Resolve release tag` step in the `plan` job feeds every `--tag` (a dispatch from `main` is rejected); re-add both if you ever run `dist generate`. To start the release workflow for a tag whose run never started: `gh workflow run release.yml --ref v0.5.1 -f tag=v0.5.1`. For a run that failed, use **Re-run failed jobs** on it instead (see the TL;DR).
 
 ## Cutting a release (manual)
 

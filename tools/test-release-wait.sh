@@ -84,7 +84,7 @@ scenario() {
   if [ -n "${MAC:-}" ]; then path="$work/mac:$path"; opener=""; fi
   local code=0 t0=$SECONDS
   if FAKE_DIR=$dir PATH="$path" RELEASE_OPENER="$opener" RELEASE_NO_OPEN="${NO_OPEN:-}" \
-    RELEASE_WAIT_PAUSE=0 RELEASE_WAIT_TRIES=20 RELEASE_WAIT_APPEAR_SECONDS=60 \
+    RELEASE_WAIT_PAUSE=0 RELEASE_WAIT_TRIES=20 RELEASE_WAIT_APPEAR_SECONDS=60 RELEASE_WAIT_REMIND_SECONDS="${REMIND:-600}" \
     bash "$here/release-wait.sh" 9.9.9 >"$dir/out" 2>&1; then code=0; else code=$?; fi
   local took=$((SECONDS - t0)) asks opens
   # Asks are counted from the script's own output. The opener runs in the
@@ -132,6 +132,16 @@ scenario asks_for_the_next_job_right_after_an_unreadable_wait 0 2 "$waiting" "$w
 scenario asks_when_a_later_wait_is_unreadable 0 2 "$waiting" "$running" "$waiting" "$done_ok" -- "$host" "$idle" fail "$idle"
 scenario no_ask_without_a_wait 0 0 "$running" "$done_ok" -- "$idle" "$idle"
 scenario fails_when_the_run_fails 1 0 "$running" "$done_bad" -- "$idle" "$idle"
+# It stops because the run failed, at once, not after running out of polls.
+grep -q "release.yml did not succeed for v9.9.9 (failure)" "$work/fails_when_the_run_fails/out" ||
+  fail "fails_when_the_run_fails: did not stop on the failed run"
+[ "$(cat "$work/fails_when_the_run_fails/n")" = 2 ] || fail "fails_when_the_run_fails: kept polling after the failure"
+# The run says waiting before its jobs do (an empty, successful read): no ask
+# until the jobs show, then exactly one.
+scenario empty_job_read_waits_for_the_jobs 0 1 "$waiting" "$waiting" "$done_ok" -- "$idle" "$host" "$idle"
+# Still waiting long after the ask (a missed or partial approval): remind.
+REMIND=0 scenario reminds_while_still_waiting 0 3 "$waiting" "$waiting" "$waiting" "$done_ok" -- \
+  "$host" "$host" "$host" "$idle"
 NO_OPEN=1 scenario no_open_only_prints 0 1 "$waiting" "$done_ok" -- "$host" "$idle"
 grep -q "your approval: publish v9.9.9 (host) -> https://x/runs/1" "$work/no_open_only_prints/out" ||
   fail "no_open_only_prints: no approval line"

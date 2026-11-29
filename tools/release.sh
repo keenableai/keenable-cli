@@ -7,11 +7,12 @@
 #      release/vX.Y.Z branch and dispatches CI on it)
 #   2. opens the PR as you, waits for that CI run and the approval, and
 #      squash-merges the exact commit it checked
-#   3. waits for the tag job and the dist release workflow, printing the link
-#      each time it waits for your approval in the `release` environment
-#      (the GitHub Release, then the Homebrew formula)
+#   3. waits for the tag job and the dist release workflow; asks for your one
+#      approval in the `release` environment (opens the run page, notifies on
+#      macOS; it covers the GitHub Release and the Homebrew formula)
 #   4. opens the Homebrew tap PR as you (the workflow pushed the formula to a
-#      keenable-cli-vX.Y.Z branch there), waits for its approval and merges it
+#      keenable-cli-vX.Y.Z branch there) once the release and the formula's
+#      files match, waits for its approval and merges it
 # Nothing is built or pushed from this machine.
 set -euo pipefail
 
@@ -23,7 +24,7 @@ for a in "$@"; do
   case "$a" in
     --yes | -y) yes=1 ;;
     --dry-run) dry=1 ;;
-    -h | --help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) bump=$a ;;
   esac
 done
@@ -147,7 +148,10 @@ done
 # and that head must be the commit the CI run we watched tested.
 head=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid)
 [ "$ci_sha" = "$head" ] || die "CI ran on ${ci_sha:0:7} but PR #$pr head is ${head:0:7}; the branch changed after CI started, re-run"
-extra=$(gh api "repos/$repo/pulls/$pr/files" --paginate --jq '.[].filename' | grep -v -E "$allowed" || true)
+# A failed request stops here (no fallback): the file list must be read.
+files=$(gh api "repos/$repo/pulls/$pr/files" --paginate --jq '.[].filename')
+[ -n "$files" ] || die "could not read the files of PR #$pr"
+extra=$(printf '%s\n' "$files" | grep -v -E "$allowed" || true)
 [ -z "$extra" ] || die "PR #$pr changes more than the release files ($extra); review it, then merge by hand"
 
 log "merging PR #$pr"
@@ -156,7 +160,7 @@ gh pr merge "$pr" --repo "$repo" --squash --delete-branch --match-head-commit "$
 log "waiting for the dist release of v$next"
 # Asks for your one approval (browser + notification) and returns once the
 # release is published.
-"$(dirname "$0")/release-wait.sh" "$next"
+RELEASE_REPO=$repo "$(dirname "$0")/release-wait.sh" "$next"
 
 # Prereleases don't update Homebrew (release.yml skips the formula job).
 if [[ "$next" == *-* ]]; then
@@ -165,4 +169,4 @@ fi
 
 # The formula job pushed the new formula to a keenable-cli-vX.Y.Z branch on
 # the tap; land it through a tap PR opened as you.
-"$(dirname "$0")/release-tap-pr.sh" "$next"
+RELEASE_REPO=$repo RELEASE_TAP=keenableai/homebrew-tap "$(dirname "$0")/release-tap-pr.sh" "$next"

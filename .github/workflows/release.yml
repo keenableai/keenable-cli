@@ -51,7 +51,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Only to re-run a release that failed: its tag, for example v0.7.1. To make a new release, run tools/release.sh patch|minor|major"
+        description: "Only for a release whose run never started: its tag, for example v0.7.1. A run that failed: use Re-run failed jobs on it (a full re-run rebuilds the archives with new checksums). A new release: tools/release.sh patch|minor|major"
         required: true
         type: string
   push:
@@ -391,9 +391,11 @@ jobs:
           # Hand-added, re-add after `dist generate`: the tap's main takes
           # changes only through an approved PR (org ruleset
           # require-bridge-approval), so the formula goes to a branch, and
-          # tools/release.sh opens and merges the tap PR. --force: a re-run
-          # replaces the branch of the same release.
-          git push --force origin "HEAD:refs/heads/${TAP_BRANCH}"
+          # tools/release.sh opens and merges the tap PR. No --force: a full
+          # re-run rebuilds the archives with new checksums, and must not
+          # replace the formula of the archives already published. If the
+          # branch exists, this push fails and says so.
+          git push origin "HEAD:refs/heads/${TAP_BRANCH}"
 
   announce:
     needs:

@@ -20,9 +20,12 @@ repo=${RELEASE_REPO:-keenableai/keenable-cli}
 pause=${RELEASE_WAIT_PAUSE:-10}
 tries=${RELEASE_WAIT_TRIES:-360}
 appear=${RELEASE_WAIT_APPEAR_SECONDS:-900}
+remind=${RELEASE_WAIT_REMIND_SECONDS:-600}
 
 log() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+command -v gh >/dev/null || die "gh is required (brew install gh)"
+command -v jq >/dev/null || die "jq is required (brew install jq)"
 
 # Best effort and never blocking: the release goes on whether or not a
 # browser or a notification shows up.
@@ -44,12 +47,14 @@ ask_approval() { # <url> <what>
 
 announced=" " # ids of the waiting jobs already asked for, space-separated
 in_wait=0 # 1 while a wait you were asked about goes on; 0 once nothing waits
+last_ask=0 # $SECONDS of the last ask: still waiting $remind s later asks again
 seen=0
 start=$SECONDS
 for _ in $(seq 1 "$tries"); do
   runs=$(gh run list --repo "$repo" --workflow release.yml --branch "v$version" \
     --json databaseId,status,conclusion,url 2>/dev/null || echo '[]')
-  if [ "$(jq '[.[] | select(.conclusion == "success")] | length' <<<"$runs")" != 0 ]; then
+  # Explicit true: a jq that fails must never read as "released".
+  if [ "$(jq 'any(.[]; .conclusion == "success")' <<<"$runs")" = true ]; then
     log "released: https://github.com/$repo/releases/tag/v$version"
     exit 0
   fi
@@ -58,10 +63,14 @@ for _ in $(seq 1 "$tries"); do
     waiting=$(jq -r '[.[] | select(.status == "waiting")][0] // empty | "\(.databaseId) \(.url)"' <<<"$runs")
     if [ -n "$waiting" ]; then
       run_id=${waiting%% *}
-      # "ID NAME" per waiting job.
+      # "ID NAME" per waiting job. A failed read and an empty one differ: an
+      # empty read (the jobs' status lags the run's) waits for the next poll.
+      readable=1
       jobs=$(gh run view "$run_id" --repo "$repo" --json jobs \
-        --jq '.jobs[] | select(.status == "waiting") | "\(.databaseId) \(.name)"' 2>/dev/null || true)
-      if [ -n "$jobs" ]; then
+        --jq '.jobs[] | select(.status == "waiting") | "\(.databaseId) \(.name)"' 2>/dev/null) || readable=0
+      if [ "$readable" = 1 ] && [ -z "$jobs" ]; then
+        :
+      elif [ -n "$jobs" ]; then
         fresh=1
         names=""
         while IFS= read -r job; do
@@ -72,13 +81,20 @@ for _ in $(seq 1 "$tries"); do
         # After an ask made while the jobs were unreadable, the jobs seen now
         # may be that approval or a new one; ask again rather than risk a
         # silent wait (a second tab beats a release that stalls).
-        [ "$fresh" = 1 ] && ask_approval "${waiting#* }" "publish v$version ($names)"
+        # Still waiting long after the ask (a missed or partial approval):
+        # remind rather than wait silently.
+        if [ "$fresh" = 0 ] && [ $((SECONDS - last_ask)) -ge "$remind" ]; then fresh=1; fi
+        if [ "$fresh" = 1 ]; then
+          ask_approval "${waiting#* }" "publish v$version ($names)"
+          last_ask=$SECONDS
+        fi
         while IFS= read -r job; do announced="$announced${job%% *} "; done <<<"$jobs"
         in_wait=1
-      elif [ "$in_wait" = 0 ]; then
+      elif [ "$in_wait" = 0 ] || [ $((SECONDS - last_ask)) -ge "$remind" ]; then
         # Jobs unreadable (e.g. a transient gh error) at the start of a wait:
         # ask without them. Mid-wait, the ask already happened.
         ask_approval "${waiting#* }" "publish v$version"
+        last_ask=$SECONDS
         in_wait=1
       fi
     else

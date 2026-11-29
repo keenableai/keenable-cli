@@ -23,7 +23,7 @@ answer() { if [ -n "$jqf" ]; then jq -r "$jqf" <<<"$1"; else printf '%s\n' "$1";
 case "$1 $2" in
   "api -H") cat "$FAKE_DIR/formula.rb" ;;
   "api repos/"*"/releases/tags/"*) [ -f "$FAKE_DIR/release_missing" ] && exit 1; answer "$(cat "$FAKE_DIR/release.json")" ;;
-  "api repos/"*"/branches/"*) [ -f "$FAKE_DIR/branch_missing" ] && exit 1; answer '{}' ;;
+  "api repos/"*"/branches/"*) [ -f "$FAKE_DIR/branch_missing" ] && exit 1; answer '{"commit":{"sha":"b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"}}' ;;
   "api repos/"*"/compare/"*) [ -f "$FAKE_DIR/compare_fails" ] && exit 1; answer "$(cat "$FAKE_DIR/compare.json")" ;;
   "pr list") answer "$(cat "$FAKE_DIR/pr_list.json")" ;;
   "pr create") echo "https://github.com/keenableai/homebrew-tap/pull/42" ;;
@@ -120,18 +120,37 @@ scenario fails_closed_when_compare_fails refuse "$own_pr" "$formula_only" compar
 scenario stops_without_the_branch refuse "$own_pr" "$formula_only" branch_missing
 # The tap branch can exist while the GitHub Release failed: never merge then.
 scenario refuses_without_a_published_release refuse "$own_pr" "$formula_only" release_missing
-RELEASE_JSON="{\"draft\":true,\"assets\":[]}" \
+# Checked before any PR exists: an unpublished release never gets a tap PR.
+scenario opens_no_pr_without_a_published_release refuse '[]' "$formula_only" release_missing
+! grep -q "^pr create" "$work/opens_no_pr_without_a_published_release/calls.log" ||
+  fail "opens_no_pr_without_a_published_release: a tap PR was opened"
+RELEASE_JSON="{\"draft\":false,\"assets\":[{\"browser_download_url\":\"$dl/kc-mac.tar.gz\",\"digest\":\"sha256:$mac\"},{\"browser_download_url\":\"$dl/kc-linux.tar.gz\",\"digest\":\"sha256:dddd\"}]}" \
+  scenario opens_no_pr_for_rebuilt_archives refuse '[]' "$formula_only"
+! grep -q "^pr create" "$work/opens_no_pr_for_rebuilt_archives/calls.log" ||
+  fail "opens_no_pr_for_rebuilt_archives: a tap PR was opened"
+# A draft whose files match must still be refused: only the draft check stops it.
+RELEASE_JSON="{\"draft\":true,\"assets\":[
+  {\"browser_download_url\":\"$dl/kc-mac.tar.gz\",\"digest\":\"sha256:$mac\"},
+  {\"browser_download_url\":\"$dl/kc-linux.tar.gz\",\"digest\":\"sha256:$lin\"}]}" \
   scenario refuses_a_draft_release refuse "$own_pr" "$formula_only"
 RELEASE_JSON="{\"draft\":false,\"assets\":[{\"browser_download_url\":\"$dl/kc-mac.tar.gz\",\"digest\":\"sha256:$mac\"}]}" \
   scenario refuses_a_missing_archive refuse "$own_pr" "$formula_only"
 # Same names, different bytes (a rebuilt release): the checksums must match.
 RELEASE_JSON="{\"draft\":false,\"assets\":[{\"browser_download_url\":\"$dl/kc-mac.tar.gz\",\"digest\":\"sha256:$mac\"},{\"browser_download_url\":\"$dl/kc-linux.tar.gz\",\"digest\":\"sha256:dddd\"}]}" \
   scenario refuses_a_checksum_mismatch refuse "$own_pr" "$formula_only"
-FORMULA="${formula_ok/download\/v9.9.9\/kc-mac/download\/v9.9.8\/kc-mac}" \
-  scenario refuses_another_versions_url refuse "$own_pr" "$formula_only"
+FORMULA="class KeenableCli < Formula
+  url \"https://github.com/keenableai/keenable-cli/releases/download/v9.9.8/kc-mac.tar.gz\"
+  sha256 \"$mac\"
+  url \"$dl/kc-linux.tar.gz\"
+  sha256 \"$lin\"
+end" scenario refuses_another_versions_url refuse "$own_pr" "$formula_only"
 # One correct URL, one with a typo in the repository: the full URL counts.
-FORMULA="${formula_ok/keenable-cli\/releases\/download\/v9.9.9\/kc-linux/keenable-clj\/releases\/download\/v9.9.9\/kc-linux}" \
-  scenario refuses_a_wrong_repository_url refuse "$own_pr" "$formula_only"
+FORMULA="class KeenableCli < Formula
+  url \"$dl/kc-mac.tar.gz\"
+  sha256 \"$mac\"
+  url \"https://github.com/keenableai/keenable-clj/releases/download/v9.9.9/kc-linux.tar.gz\"
+  sha256 \"$lin\"
+end" scenario refuses_a_wrong_repository_url refuse "$own_pr" "$formula_only"
 FORMULA="$(printf '%s\n' "$formula_ok" | grep -v "sha256 \"$lin\"")" \
   scenario refuses_a_url_without_its_sha256 refuse "$own_pr" "$formula_only"
 FORMULA='class KeenableCli < Formula
