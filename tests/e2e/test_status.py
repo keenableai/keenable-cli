@@ -75,6 +75,7 @@ def test_status_after_login_reads_the_saved_key(home):
     assert home("logout", key=False).code == 0
 
 
+@pytest.mark.offline
 def test_status_keyless(home):
     """An empty KEENABLE_HOME and no key: no request, exit 0."""
     res = home("status", "--json", key=False)
@@ -102,6 +103,7 @@ def test_status_invalid_key_exits_3(home):
     assert "keen_invalid_e2e_0000000000000000" not in res.out + res.err
 
 
+@pytest.mark.offline
 def test_status_invalid_api_url_is_a_json_error(home):
     res = home("status", "--json", key=False, env={"KEENABLE_API_URL": "http://example.com"})
     assert res.code == 1
