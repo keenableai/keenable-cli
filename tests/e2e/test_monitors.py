@@ -55,6 +55,26 @@ def test_monitors_list(kn):
         assert m["object"] == "monitor"
 
 
+def test_monitors_list_fields_and_jq(kn):
+    res = kn("monitors", "list", "--limit", "5", "--fields", "id,object")
+    assert res.code == 0, res.err
+    data = res.json()  # --fields implies --json
+    assert "has_more" in data  # top-level keys stay
+    for m in data["data"]:
+        assert list(m) == ["id", "object"], m
+    res = kn("monitors", "list", "--limit", "5", "--jq", ".data[].id")
+    assert res.code == 0, res.err
+    for line in res.out.splitlines():
+        assert line.startswith("mon_"), line  # raw strings, no quotes
+
+
+def test_monitors_stats_fields(kn):
+    # stats is one object: --fields keeps its own keys.
+    res = kn("monitors", "stats", "--fields", "total")
+    assert res.code == 0, res.err
+    assert list(res.json()) == ["total"]
+
+
 def test_monitors_stats(kn):
     res = kn("monitors", "stats")
     assert res.code == 0, res.err

@@ -293,6 +293,23 @@ async fn create_pretty_shows_the_monitor_and_the_one_time_secret() {
 }
 
 #[tokio::test]
+async fn create_with_jq_or_fields_honors_them_and_shows_the_secret_on_stderr() {
+    let stub = Stub::start(Routes::from([("POST /v1/monitors", (201, monitor()))])).await;
+    let (out, stdout, stderr) = monitors(&stub, &["create", "q", "--jq", ".id"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stdout, "mon_1\n");
+    assert!(stderr.contains("webhook secret: whsec_123"), "{stderr}");
+    let (out, stdout, stderr) = monitors(&stub, &["create", "q", "--fields", "id"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stdout, "{\"id\":\"mon_1\"}\n");
+    assert!(stderr.contains("webhook secret: whsec_123"), "{stderr}");
+    // Plain JSON and YAML print the secret on stdout as sent, nothing more.
+    let (_, stdout, stderr) = monitors(&stub, &["create", "q", "--json"]).await;
+    assert!(stdout.contains("whsec_123"), "{stdout}");
+    assert!(!stderr.contains("whsec_123"), "{stderr}");
+}
+
+#[tokio::test]
 async fn list_pretty_pages_and_explains_an_empty_list() {
     let page = json!({"data": [monitor()], "has_more": true, "next_cursor": "cur_2"});
     let stub = Stub::start(Routes::from([("GET /v1/monitors", (200, page))])).await;

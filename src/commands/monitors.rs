@@ -12,8 +12,9 @@ use serde_json::{Map, Value, json};
 use crate::api::{ApiError, api_key_client, api_url, handle_response};
 use crate::commands::search::{handle_api_error, key_override_or_exit, stored_key_not_used};
 use crate::config;
+use crate::filter::Shape;
 use crate::net;
-use crate::output::{Output, print_machine};
+use crate::output::{Output, print_result};
 use crate::ui;
 
 /// When a monitor runs: an interval, a cron expression or a single time.
@@ -279,13 +280,37 @@ pub enum View {
     Plain,
 }
 
+impl View {
+    /// Where the items are for `--fields`: each element of `data` in a list
+    /// answer, else the answer itself.
+    pub fn shape(self) -> Shape {
+        match self {
+            Self::Monitors | Self::Results | Self::Runs | Self::Deliveries => Shape::Items("data"),
+            Self::Monitor | Self::Run | Self::Plain => Shape::Object,
+        }
+    }
+}
+
 /// Run a call and print the answer on stdout: YAML, compact JSON with
 /// `--json`, or a readable view with `-p` (its header and hints on stderr).
 pub async fn run(call: Call, view: View, output: Output, api_key: Option<&str>) {
     let key = key_or_exit(key_override_or_exit(api_key, output), output);
     match send(&call, &key).await {
         Ok(data) if output.is_human() => print_pretty(view, &data),
-        Ok(data) => print_machine(&data, output),
+        Ok(data) => {
+            // `--fields` / `--jq` can leave the one-time webhook secret out
+            // of stdout; it is never lost: stderr gets it, as with `-p`.
+            if let (Some(secret), Some(_)) = (
+                data["webhook"]["secret"].as_str(),
+                crate::filter::installed(),
+            ) {
+                ui::warning_line(&format!(
+                    "webhook secret: {} (store it now: it is not shown again)",
+                    ui::one_line(secret)
+                ));
+            }
+            print_result(&data, output, view.shape());
+        }
         Err(e) => handle_api_error((*e, true), output),
     }
 }
@@ -497,7 +522,7 @@ fn joined(list: &Value) -> Option<String> {
     (!items.is_empty()).then(|| items.join(", "))
 }
 
-fn print_result(p: &Value) {
+fn print_result_item(p: &Value) {
     let title = p["title"].as_str().unwrap_or("Untitled");
     outln!("   {}", ui::one_line(title).bold());
     outln!("      {}", ui::one_line(text(p, "url")).cyan());
@@ -581,14 +606,14 @@ fn print_pretty(view: View, data: &Value) {
                 );
             }
             for p in items {
-                print_result(p);
+                print_result_item(p);
             }
             more_hint(data);
         }
         View::Run => {
             print_run(data);
             for p in data["results"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
-                print_result(p);
+                print_result_item(p);
             }
         }
         View::Runs => {
