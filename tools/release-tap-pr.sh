@@ -53,23 +53,28 @@ done
 head=$(gh pr view "$pr" --repo "$tap" --json headRefOid --jq .headRefOid)
 [ -n "$head" ] || die "could not read the head of tap PR #$pr"
 
-# The formula's downloads must exist before it reaches users: the release is
-# published (not a draft) and has every archive the formula at that commit
-# points at. The formula job runs alongside the GitHub Release job, so its
-# branch can exist while the release failed.
+# What the formula downloads must be exactly what is published: release
+# vX.Y.Z is out (not a draft), and every `url` in the formula at the pinned
+# commit, with the `sha256` after it, equals a published asset's download URL
+# and SHA-256 digest. The formula job runs alongside the GitHub Release job,
+# so its branch can exist while the release failed or was rebuilt.
 src=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$tap/contents/$formula?ref=$head")
-urls=$(printf '%s\n' "$src" | grep -oE 'releases/download/[^/"]+/[^/"]+' | sort -u || true)
-[ -n "$urls" ] || die "the formula in tap PR #$pr has no release download URLs"
-assets=$(gh release view "v$version" --repo "$repo" --json isDraft,assets \
-  --jq 'if .isDraft then error("draft") else .assets[].name end') ||
+# "URL SHA256" per url line; UNPAIRED for a url without its sha256 (or a
+# sha256 without a url), so nothing in the formula goes unchecked.
+pairs=$(printf '%s\n' "$src" | awk '
+  function quoted(line) { return match(line, /"[^"]*"/) ? substr(line, RSTART + 1, RLENGTH - 2) : "" }
+  /^[[:space:]]*url[[:space:]]/ { if (u != "") bad = 1; u = quoted($0); if (u == "") bad = 1; next }
+  /^[[:space:]]*sha256[[:space:]]/ { h = quoted($0); if (u == "" || h == "") { bad = 1; next } print u " " h; u = ""; next }
+  END { if (u != "" || bad) print "UNPAIRED" }')
+[ -n "$pairs" ] || die "the formula in tap PR #$pr has no url/sha256 pairs"
+published=$(gh api "repos/$repo/releases/tags/v$version" \
+  --jq 'if .draft then error("draft") else .assets[] | .browser_download_url + " " + ((.digest // "") | ltrimstr("sha256:")) end') ||
   die "release v$version is not published; merge the tap PR only after it is"
-for url in $urls; do
-  rest=${url#releases/download/}
-  tag=${rest%%/*}
-  name=${rest#*/}
-  [ "$tag" = "v$version" ] || die "the formula in tap PR #$pr downloads from $tag, not v$version"
-  printf '%s\n' "$assets" | grep -qxF "$name" || die "release v$version has no $name, which the formula downloads"
-done
+while IFS= read -r pair; do
+  [ "$pair" != UNPAIRED ] || die "the formula in tap PR #$pr has a url without its sha256 (or the reverse)"
+  printf '%s\n' "$published" | grep -qxF "$pair" ||
+    die "the formula in tap PR #$pr downloads ${pair%% *} with sha256 ${pair##* }, which release v$version does not publish"
+done <<<"$pairs"
 # The check runs inside jq, on the exact file list; bash only sees true or
 # false (command substitution would strip a filename's trailing newlines).
 only_formula=$(gh api "repos/$tap/compare/main...$head" \

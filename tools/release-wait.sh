@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Wait for a release to be published: tools/release-wait.sh X.Y.Z
 #
-# Polls the release workflow's runs on the vX.Y.Z tag. While a run waits for
-# the protected `release` environment it asks for your approval once (opens the
-# run page, and on macOS shows a notification), and asks again only after that
-# wait has ended. Exits 0 once a run succeeded. tools/release.sh runs it.
+# Polls the release workflow's runs on the vX.Y.Z tag. When jobs wait for the
+# protected `release` environment it asks for your approval (opens the run
+# page, and on macOS shows a notification): once per approval, not per poll.
+# It asks when none of the waiting jobs was announced before, so jobs joining
+# an approval you were already asked for don't ask again, and a job that waits
+# after you approved the others does. Exits 0 once a run succeeded.
+# tools/release.sh runs it.
 # Tested by tools/test-release-wait.sh.
 #
 # RELEASE_NO_OPEN=1 only prints the link. RELEASE_OPENER=<cmd> opens the link
@@ -39,7 +42,8 @@ ask_approval() { # <url> <what>
   fi
 }
 
-asked=""
+announced=" " # ids of the waiting jobs already asked for, space-separated
+asked_run="" # fallback when the jobs can't be read: once per run
 seen=0
 start=$SECONDS
 for _ in $(seq 1 "$tries"); do
@@ -54,15 +58,23 @@ for _ in $(seq 1 "$tries"); do
     waiting=$(jq -r '[.[] | select(.status == "waiting")][0] // empty | "\(.databaseId) \(.url)"' <<<"$runs")
     if [ -n "$waiting" ]; then
       run_id=${waiting%% *}
-      # Once per wait of a run, whatever jobs join it during that wait.
-      if [ "$asked" != "$run_id" ]; then
-        jobs=$(gh run view "$run_id" --repo "$repo" --json jobs \
-          --jq '[.jobs[] | select(.status == "waiting") | .name] | join(" + ")' 2>/dev/null || true)
-        ask_approval "${waiting#* }" "publish v$version${jobs:+ ($jobs)}"
-        asked=$run_id
+      # "ID NAME" per waiting job.
+      jobs=$(gh run view "$run_id" --repo "$repo" --json jobs \
+        --jq '.jobs[] | select(.status == "waiting") | "\(.databaseId) \(.name)"' 2>/dev/null || true)
+      if [ -n "$jobs" ]; then
+        fresh=1
+        names=""
+        while IFS= read -r job; do
+          id=${job%% *}
+          names="${names:+$names + }${job#* }"
+          case "$announced" in *" $id "*) fresh=0 ;; esac
+        done <<<"$jobs"
+        [ "$fresh" = 1 ] && ask_approval "${waiting#* }" "publish v$version ($names)"
+        while IFS= read -r job; do announced="$announced${job%% *} "; done <<<"$jobs"
+      elif [ "$asked_run" != "$run_id" ]; then
+        ask_approval "${waiting#* }" "publish v$version"
+        asked_run=$run_id
       fi
-    else
-      asked="" # the wait is over: ask again if a new one starts
     fi
     # Every run finished and none succeeded (failed, cancelled, timed out).
     if [ "$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")" = 0 ]; then

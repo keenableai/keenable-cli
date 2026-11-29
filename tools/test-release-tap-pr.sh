@@ -22,7 +22,7 @@ done
 answer() { if [ -n "$jqf" ]; then jq -r "$jqf" <<<"$1"; else printf '%s\n' "$1"; fi; }
 case "$1 $2" in
   "api -H") cat "$FAKE_DIR/formula.rb" ;;
-  "release view") [ -f "$FAKE_DIR/release_missing" ] && exit 1; answer "$(cat "$FAKE_DIR/release.json")" ;;
+  "api repos/"*"/releases/tags/"*) [ -f "$FAKE_DIR/release_missing" ] && exit 1; answer "$(cat "$FAKE_DIR/release.json")" ;;
   "api repos/"*"/branches/"*) [ -f "$FAKE_DIR/branch_missing" ] && exit 1; answer '{}' ;;
   "api repos/"*"/compare/"*) [ -f "$FAKE_DIR/compare_fails" ] && exit 1; answer "$(cat "$FAKE_DIR/compare.json")" ;;
   "pr list") answer "$(cat "$FAKE_DIR/pr_list.json")" ;;
@@ -41,11 +41,23 @@ resolved=$(PATH="$work/bin:$PATH" command -v gh)
 fails=0
 fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 
-release_ok='{"isDraft":false,"assets":[{"name":"kc-mac.tar.gz"},{"name":"kc-linux.tar.gz"},{"name":"x.sha256"}]}'
-formula_ok='class KeenableCli < Formula
-  url "https://github.com/keenableai/keenable-cli/releases/download/v9.9.9/kc-mac.tar.gz"
-  url "https://github.com/keenableai/keenable-cli/releases/download/v9.9.9/kc-linux.tar.gz"
-end'
+dl=https://github.com/keenableai/keenable-cli/releases/download/v9.9.9
+mac=aaaa000000000000000000000000000000000000000000000000000000000001
+lin=bbbb000000000000000000000000000000000000000000000000000000000002
+release_ok="{\"draft\":false,\"assets\":[
+  {\"browser_download_url\":\"$dl/kc-mac.tar.gz\",\"digest\":\"sha256:$mac\"},
+  {\"browser_download_url\":\"$dl/kc-linux.tar.gz\",\"digest\":\"sha256:$lin\"},
+  {\"browser_download_url\":\"$dl/x.sha256\",\"digest\":\"sha256:cccc\"}]}"
+formula_ok="class KeenableCli < Formula
+  on_macos do
+    url \"$dl/kc-mac.tar.gz\"
+    sha256 \"$mac\"
+  end
+  on_linux do
+    url \"$dl/kc-linux.tar.gz\"
+    sha256 \"$lin\"
+  end
+end"
 # scenario <name> <want: merge N | refuse> <pr_list json> <compare json> [flag files...]
 # RELEASE_JSON / FORMULA override the published release and the formula text.
 scenario() {
@@ -108,13 +120,23 @@ scenario fails_closed_when_compare_fails refuse "$own_pr" "$formula_only" compar
 scenario stops_without_the_branch refuse "$own_pr" "$formula_only" branch_missing
 # The tap branch can exist while the GitHub Release failed: never merge then.
 scenario refuses_without_a_published_release refuse "$own_pr" "$formula_only" release_missing
-RELEASE_JSON='{"isDraft":true,"assets":[{"name":"kc-mac.tar.gz"},{"name":"kc-linux.tar.gz"}]}' \
+RELEASE_JSON="{\"draft\":true,\"assets\":[]}" \
   scenario refuses_a_draft_release refuse "$own_pr" "$formula_only"
-RELEASE_JSON='{"isDraft":false,"assets":[{"name":"kc-mac.tar.gz"}]}' \
+RELEASE_JSON="{\"draft\":false,\"assets\":[{\"browser_download_url\":\"$dl/kc-mac.tar.gz\",\"digest\":\"sha256:$mac\"}]}" \
   scenario refuses_a_missing_archive refuse "$own_pr" "$formula_only"
-FORMULA='url "https://github.com/keenableai/keenable-cli/releases/download/v9.9.8/kc-mac.tar.gz"' \
+# Same names, different bytes (a rebuilt release): the checksums must match.
+RELEASE_JSON="{\"draft\":false,\"assets\":[{\"browser_download_url\":\"$dl/kc-mac.tar.gz\",\"digest\":\"sha256:$mac\"},{\"browser_download_url\":\"$dl/kc-linux.tar.gz\",\"digest\":\"sha256:dddd\"}]}" \
+  scenario refuses_a_checksum_mismatch refuse "$own_pr" "$formula_only"
+FORMULA="${formula_ok/download\/v9.9.9\/kc-mac/download\/v9.9.8\/kc-mac}" \
   scenario refuses_another_versions_url refuse "$own_pr" "$formula_only"
-grep -qx "release view v9.9.9 --repo keenableai/keenable-cli --json isDraft,assets --jq .*" "$work/opens_and_merges/calls.log" ||
+# One correct URL, one with a typo in the repository: the full URL counts.
+FORMULA="${formula_ok/keenable-cli\/releases\/download\/v9.9.9\/kc-linux/keenable-clj\/releases\/download\/v9.9.9\/kc-linux}" \
+  scenario refuses_a_wrong_repository_url refuse "$own_pr" "$formula_only"
+FORMULA="$(printf '%s\n' "$formula_ok" | grep -v "sha256 \"$lin\"")" \
+  scenario refuses_a_url_without_its_sha256 refuse "$own_pr" "$formula_only"
+FORMULA='class KeenableCli < Formula
+end' scenario refuses_a_formula_without_urls refuse "$own_pr" "$formula_only"
+grep -qx "api repos/keenableai/keenable-cli/releases/tags/v9.9.9 --jq .*" "$work/opens_and_merges/calls.log" ||
   fail "the release is not checked before merging"
 
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
