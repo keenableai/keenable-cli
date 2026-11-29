@@ -741,13 +741,6 @@ fn exit_agent_error(err: &ApiError, hint: &str, exit: i32) -> ! {
     std::process::exit(exit);
 }
 
-/// An invalid `KEENABLE_API_URL`, for `--non-interactive` / `--complete`:
-/// the error as JSON, like their other failures.
-pub fn exit_invalid_api_base_json(msg: &str) -> ! {
-    let (err, hint) = crate::api::invalid_api_base_error(msg);
-    exit_agent_error(&err, &hint, 1)
-}
-
 /// A local setup error of an agent-mode login (bad SSL_CERT_FILE, client
 /// build): its transport hint, if any, and exit 1.
 fn exit_agent_local_error(err: impl Into<ApiError>) -> ! {

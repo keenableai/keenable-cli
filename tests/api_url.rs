@@ -1,10 +1,12 @@
-//! `KEENABLE_API_URL` end to end: the built binary against a loopback stub
-//! API. No request leaves the machine.
+//! `KEENABLE_API_URL` end to end, and `-` reading the search query or fetch
+//! URLs from stdin: the built binary against a loopback stub API. No request
+//! leaves the machine.
 
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Output, Stdio};
 use std::sync::{Arc, Mutex};
 
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -14,6 +16,7 @@ struct Seen {
     method: String,
     path: String,
     api_key: Option<String>,
+    body: Value,
 }
 
 type Log = Arc<Mutex<Vec<Seen>>>;
@@ -59,9 +62,18 @@ async fn serve(stream: TcpStream, seen: Log) -> std::io::Result<()> {
     }
     let mut body = vec![0; content_length];
     stream.read_exact(&mut body).await?;
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
 
-    let payload =
-        format!(r#"{{"results":[{{"url":"https://stub.example{path}","title":"stub"}}]}}"#);
+    // A fetch of `https://fail.example/` answers with one read page and that
+    // URL as a failed page.
+    let fails = body["urls"]
+        .as_array()
+        .is_some_and(|urls| urls.iter().any(|u| u == "https://fail.example/"));
+    let payload = if fails {
+        r#"{"results":[{"url":"https://example.org/","title":"stub"},{"url":"https://fail.example/","error":{"status":404,"error":"Target failed","type":"target_error","code":"target_http_error","message":"The site answered 404 for /private-detail"}}]}"#.to_string()
+    } else {
+        format!(r#"{{"results":[{{"url":"https://stub.example{path}","title":"stub"}}]}}"#)
+    };
     // `/redirect/<port>/...` answers with a redirect to another loopback port.
     let redirect = path
         .strip_prefix("/redirect/")
@@ -71,6 +83,7 @@ async fn serve(stream: TcpStream, seen: Log) -> std::io::Result<()> {
         method,
         path,
         api_key,
+        body,
     });
     if let Some(location) = redirect {
         let response = format!(
@@ -106,16 +119,27 @@ fn temp_home(name: &str) -> PathBuf {
         nanos % 1_000_000_000
     ));
     std::fs::create_dir_all(dir.join(".keenable")).unwrap();
+    // A fresh update-check cache, so -p runs never ask GitHub for a release.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        dir.join(".keenable/.update_check"),
+        format!(r#"{{"last_check":{now},"latest_version":"0.0.0"}}"#),
+    )
+    .unwrap();
     dir
 }
 
-async fn keenable(home: &Path, api_url: &str, args: &[&str]) -> Output {
+/// The binary with a test home and base, and no key or proxy from the
+/// environment.
+fn command(home: &Path, api_url: &str, args: &[&str]) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
     cmd.args(args)
         .env("KEENABLE_HOME", home)
         .env("KEENABLE_API_URL", api_url)
-        .env("KEENABLE_APP_TITLE", "keenable-cli-test")
-        .stdin(std::process::Stdio::null());
+        .env("KEENABLE_APP_TITLE", "keenable-cli-test");
     for var in [
         "KEENABLE_API_KEY",
         "HTTPS_PROXY",
@@ -127,7 +151,30 @@ async fn keenable(home: &Path, api_url: &str, args: &[&str]) -> Output {
     ] {
         cmd.env_remove(var);
     }
+    cmd
+}
+
+async fn keenable(home: &Path, api_url: &str, args: &[&str]) -> Output {
+    let mut cmd = command(home, api_url, args);
+    cmd.stdin(Stdio::null());
     tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
+        .await
+        .expect("keenable timed out")
+        .unwrap()
+}
+
+/// Run the binary with `input` piped to stdin.
+async fn keenable_with_input(home: &Path, api_url: &str, args: &[&str], input: &str) -> Output {
+    let mut cmd = command(home, api_url, args);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // The CLI may exit before reading stdin (a usage error): ignore EPIPE.
+    let _ = stdin.write_all(input.as_bytes()).await;
+    drop(stdin);
+    tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output())
         .await
         .expect("keenable timed out")
         .unwrap()
@@ -651,23 +698,8 @@ async fn closed_port() -> u16 {
 }
 
 async fn keenable_with_env(home: &Path, api_url: &str, args: &[&str], key_env: &str) -> Output {
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
-    cmd.args(args)
-        .env("KEENABLE_HOME", home)
-        .env("KEENABLE_API_URL", api_url)
-        .env("KEENABLE_APP_TITLE", "keenable-cli-test")
-        .env("KEENABLE_API_KEY", key_env)
-        .stdin(std::process::Stdio::null());
-    for var in [
-        "HTTPS_PROXY",
-        "https_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-    ] {
-        cmd.env_remove(var);
-    }
+    let mut cmd = command(home, api_url, args);
+    cmd.env("KEENABLE_API_KEY", key_env).stdin(Stdio::null());
     tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
         .await
         .expect("keenable timed out")
@@ -780,5 +812,290 @@ async fn blank_api_key_env_warns_and_is_ignored() {
     assert_eq!(seen[0].api_key, None);
     assert_eq!(seen[1].path, "/v1/search");
     assert_eq!(seen[1].api_key.as_deref(), Some("keen_local"));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// `--json` prints the same value as YAML, as one line of JSON, with nothing
+/// on stderr; `-p` prints the results on stdout (no escape bytes when stdout
+/// is a pipe) and its header on stderr; `--json -p` is a usage error.
+#[tokio::test]
+async fn json_and_pretty_output_go_to_stdout() {
+    let (port, _log) = spawn_stub().await;
+    let home = temp_home("output-modes");
+    let base = format!("http://127.0.0.1:{port}");
+
+    for args in [
+        &["search", "q"][..],
+        &["fetch", "https://example.org"][..],
+        &["fetch", "https://example.org", "--api-key", "keen_test"][..],
+        &[
+            "fetch",
+            "https://example.org",
+            "https://example.com",
+            "--api-key",
+            "keen_test",
+        ][..],
+        &["monitors", "list", "--api-key", "keen_test"][..],
+        &["monitors", "get", "mon_1", "--api-key", "keen_test"][..],
+    ] {
+        let yaml = keenable(&home, &base, args).await;
+        assert!(yaml.status.success(), "{args:?}: {}", text(&yaml.stderr));
+        let from_yaml: serde_json::Value = serde_yaml::from_slice(&yaml.stdout).unwrap();
+
+        let json = keenable(&home, &base, &[args, &["--json"]].concat()).await;
+        assert!(json.status.success(), "{args:?}: {}", text(&json.stderr));
+        let stdout = text(&json.stdout);
+        assert_eq!(stdout.lines().count(), 1, "{args:?}: {stdout}");
+        assert!(stdout.ends_with('\n'), "{args:?}: {stdout}");
+        let from_json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(from_json, from_yaml, "{args:?}");
+        assert!(json.stderr.is_empty(), "{args:?}: {}", text(&json.stderr));
+
+        let pretty = keenable(&home, &base, &[args, &["-p"]].concat()).await;
+        assert!(
+            pretty.status.success(),
+            "{args:?}: {}",
+            text(&pretty.stderr)
+        );
+        assert!(
+            !pretty.stdout.contains(&0x1b),
+            "{args:?}: escape bytes on stdout"
+        );
+        assert!(text(&pretty.stderr).contains("👀"), "{args:?}");
+
+        let both = keenable(&home, &base, &[args, &["--json", "-p"]].concat()).await;
+        assert_eq!(both.status.code(), Some(2), "{args:?}");
+        assert!(both.stdout.is_empty(), "{args:?}");
+    }
+
+    // The results themselves are on stdout in pretty mode.
+    let out = keenable(&home, &base, &["search", "q", "-p"]).await;
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("stub"), "{stdout}");
+    assert!(
+        stdout.contains("https://stub.example/v1/search/public"),
+        "{stdout}"
+    );
+    assert!(!text(&out.stderr).contains("https://stub.example"));
+    let out = keenable(&home, &base, &["fetch", "https://example.org", "-p"]).await;
+    assert!(text(&out.stdout).contains("https://stub.example/v1/fetch/public"));
+    let out = keenable(
+        &home,
+        &base,
+        &[
+            "fetch",
+            "https://example.org",
+            "https://example.com",
+            "-p",
+            "--api-key",
+            "keen_test",
+        ],
+    )
+    .await;
+    assert!(text(&out.stdout).contains("https://stub.example/v1/fetch"));
+
+    // Both are global on `monitors`: split across levels is refused too.
+    let out = keenable(
+        &home,
+        &base,
+        &["monitors", "--json", "list", "-p", "--api-key", "keen_test"],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(2));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// Errors in JSON mode: the YAML error object's keys, as JSON on stdout, and
+/// the same one-line summary on stderr.
+#[tokio::test]
+async fn json_errors_carry_the_yaml_keys() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("json-errors");
+    let base = format!("http://127.0.0.1:{port}");
+
+    for args in [
+        &["search", "q", "--api-key", " "][..],
+        &["fetch", "https://example.org", "--api-key", " "][..],
+        &["fetch", "https://example.org", "--links", "5"][..],
+        &["monitors", "list"][..],
+    ] {
+        let yaml = keenable(&home, &base, args).await;
+        let json = keenable(&home, &base, &[args, &["--json"]].concat()).await;
+        assert_ne!(json.status.code(), Some(0), "{args:?}");
+        assert_eq!(json.status.code(), yaml.status.code(), "{args:?}");
+        assert_eq!(json.stderr, yaml.stderr, "{args:?}");
+        assert!(text(&json.stderr).starts_with("error: "), "{args:?}");
+        let from_yaml: serde_json::Value = serde_yaml::from_slice(&yaml.stdout).unwrap();
+        let from_json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert_eq!(from_json, from_yaml, "{args:?}");
+        assert!(from_json["hint"].is_string(), "{args:?}: {from_json}");
+    }
+    assert_eq!(
+        keenable(&home, &base, &["monitors", "list", "--json"])
+            .await
+            .status
+            .code(),
+        Some(3)
+    );
+    assert!(log.lock().unwrap().is_empty());
+
+    // An invalid KEENABLE_API_URL, too.
+    let out = keenable(&home, "ftp://example.com", &["search", "q", "--json"]).await;
+    assert_eq!(out.status.code(), Some(1));
+    let error: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(error["error"], "Invalid KEENABLE_API_URL");
+    assert!(error["message"].is_string() && error["hint"].is_string());
+    assert!(text(&out.stderr).starts_with("error: KEENABLE_API_URL"));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn search_dash_sends_the_stdin_query_in_the_body() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("stdin-search");
+    let out = keenable_with_input(
+        &home,
+        &format!("http://127.0.0.1:{port}"),
+        &["search", "-", "--api-key", "keen_test"],
+        "  rust\r\n\n async runtime  \n",
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("title: stub"));
+
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(seen[0].path, "/v1/search");
+    assert_eq!(seen[0].body["query"], "rust async runtime");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn fetch_dash_posts_every_stdin_url_in_one_call() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("stdin-fetch");
+    let out = keenable_with_input(
+        &home,
+        &format!("http://127.0.0.1:{port}"),
+        &[
+            "fetch",
+            "https://first.example",
+            "-",
+            "https://last.example",
+            "--api-key",
+            "keen_test",
+        ],
+        "# reading list\nhttps://a.example\r\n\n  https://b.example  \n",
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("title: stub"));
+
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(seen[0].path, "/v1/fetch");
+    assert_eq!(
+        seen[0].body["urls"],
+        json!([
+            "https://first.example",
+            "https://a.example",
+            "https://b.example",
+            "https://last.example"
+        ])
+    );
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn keyless_fetch_dash_takes_one_url() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("stdin-keyless");
+    let base = format!("http://127.0.0.1:{port}");
+    // -v goes direct, so no daemon is left behind.
+    let out = keenable_with_input(&home, &base, &["fetch", "-", "-v"], "https://a.example\n").await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+
+    // Two URLs after expansion: the keyless one-URL rule applies.
+    let out = keenable_with_input(
+        &home,
+        &base,
+        &["fetch", "-", "-v"],
+        "https://a.example\nhttps://b.example\n",
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("error: API key required"));
+
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].path, "/v1/fetch/public");
+    assert_eq!(seen[0].body["urls"], json!(["https://a.example"]));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn pretty_failed_page_names_the_code_on_stdout_and_the_message_on_stderr() {
+    let (port, _log) = spawn_stub().await;
+    let home = temp_home("pretty-failed-page");
+    let out = keenable(
+        &home,
+        &format!("http://127.0.0.1:{port}"),
+        &[
+            "fetch",
+            "https://example.org/",
+            "https://fail.example/",
+            "-p",
+            "--api-key",
+            "keen_test",
+        ],
+    )
+    .await;
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stdout.contains("https://fail.example/: failed (target_http_error)"),
+        "{stdout}"
+    );
+    // The server's message is a diagnostic: stderr only, never in `-p > file`.
+    assert!(!stdout.contains("private-detail"), "{stdout}");
+    assert!(stderr.contains("private-detail"), "{stderr}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn bad_stdin_input_is_a_usage_error_before_any_request() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("stdin-usage");
+    let base = format!("http://127.0.0.1:{port}");
+    let lines = |n: usize| -> String {
+        (0..n)
+            .map(|i| format!("https://example.com/{i}\n"))
+            .collect()
+    };
+    let (twenty, too_many) = (lines(20), lines(21));
+    let cases: &[(&[&str], &str, &str)] = &[
+        (
+            &["search", "-"],
+            " \n\t\n",
+            "pipe in a non-empty query or pass it as an argument",
+        ),
+        (&["fetch", "-"], "\n# nothing\n", "no URLs to fetch"),
+        (&["fetch", "-", "-"], "https://a.example\n", "only once"),
+        (&["fetch", "-"], &too_many, "at most 20"),
+        (&["fetch", "https://a.example", "-"], &twenty, "at most 20"),
+    ];
+    for (args, input, expected) in cases {
+        let mut args = args.to_vec();
+        args.extend(["--api-key", "keen_test"]);
+        let out = keenable_with_input(&home, &base, &args, input).await;
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        assert!(stderr.contains("Usage:"), "{args:?}: {stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}: {}", text(&out.stdout));
+    }
+    assert!(log.lock().unwrap().is_empty());
     std::fs::remove_dir_all(&home).ok();
 }
