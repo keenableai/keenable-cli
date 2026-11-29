@@ -20,6 +20,7 @@ assert against that error explicitly.
 
 import json
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -41,8 +42,10 @@ def test_free_tier_search_hits_public_endpoint(kn_fresh):
         hint = data.get("hint", "")
         assert "keenable login" in hint
         assert "for a higher limit" in hint
-        # A keyless 429 says where to get a key or credits, after the hint.
-        assert data["billing_url"] == "https://keenable.ai/console"
+        # A keyless 429 says where to get a key or credits, after the hint:
+        # the API's link when it sends one (exact values: stub tests).
+        url = urlparse(data["billing_url"])
+        assert url.scheme == "https" and url.hostname, data["billing_url"]
 
 
 def test_free_tier_bad_param_hint(kn_fresh):

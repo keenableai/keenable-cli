@@ -28,10 +28,11 @@ that heading into the version number.
   after `hint` in the YAML/JSON error object: the API's `billing_url` when it
   sends one, else https://keenable.ai/console; the out-of-credits hint names
   the same URL. With `-p`, out of credits also prints `Add credits: <url>`.
-  The keyless `429` hint now reads
+- **Breaking:** the keyless `429` hint now reads
   ``Retry after …, or run `keenable login` for a higher limit.`` (was
   ``… to authenticate and increase your limits.``), and `Retry later, …` when
-  the API sent no time.
+  the API sent no time. A script that matched the old wording should read
+  the error's `code` (`public_rate_limit_hourly`) and `retry_after` instead.
 
 ## 0.8.0 - 2026-11-29
 

@@ -44,6 +44,13 @@ fn base_headers() -> reqwest::header::HeaderMap {
 /// Where users add credits or check what their plan includes.
 pub const CONSOLE_URL: &str = "https://keenable.ai/console";
 
+/// An absolute https URL with a host (the scheme in any case), the only
+/// kind of server-sent link the CLI prints as a place to go.
+fn is_https_url(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| !h.is_empty()))
+}
+
 /// Structured API error matching the backend's flat error body: the legacy
 /// `{error, message, retryAfter}` plus the v1 fields (`type`, `code`, `fix`,
 /// `docs_url`), which older servers do not send.
@@ -65,8 +72,9 @@ pub struct ApiError {
     /// v1 `docs_url`: the docs entry for `code`.
     pub docs_url: Option<String>,
     pub retry_after: Option<u64>,
-    /// `billing_url` from the error body (sent with `insufficient_credits`):
-    /// where to add credits. Kept only when it is an https URL. The output's
+    /// `billing_url` from the error body (sent with `insufficient_credits`
+    /// and keyless rate limits): where to add credits or get a key. Kept
+    /// only when it parses as an https URL with a host. The output's
     /// `billing_url` is `ApiError::billing_url`, which falls back to
     /// `CONSOLE_URL` without it.
     pub server_billing_url: Option<String>,
@@ -181,7 +189,7 @@ impl ApiError {
         self.code = field("code");
         self.fix = field("fix");
         self.docs_url = field("docs_url");
-        self.server_billing_url = field("billing_url").filter(|url| url.starts_with("https://"));
+        self.server_billing_url = field("billing_url").filter(|url| is_https_url(url));
         self
     }
 
@@ -243,18 +251,21 @@ impl ApiError {
             let own_keyless_429 = self.exit_code() == exit_code::RATE_LIMITED
                 && !authenticated
                 && !self.is_keenable_side_rate_limit();
-            own_keyless_429.then(|| CONSOLE_URL.to_string())
+            own_keyless_429.then(|| self.server_or_console_url())
         })
+    }
+
+    /// The body's `billing_url`, else `CONSOLE_URL`.
+    fn server_or_console_url(&self) -> String {
+        self.server_billing_url
+            .clone()
+            .unwrap_or_else(|| CONSOLE_URL.to_string())
     }
 
     /// Where to add credits, only for exhausted credits (exit 5): the
     /// body's `billing_url` when the server sent one, else `CONSOLE_URL`.
     pub fn credits_url(&self) -> Option<String> {
-        (self.exit_code() == exit_code::OUT_OF_CREDITS).then(|| {
-            self.server_billing_url
-                .clone()
-                .unwrap_or_else(|| CONSOLE_URL.to_string())
-        })
+        (self.exit_code() == exit_code::OUT_OF_CREDITS).then(|| self.server_or_console_url())
     }
 
     /// The one-line stderr summary in YAML and JSON mode: `display()`, plus
@@ -1369,12 +1380,42 @@ mod tests {
         });
         let e = err(402, "Payment required").with_v1_fields(&body);
         assert!(e.hint(true).unwrap().contains(CONSOLE_URL));
-        // Anything but https is ignored.
-        for bad in ["http://example.com/billing", "javascript:alert(1)", ""] {
+        // Anything but an https URL with a host is ignored.
+        for bad in [
+            "http://example.com/billing",
+            "javascript:alert(1)",
+            "",
+            "https://",
+            "https:///billing",
+            "not a url",
+        ] {
             let body = serde_json::json!({"code": "insufficient_credits", "billing_url": bad});
             let e = err(402, "Insufficient credits").with_v1_fields(&body);
             assert_eq!(e.billing_url(true).as_deref(), Some(CONSOLE_URL), "{bad}");
+            assert!(e.hint(true).unwrap().contains(CONSOLE_URL), "{bad}");
         }
+        // The scheme is matched in any case.
+        let body = serde_json::json!({"code": "insufficient_credits", "billing_url": "HTTPS://pay.example/b"});
+        let e = err(402, "Insufficient credits").with_v1_fields(&body);
+        assert_eq!(
+            e.billing_url(true).as_deref(),
+            Some("HTTPS://pay.example/b")
+        );
+    }
+
+    #[test]
+    fn keyless_429_prefers_the_billing_url_the_server_sent() {
+        let body = serde_json::json!({
+            "type": "rate_limit_error",
+            "code": "public_rate_limit_hourly",
+            "billing_url": "https://app.keenable.ai/console/billing",
+        });
+        let e = err(429, "Too many requests").with_v1_fields(&body);
+        assert_eq!(
+            e.billing_url(false).as_deref(),
+            Some("https://app.keenable.ai/console/billing")
+        );
+        assert_eq!(e.billing_url(true), None);
     }
 
     #[test]

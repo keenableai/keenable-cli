@@ -62,8 +62,11 @@ def stub(short_home):
         server = _Stub(status, headers or {}, body)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
+        # No proxy, and loopback bypassed explicitly, as tests/rate_limit_errors.rs
+        # does: a system proxy (macOS) must never see the stub's requests.
         env = {"KEENABLE_API_URL": f"http://127.0.0.1:{server.server_address[1]}",
-               **{name: None for name in PROXY_VARS}}
+               **{name: None for name in PROXY_VARS},
+               "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
         runner = Runner(short_home)
 
         def run(*args: str):
@@ -111,6 +114,16 @@ def test_keyless_429_wait_hint_and_billing_url(stub):
     assert "Retry after 10m 22s (622s), or run" in flat, res.err
     assert "keenable login" in flat and "for a higher limit." in flat, res.err
     assert "Add credits" not in flat, res.err
+
+
+def test_keyless_429_keeps_the_billing_url_the_api_sent(stub):
+    run = stub(429, {"error": "Rate limit exceeded", "type": "rate_limit_error",
+                     "code": "public_rate_limit_hourly",
+                     "billing_url": "https://app.keenable.ai/console/billing"},
+               {"Retry-After": "5"})
+    res = run("search", "q")
+    assert res.code == 4, res.err
+    assert res.yaml()["billing_url"] == "https://app.keenable.ai/console/billing"
 
 
 def test_keyed_429_has_no_billing_url(stub):
