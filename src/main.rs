@@ -129,7 +129,7 @@ enum Commands {
     /// Configure Keenable MCP in your AI clients
     #[command(
         name = "configure-mcp",
-        after_help = "Without flags, shows which clients are detected and configured.\nWith client flags, configures the selected clients.\n\nSupported clients:\n  --claude-code, --cursor, --devin (Devin Desktop),\n  --windsurf (legacy Windsurf path), --codex, --opencode\n\nExamples:\n  keenable configure-mcp                  Show status of all detected clients\n  keenable configure-mcp --cursor         Configure Cursor only\n  keenable configure-mcp --all            Configure all detected clients\n  keenable configure-mcp --claude-code --cursor   Configure specific clients\n  keenable configure-mcp --all --yes      Configure without confirmation (CI, agents)\n  KEENABLE_YES=1 keenable configure-mcp --all   Same, set once in the environment\n\nWithout a terminal on stdin it needs --yes or KEENABLE_YES=1 (it writes your clients' configs)."
+        after_help = "Without flags, shows which clients are detected and configured.\nWith client flags, configures the selected clients.\n\nSupported clients:\n  --claude-code, --cursor, --devin (Devin Desktop),\n  --windsurf (legacy Windsurf path), --codex, --opencode\n\nExamples:\n  keenable configure-mcp                  Show status of all detected clients\n  keenable configure-mcp --cursor         Configure Cursor only\n  keenable configure-mcp --all            Configure all detected clients\n  keenable configure-mcp --claude-code --cursor   Configure specific clients\n  keenable configure-mcp --all --yes      Configure without confirmation (CI, agents)\n  KEENABLE_YES=1 keenable configure-mcp --all   Same, set once in the environment\n\nWithout a terminal on stdin it needs --yes or KEENABLE_YES=1 (it writes your clients' configs),\nunless you chose \"Proceed and don't ask again\" at an earlier prompt."
     )]
     ConfigureMcp {
         /// Configure all detected clients
@@ -707,7 +707,7 @@ async fn run_monitors(action: MonitorsAction, output: Output, api_key: Option<&s
             return;
         }
         MonitorsAction::Delete { id, yes } => {
-            m::delete(&id, env::yes_or(yes), output, api_key).await;
+            m::delete(&id, yes, output, api_key).await;
             return;
         }
         MonitorsAction::List {
@@ -1073,7 +1073,7 @@ async fn run() {
         } => {
             let flags =
                 collect_client_flags(all, claude_code, cursor, devin, windsurf, codex, opencode);
-            commands::configure_mcp::configure_mcp(flags, env::yes_or(yes)).await;
+            commands::configure_mcp::configure_mcp(flags, yes).await;
         }
         Commands::Reset {
             all,
@@ -1087,7 +1087,7 @@ async fn run() {
         } => {
             let flags =
                 collect_client_flags(all, claude_code, cursor, devin, windsurf, codex, opencode);
-            commands::reset::reset(flags, env::yes_or(yes));
+            commands::reset::reset(flags, yes);
         }
         Commands::Config { action } => match action {
             None => commands::config_cmd::config_view(),

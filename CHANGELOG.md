@@ -24,8 +24,10 @@ that heading into the version number.
   `KEENABLE_NON_INTERACTIVE=1` makes a plain `keenable login` run as
   `keenable login --non-interactive`. Unset, empty, `0`, `false`, `no` and
   `off` change nothing; any other value is ignored with a `warning: …` line
-  on stderr. Without a terminal, `configure-mcp` and `reset` still refuse
-  unless `--yes` or `KEENABLE_YES` is set; their hint now names both.
+  on stderr. Like `--yes`, the variable applies in a terminal too. Without a
+  terminal, `configure-mcp` and `reset` still refuse unless `--yes` or
+  `KEENABLE_YES` is set (or, for `configure-mcp`, "Proceed and don't ask
+  again" was chosen earlier); their hint now names both.
 
 ## 0.9.0 - 2026-11-29
 

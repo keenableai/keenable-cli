@@ -342,7 +342,7 @@ keenable configure-mcp --cursor         # Configure a specific client
 keenable reset --all                    # Remove Keenable from all clients
 ```
 
-`configure-mcp` and `reset` ask before they change a client's config. `--yes` skips the question; so does `KEENABLE_YES=1` in the environment (next release), which also covers `keenable monitors delete`. Without a terminal on stdin and without either, `configure-mcp` and `reset` stop with exit code 1 instead of changing your clients' configs.
+`configure-mcp` and `reset` ask before they change a client's config. `--yes` skips the question; so does `KEENABLE_YES=1` in the environment (next release), which also covers `keenable monitors delete`. `KEENABLE_YES` applies in a terminal too, so set it only where nobody should be asked. Without a terminal on stdin and without either, `configure-mcp` and `reset` stop with exit code 1 instead of changing your clients' configs; the one exception is `configure-mcp` after you chose "Proceed and don't ask again" at its prompt, which it remembers (`reset` always asks).
 
 Supported clients: Claude Code, Cursor, Devin Desktop (`--devin`, writes `~/.config/devin/mcp_config.json`), Windsurf (`--windsurf`, writes the legacy `~/.codeium/windsurf/mcp_config.json`), Codex, OpenCode.
 

@@ -144,3 +144,20 @@ def test_reset_without_keenable_yes_non_tty_names_it_in_the_hint(mcp):
     assert res.code == 1
     assert "KEENABLE_YES=1" in res.err
     assert "keenable" in read_json(cursor_cfg(home))["mcpServers"]
+
+
+@pytest.mark.offline
+def test_reset_ignores_saved_dont_ask_again_without_a_terminal(mcp):
+    """Unlike configure-mcp, reset never honors skip_setup_confirmation:
+    without a terminal it still needs --yes or KEENABLE_YES."""
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    assert mcp("configure-mcp", "--cursor", "--yes", key=False).code == 0
+    cfg = home / ".keenable" / "config.json"
+    data = json.loads(cfg.read_text()) if cfg.exists() else {}
+    data["skip_setup_confirmation"] = True
+    cfg.write_text(json.dumps(data))
+
+    res = mcp("reset", "--cursor", key=False)
+    assert res.code == 1, res.err
+    assert "keenable" in read_json(cursor_cfg(home))["mcpServers"]

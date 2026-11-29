@@ -590,9 +590,13 @@ async fn keenable_non_interactive_makes_plain_login_print_the_handshake() {
 
 #[tokio::test]
 async fn keenable_non_interactive_leaves_login_api_key_alone() {
-    // --api-key is already non-interactive: it saves the key (here: fails
-    // its validation against the stub) and never asks for a device code.
-    let stub = Stub::start(vec![(CODE, vec![agent_code(None)])]).await;
+    // --api-key is already non-interactive: it checks and saves the key as
+    // usual and never asks for a device code.
+    let stub = Stub::start(vec![
+        (USER, vec![(200, json!({"id": "u_1"}))]),
+        (CODE, vec![agent_code(None)]),
+    ])
+    .await;
     let home = Home::new("env-agent-key");
 
     let out = keenable_with_env(
@@ -603,8 +607,11 @@ async fn keenable_non_interactive_leaves_login_api_key_alone() {
         &[("KEENABLE_NON_INTERACTIVE", "1")],
     )
     .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(out.stdout.is_empty(), "stdout: {}", text(&out.stdout));
+    assert_eq!(stub.seen(USER).len(), 1);
     assert!(stub.seen(CODE).is_empty());
+    assert_eq!(home.saved_key(&stub.base).as_deref(), Some("keen_test"));
 }
 
 #[tokio::test]
