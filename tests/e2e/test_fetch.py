@@ -252,9 +252,19 @@ def test_a_non_url_is_a_usage_error(kn_fresh, arg, why):
     res = kn_fresh("fetch", "https://example.com", arg, key=False,
                    env={"KEENABLE_API_URL": "not a url"})
     assert res.code == 2, res.err
-    assert f"invalid value '{arg}'" in res.err
     assert why in res.err
     assert res.out == ""
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("stdin", [False, True])
+def test_credentials_in_a_rejected_url_are_not_shown(kn_fresh, stdin):
+    url = "ftp://alice:secret@example.com/file"
+    args, inp = (["-"], url + "\n") if stdin else ([url], None)
+    res = kn_fresh("fetch", *args, key=False, input=inp)
+    assert res.code == 2, res.err
+    assert "ftp://***@example.com/file" in res.err
+    assert "secret" not in res.err and "alice" not in res.err
 
 
 @pytest.mark.offline

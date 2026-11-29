@@ -831,31 +831,51 @@ pub fn parse_query(raw: &str) -> Result<String, String> {
     Ok(raw.to_string())
 }
 
-/// clap value parser for a fetch URL (`-` reads URLs from stdin): see
-/// `check_fetch_url`. The URL is sent as given.
-pub fn parse_fetch_url(raw: &str) -> Result<String, String> {
-    if raw != "-" {
-        check_fetch_url(raw)?;
-    }
-    Ok(raw.to_string())
-}
-
-/// An absolute http(s) URL, else why not. Only this much is checked here;
-/// everything else about a URL is the server's call.
+/// An absolute http(s) URL, else why not, with any credentials in the URL
+/// shown as `***`. Only this much is checked here; everything else about a
+/// URL is the server's call. Not a clap value parser: clap would echo the
+/// raw value, credentials and all.
 pub fn check_fetch_url(url: &str) -> Result<(), String> {
+    let shown = shown_url(url);
     match reqwest::Url::parse(url) {
         Ok(u) if matches!(u.scheme(), "http" | "https") => Ok(()),
-        Ok(u) => Err(format!(
-            "\"{url}\" is not an http or https URL (scheme \"{}\")",
+        // Without "://" the "scheme" may be a user name (`alice:secret@…`).
+        Ok(u) if url.contains("://") => Err(format!(
+            "\"{shown}\" is not an http or https URL (scheme \"{}\")",
             u.scheme()
         )),
-        // A bare host such as example.com/page: suggest the scheme.
-        Err(_) if !url.contains("://") && url.contains('.') => Err(format!(
-            "\"{url}\" is not an absolute URL (did you mean https://{url}?)"
+        Ok(_) => Err(format!(
+            "\"{shown}\" is not an http or https URL; pass an absolute http:// or https:// URL"
+        )),
+        // A bare host such as example.com/page: suggest the scheme, if that
+        // makes a URL.
+        Err(_) if !url.contains("://") && looks_like_host(url) => Err(format!(
+            "\"{shown}\" is not an absolute URL (did you mean https://{shown}?)"
         )),
         Err(e) => Err(format!(
-            "\"{url}\" is not a valid URL ({e}); pass an absolute http:// or https:// URL"
+            "\"{shown}\" is not a valid URL ({e}); pass an absolute http:// or https:// URL"
         )),
+    }
+}
+
+/// Whether `https://` + `raw` is a URL with a dotted host.
+fn looks_like_host(raw: &str) -> bool {
+    reqwest::Url::parse(&format!("https://{raw}"))
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.contains('.')))
+        .unwrap_or(false)
+}
+
+/// `url` for an error message: `user:password@` (with or without a scheme)
+/// becomes `***@`.
+fn shown_url(url: &str) -> String {
+    if url.contains("://") {
+        return crate::api::redact_userinfo(url);
+    }
+    let authority_end = url.find(['/', '?', '#']).unwrap_or(url.len());
+    match url[..authority_end].rfind('@') {
+        Some(at) => format!("***@{}", &url[at + 1..]),
+        None => url.to_string(),
     }
 }
 const MAX_AGE_HOURS_LIMIT: f64 = 720.0;
@@ -1258,18 +1278,37 @@ mod tests {
             "https://example.com",
             "http://a.b/c?d#e",
             "HTTPS://EXAMPLE.COM/x",
-            "-",
         ] {
-            assert_eq!(parse_fetch_url(ok).unwrap(), ok);
+            assert_eq!(check_fetch_url(ok), Ok(()), "{ok}");
         }
-        let err = |u: &str| parse_fetch_url(u).unwrap_err();
+        let err = |u: &str| check_fetch_url(u).unwrap_err();
         assert!(err("example.com/page").contains("did you mean https://example.com/page?"));
         assert!(err("not-a-url").contains("not a valid URL"));
+        // A suggestion only when it would itself be a URL.
+        assert!(!err("not a host.com").contains("did you mean"));
         assert!(err("ftp://example.com").contains("scheme \"ftp\""));
         assert!(err("mailto:a@b.c").contains("not an http or https URL"));
         assert!(err("https://").contains("not a valid URL"));
-        // stdin's "-" is a placeholder, not a URL: only the parser skips it.
-        assert!(check_fetch_url("-").is_err());
+        assert!(err("-").contains("not"));
+    }
+
+    #[test]
+    fn credentials_never_appear_in_url_errors() {
+        for (url, shown) in [
+            (
+                "ftp://alice:secret@example.com/f",
+                "ftp://***@example.com/f",
+            ),
+            ("alice:secret@example.com/f", "***@example.com/f"),
+            (
+                "https://alice:secret@exa mple.com",
+                "https://***@exa mple.com",
+            ),
+        ] {
+            let msg = check_fetch_url(url).unwrap_err();
+            assert!(!msg.contains("secret") && !msg.contains("alice"), "{msg}");
+            assert!(msg.contains(shown), "{msg}");
+        }
     }
 
     #[test]

@@ -520,7 +520,7 @@ enum MonitorsAction {
 struct FetchArgs {
     /// URLs to fetch (1 to 20, each once; more than one needs an API key); "-" reads URLs from stdin, one per line
     // The 1-to-20 count is checked after "-" is expanded (`stdin_args::resolve_urls`).
-    #[arg(value_name = "URL", required = true, num_args = 1.., value_parser = commands::search::parse_fetch_url)]
+    #[arg(value_name = "URL", required = true, num_args = 1..)]
     urls: Vec<String>,
 
     /// Truncate content at this many characters (default: 50000)
@@ -877,17 +877,23 @@ fn exit_usage_error(path: &[&str], kind: clap::error::ErrorKind, message: &str) 
     command.error(kind, message).exit()
 }
 
-/// The fetch URL count and `-` twice: usage errors argv alone shows, so
-/// they come before the API URL check and before stdin is read.
+/// The fetch URL count, `-` twice and an argument that is not an http(s)
+/// URL: usage errors argv alone shows, so they come before the API URL
+/// check and before stdin is read.
 fn check_fetch_urls(command: &Commands) {
-    if let Commands::Fetch(args) = command
-        && let Err(e) = commands::stdin_args::check_urls(&args.urls)
-    {
-        exit_usage_error(
-            &["fetch"],
-            clap::error::ErrorKind::InvalidValue,
-            &e.to_string(),
-        );
+    let Commands::Fetch(args) = command else {
+        return;
+    };
+    let result = commands::stdin_args::check_urls(&args.urls)
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            args.urls
+                .iter()
+                .filter(|u| *u != "-")
+                .try_for_each(|u| commands::search::check_fetch_url(u))
+        });
+    if let Err(msg) = result {
+        exit_usage_error(&["fetch"], clap::error::ErrorKind::InvalidValue, &msg);
     }
 }
 

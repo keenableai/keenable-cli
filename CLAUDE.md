@@ -132,7 +132,7 @@ Management commands (`login`, `logout`, `configure-mcp`, `config`) always output
 
 ### Fetch Command (`src/commands/search.rs`)
 
-- Inputs that are wrong on their face never reach the API: clap rejects an empty (after trimming) search query (`search::parse_query`) and a fetch argument that is not an absolute `http`/`https` URL (`search::parse_fetch_url`, `-` excepted), and `stdin_args::urls_from_reader` applies the same `check_fetch_url` to each stdin URL. All exit 2 before the `KEENABLE_API_URL` check. Only this much is checked locally; everything else about a URL, and range checks like `--max-results`, stay with the server.
+- Inputs that are wrong on their face never reach the API: clap rejects an empty (after trimming) search query (`search::parse_query`), `main::check_fetch_urls` rejects a fetch argument that is not an absolute `http`/`https` URL (`search::check_fetch_url`, `-` excepted; not a clap value parser, since clap would echo the raw value and any password in it), both before the `KEENABLE_API_URL` check, and `stdin_args::urls_from_reader` applies the same check to each stdin URL (after the `KEENABLE_API_URL` check, before any request). All exit 2; messages show credentials as `***@`. Only this much is checked locally; everything else about a URL, and range checks like `--max-results`, stay with the server.
 
 `keenable fetch <URL>...` takes 1 to 20 URLs (clap caps the count; duplicates are left to the server).
 
