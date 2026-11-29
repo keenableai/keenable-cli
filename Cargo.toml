@@ -1,6 +1,6 @@
 [package]
 name = "keenable-cli"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2024"
 description = "Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP"
 license = "MIT"

@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.7.2 - 2026-11-29
+
 - The update notice links to the latest release's notes
   (`Latest release notes: https://github.com/keenableai/keenable-cli/releases/latest`).
 
