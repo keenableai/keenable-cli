@@ -819,6 +819,45 @@ pub async fn search(
 }
 
 pub const MAX_FETCH_URLS: usize = 20;
+
+/// clap value parser for the search query: one that is empty after
+/// trimming is a usage error (exit 2) instead of a round trip to the API.
+pub fn parse_query(raw: &str) -> Result<String, String> {
+    if raw.trim().is_empty() {
+        return Err(
+            "the search query is empty (pass a query, or \"-\" to read it from stdin)".into(),
+        );
+    }
+    Ok(raw.to_string())
+}
+
+/// clap value parser for a fetch URL (`-` reads URLs from stdin): see
+/// `check_fetch_url`. The URL is sent as given.
+pub fn parse_fetch_url(raw: &str) -> Result<String, String> {
+    if raw != "-" {
+        check_fetch_url(raw)?;
+    }
+    Ok(raw.to_string())
+}
+
+/// An absolute http(s) URL, else why not. Only this much is checked here;
+/// everything else about a URL is the server's call.
+pub fn check_fetch_url(url: &str) -> Result<(), String> {
+    match reqwest::Url::parse(url) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => Ok(()),
+        Ok(u) => Err(format!(
+            "\"{url}\" is not an http or https URL (scheme \"{}\")",
+            u.scheme()
+        )),
+        // A bare host such as example.com/page: suggest the scheme.
+        Err(_) if !url.contains("://") && url.contains('.') => Err(format!(
+            "\"{url}\" is not an absolute URL (did you mean https://{url}?)"
+        )),
+        Err(e) => Err(format!(
+            "\"{url}\" is not a valid URL ({e}); pass an absolute http:// or https:// URL"
+        )),
+    }
+}
 const MAX_AGE_HOURS_LIMIT: f64 = 720.0;
 /// `--max-age-hours -1`: read only Keenable's stored copy, never the live page.
 pub const STORED_COPY_ONLY: f64 = -1.0;
@@ -1203,6 +1242,35 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_query_is_refused_and_any_other_kept_as_given() {
+        for q in ["", " ", "\t\n"] {
+            assert!(parse_query(q).unwrap_err().contains("empty"), "{q:?}");
+        }
+        assert_eq!(parse_query(" rust ").unwrap(), " rust ");
+        assert_eq!(parse_query("-").unwrap(), "-");
+    }
+
+    #[test]
+    fn only_absolute_http_urls_are_fetch_urls() {
+        for ok in [
+            "https://example.com",
+            "http://a.b/c?d#e",
+            "HTTPS://EXAMPLE.COM/x",
+            "-",
+        ] {
+            assert_eq!(parse_fetch_url(ok).unwrap(), ok);
+        }
+        let err = |u: &str| parse_fetch_url(u).unwrap_err();
+        assert!(err("example.com/page").contains("did you mean https://example.com/page?"));
+        assert!(err("not-a-url").contains("not a valid URL"));
+        assert!(err("ftp://example.com").contains("scheme \"ftp\""));
+        assert!(err("mailto:a@b.c").contains("not an http or https URL"));
+        assert!(err("https://").contains("not a valid URL"));
+        // stdin's "-" is a placeholder, not a URL: only the parser skips it.
+        assert!(check_fetch_url("-").is_err());
+    }
 
     #[test]
     fn credits_remaining_line_shows_the_balance_only_when_sent() {

@@ -520,7 +520,7 @@ enum MonitorsAction {
 struct FetchArgs {
     /// URLs to fetch (1 to 20, each once; more than one needs an API key); "-" reads URLs from stdin, one per line
     // The 1-to-20 count is checked after "-" is expanded (`stdin_args::resolve_urls`).
-    #[arg(value_name = "URL", required = true, num_args = 1..)]
+    #[arg(value_name = "URL", required = true, num_args = 1.., value_parser = commands::search::parse_fetch_url)]
     urls: Vec<String>,
 
     /// Truncate content at this many characters (default: 50000)
@@ -573,6 +573,7 @@ struct FetchArgs {
 #[derive(clap::Args)]
 struct SearchArgs {
     /// Search query; "-" reads the query from stdin (to search for "-" itself, pipe it in: echo - | keenable search -)
+    #[arg(value_parser = commands::search::parse_query)]
     query: String,
 
     /// Search mode: "pro" for deeper retrieval, or "realtime" for the fastest response.

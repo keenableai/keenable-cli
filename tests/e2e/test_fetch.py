@@ -241,12 +241,29 @@ def test_fetch_schema_must_be_an_object(kn):
     assert "JSON object" in res.err
 
 
-def test_unparseable_url(kn):
-    res = kn("fetch", "not-a-url")
-    assert res.code == 8  # invalid request
-    data = res.yaml()
-    assert data["error"] == "Bad request"
-    assert "Could not parse the provided URL" in data["message"]
+# Refused before any request (exit 2), even with a bad KEENABLE_API_URL.
+@pytest.mark.offline
+@pytest.mark.parametrize("arg, why", [
+    ("not-a-url", "not a valid URL"),
+    ("example.com/page", "did you mean https://example.com/page?"),
+    ("ftp://example.com/x", "not an http or https URL"),
+])
+def test_a_non_url_is_a_usage_error(kn_fresh, arg, why):
+    res = kn_fresh("fetch", "https://example.com", arg, key=False,
+                   env={"KEENABLE_API_URL": "not a url"})
+    assert res.code == 2, res.err
+    assert f"invalid value '{arg}'" in res.err
+    assert why in res.err
+    assert res.out == ""
+
+
+@pytest.mark.offline
+def test_a_non_url_from_stdin_is_a_usage_error(kn_fresh):
+    res = kn_fresh("fetch", "-", key=False, input="https://example.com\nnot-a-url\n")
+    assert res.code == 2, res.err
+    assert '"not-a-url" is not a valid URL' in res.err
+    assert "(read from stdin)" in res.err
+    assert res.out == ""
 
 
 def test_dead_page(kn):

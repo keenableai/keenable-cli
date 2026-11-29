@@ -200,7 +200,7 @@ keenable fetch https://example.com --session-id agent-run-42   # Group with rela
 
 With a key (`keenable login`, `--api-key` or `KEENABLE_API_KEY`), fetch sends one `POST /v1/fetch` for all URLs. The call counts as one request toward the rate limit, and each page is billed at the fetch price. Without a key, fetch sends one `POST /v1/fetch/public` for one URL through the free tier and takes only `--max-chars`, `--prompt` and `--max-age-hours` (0.6.1 and older: only `--max-age-hours 0`); several URLs, `--schema`, `--links` or `--images` stop before any request with `API key required` and exit code 2.
 
-*(next release)* A `-` among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed, with blank lines and lines starting with `#` skipped (`keenable fetch https://a.com -` works). `-` can appear once, and the total after reading stdin must still be 1 to 20 URLs; anything else, or `-` when stdin is a terminal, is a usage error (exit 2) before any request. Without a key, the one-URL rule applies to the total.
+*(next release)* A `-` among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed, with blank lines and lines starting with `#` skipped (`keenable fetch https://a.com -` works). Each URL must be an absolute `http://` or `https://` URL (anything else, from argv or stdin, is a usage error, exit 2, before any request). `-` can appear once, and the total after reading stdin must still be 1 to 20 URLs; anything else, or `-` when stdin is a terminal, is a usage error (exit 2) before any request. Without a key, the one-URL rule applies to the total.
 
 *(next release)* `--live` (removed in 0.6.1) is back as a deprecated alias of `--max-age-hours 0`, so scripts written for 0.6.0 keep working: it prints `warning: --live is deprecated; use --max-age-hours 0` on stderr and is left out of `--help`. Passing both `--live` and `--max-age-hours` is a usage error (exit code 2).
 
@@ -250,7 +250,7 @@ says what failed, so a script does not need to parse the output:
 |---|---|
 | 0 | Success |
 | 1 | Any other error: a local setup problem such as a bad `SSL_CERT_FILE` or an invalid `KEENABLE_API_URL` |
-| 2 | Invalid arguments (the CLI's own usage error), such as an invalid `--mode` |
+| 2 | Invalid arguments (the CLI's own usage error), such as an invalid `--mode`, an empty search query or a fetch argument that is not a URL |
 | 3 | Authentication or permission: the key is invalid, revoked or not allowed this |
 | 4 | Rate limited: wait `retry_after` seconds (or until `rate_limit_reset`), then retry |
 | 5 | Out of credits: add credits at https://keenable.ai/console |

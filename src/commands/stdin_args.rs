@@ -27,6 +27,8 @@ pub enum StdinArgError {
     StdinTwice,
     /// No URL left after expanding `-`.
     NoUrls,
+    /// A line that is not an absolute http(s) URL (`search::check_fetch_url`).
+    BadUrl(String),
     /// More than `MAX_FETCH_URLS` URLs in argv.
     TooManyUrls(usize),
     /// More than `MAX_FETCH_URLS` once stdin's are added (reading stops at
@@ -56,6 +58,7 @@ impl std::fmt::Display for StdinArgError {
                 "no URLs to fetch: stdin held none \
                  (blank lines and lines starting with # are skipped)",
             ),
+            Self::BadUrl(why) => write!(f, "{why} (read from stdin)"),
             Self::TooManyWithStdin => write!(
                 f,
                 "too many URLs: more than {MAX_FETCH_URLS} with the ones read from stdin, at most {MAX_FETCH_URLS} per call"
@@ -168,6 +171,7 @@ fn urls_from_reader(mut input: impl BufRead, room: usize) -> Result<Vec<String>,
         if urls.len() == room {
             return Err(StdinArgError::TooManyWithStdin);
         }
+        super::search::check_fetch_url(url).map_err(StdinArgError::BadUrl)?;
         urls.push(url.to_string());
     }
 }
@@ -388,6 +392,17 @@ mod tests {
         );
         // 21 lines of 21 bytes, plus at most one buffer of read-ahead.
         assert!(input.get_ref().0 <= 21 * 21 + 64, "{}", input.get_ref().0);
+    }
+
+    #[test]
+    fn a_stdin_line_that_is_not_a_url_is_refused() {
+        let err = urls_from_reader(&b"https://a.com\n# note\nnot a url\n"[..], MAX_FETCH_URLS)
+            .unwrap_err();
+        assert!(
+            matches!(&err, StdinArgError::BadUrl(why) if why.contains("\"not a url\"")),
+            "{err:?}"
+        );
+        assert!(err.to_string().ends_with("(read from stdin)"));
     }
 
     #[test]
