@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.8.0 - 2026-11-29
+
 - `keenable fetch --live` is back as a deprecated alias of `--max-age-hours 0`.
   It prints a warning on stderr; `--live` with `--max-age-hours` exits 2 (#148).
 - **Breaking:** an invalid `keenable search --mode` exits 2 (a usage error)
