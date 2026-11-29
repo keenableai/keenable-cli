@@ -50,6 +50,9 @@ keenable search "rust async patterns" -p
 # Login for higher rate limits
 keenable login
 
+# Check which account, key and balance the CLI uses (next release)
+keenable status
+
 # Configure MCP for your AI clients (Claude Code, Cursor, etc.)
 keenable configure-mcp --all
 ```
@@ -283,9 +286,35 @@ printenv KEENABLE_API_KEY | keenable login --api-key -
                                         # Save a key from stdin (CI, servers)
 keenable login --api-key <KEY>          # Save API key directly
 keenable logout                         # Remove the key for the current API address
+keenable status                         # Account, key and balance at a glance (next release)
+keenable status --json                  # The same as compact JSON (scripts, agents; next release)
 ```
 
 Prefer `--api-key -`: a key passed as an argument is visible to other processes on the machine and lands in shell history. The key is stored in `~/.keenable/config.json` (mode 0600, in a 0700 directory). `configure-mcp` also writes it into each configured client's MCP config; `logout` lists those clients, and `keenable reset --all` removes it from them.
+
+#### Checking the login: `keenable status`
+
+*(next release)* `keenable status` shows the key the CLI would use and where it comes from (`--api-key`, `KEENABLE_API_KEY`, or the saved key), the user and organization it belongs to, the organization's balance, the API address and `default_search_mode`. It calls `GET /v1/auth/user` and `GET /v1/billing`, both free. Keys are shown masked (`keen_…wxyz`): the `keen_` prefix and the last 4 characters.
+
+```console
+$ keenable status
+
+👀  keenable status
+
+   ✓  Logged in to Example Inc as dev@example.com
+    Key: keen_…wxyz (from ~/.keenable/config.json)
+    Balance: $12.34 (https://keenable.ai/console)
+    API: https://api.keenable.ai
+    Default mode: not set (the server's default applies)
+```
+
+The text goes to stderr. `--json` prints one line of JSON on stdout instead:
+
+```json
+{"authenticated":true,"key_source":"config","key":"keen_…wxyz","api_url":"https://api.keenable.ai","user":{"email":"dev@example.com","display_name":"Ada Lovelace"},"org":{"id":"org_…","name":"Example Inc"},"balance":{"available":"12.34","currency":"usd"},"billing_url":"https://keenable.ai/console","default_search_mode":null,"cli_version":"…"}
+```
+
+`key_source` is `flag`, `env`, `config`, or `null` without a key. `balance.available` is the API's exact `amount_decimal` string. Without a key, `status` sends no request and exits 0 with `{"authenticated":false,"key_source":null,"api_url":…,"tier":"keyless",…,"hint":…}`. When the only saved key belongs to another API address (see [API endpoint](#api-endpoint)), it reports `authenticated: false` with `key_saved_for` naming that address, and never sends the key. A rejected key exits 3 with the usual error output (on stdout with `--json`), a network failure exits 7. If only the balance can't be read, `balance` is `null`, a warning goes to stderr, and the exit code is 0.
 
 ### MCP setup
 

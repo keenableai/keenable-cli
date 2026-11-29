@@ -10,6 +10,14 @@ that heading into the version number.
 
 ## Unreleased
 
+- New `keenable status`: the account, key and balance the CLI uses, at a
+  glance. Shows where the key comes from (`--api-key`, `KEENABLE_API_KEY` or
+  the saved key, masked as `keen_…wxyz`), the user and organization
+  (`GET /v1/auth/user`), the balance (`GET /v1/billing`), the API address and
+  the default search mode. `--json` prints it as one line of JSON on stdout.
+  Without a key it says so and exits 0; a rejected key exits 3, a network
+  failure 7.
+
 ## 0.8.0 - 2026-11-29
 
 - `keenable fetch --live` is back as a deprecated alias of `--max-age-hours 0`.

@@ -12,10 +12,14 @@ use serde_json::Value;
 /// Every place that needs the user's home goes through here so the override is
 /// honored consistently across config, daemon, and MCP client paths.
 pub fn home_dir() -> Option<PathBuf> {
-    match std::env::var_os("KEENABLE_HOME") {
-        Some(p) if !p.is_empty() => Some(PathBuf::from(p)),
-        _ => dirs::home_dir(),
-    }
+    home_override().or_else(dirs::home_dir)
+}
+
+/// `KEENABLE_HOME`, when set and not empty.
+fn home_override() -> Option<PathBuf> {
+    std::env::var_os("KEENABLE_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
 }
 
 /// The home directory, or exit 1 with the fix: a container or service
@@ -58,6 +62,15 @@ pub fn ensure_private_config_dir() -> std::io::Result<PathBuf> {
 
 fn config_file() -> PathBuf {
     config_dir().join("config.json")
+}
+
+/// The config file's path as people know it: `~/.keenable/config.json`,
+/// or the real path when `KEENABLE_HOME` moves it.
+pub fn config_file_shown() -> String {
+    match home_override() {
+        Some(_) => config_file().display().to_string(),
+        None => "~/.keenable/config.json".into(),
+    }
 }
 
 fn credentials_file() -> PathBuf {
@@ -337,9 +350,14 @@ fn same_base(a: &str, b: &str) -> bool {
 }
 
 pub fn stored_key() -> StoredKey {
+    stored_key_in(&get_config())
+}
+
+/// `stored_key` from an already read config.
+pub fn stored_key_in(config: &Value) -> StoredKey {
     // An invalid KEENABLE_API_URL matches no saved base: nothing is usable.
     let base = crate::api::resolved_api_base().unwrap_or("");
-    stored_key_for(&get_config(), base)
+    stored_key_for(config, base)
 }
 
 /// The stored key, only when it was saved for the current API base.
