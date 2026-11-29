@@ -1,6 +1,6 @@
 [package]
 name = "keenable-cli"
-version = "0.6.1"
+version = "0.9.0"
 edition = "2024"
 description = "Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP"
 license = "MIT"
@@ -37,6 +37,9 @@ toml = "1.1.2"
 terminal_size = "0.4"
 toml_edit = "0.25.12"
 axoupdater = "0.10.2"
+jaq-core = "3.1.2"
+jaq-std = "3.0.4"
+jaq-json = { version = "2.0.3", features = ["serde"] }
 
 # The profile that 'dist' will build with
 [profile.dist]
