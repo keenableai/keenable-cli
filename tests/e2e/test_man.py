@@ -5,10 +5,10 @@ Local only (no API call, no key). Rendering with `man -l` runs only where
 """
 
 import os
-import shutil
 import subprocess
 
 import pytest
+from conftest import needs, requires_posix
 
 pytestmark = pytest.mark.offline
 
@@ -62,14 +62,13 @@ def test_man_dir_that_is_a_file_fails(kn, tmp_path):
     assert "Could not write man pages" in res.err
 
 
-@pytest.mark.skipif(os.name != "posix", reason="man runs on POSIX only")
+@requires_posix
 def test_man_renders_the_pages(kn, tmp_path):
-    man = shutil.which("man")
-    if not man:
-        pytest.skip("man is not installed")
+    man = needs("man")
     out = tmp_path / "man1"
     assert kn("man", "--dir", str(out), key=False).code == 0
     env = {**os.environ, "MANWIDTH": "100", "MANPAGER": "cat", "PAGER": "cat"}
+    rendered = {}
     for page in ("keenable.1", *SUBCOMMAND_PAGES):
         res = subprocess.run(
             [man, "-l", str(out / page)], capture_output=True, text=True, env=env
@@ -78,8 +77,6 @@ def test_man_renders_the_pages(kn, tmp_path):
             pytest.skip("this man has no -l (local file) option")
         assert res.returncode == 0, f"{page}: {res.stderr}"
         assert "NAME" in res.stdout and "SYNOPSIS" in res.stdout, f"{page}:\n{res.stdout}"
-    rendered = subprocess.run(
-        [man, "-l", str(out / "keenable-search.1")], capture_output=True, text=True, env=env
-    ).stdout
-    assert "keenable-search" in rendered
-    assert "--max-results" in rendered
+        rendered[page] = res.stdout
+    assert "keenable-search" in rendered["keenable-search.1"]
+    assert "--max-results" in rendered["keenable-search.1"]

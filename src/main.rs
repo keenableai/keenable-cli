@@ -761,10 +761,12 @@ fn main() {
         unsafe { std::env::remove_var(name) };
     }
     let cli = Cli::parse();
-    // Synchronous and run from shell startup files: skip building the runtime.
-    if let Commands::Completion { shell } = cli.command {
-        commands::completion::completion(shell);
-        return;
+    // Local generators: synchronous, no API, no update check (completion runs
+    // from shell startup files), so skip building the runtime.
+    match &cli.command {
+        Commands::Completion { shell } => return commands::completion::completion(*shell),
+        Commands::Man { dir } => return commands::man::man(dir.as_deref()),
+        _ => {}
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -779,17 +781,13 @@ async fn run(cli: Cli) {
 
     // Update check only for human-facing output: awaiting it would add up to
     // ~5s (on cache miss) to agent-facing YAML commands and the daemon.
-    // `update` is excluded because it performs its own explicit check;
-    // `completion` because it runs from shell startup files (`eval "$(…)"`),
-    // where the check would delay every new shell.
+    // `update` is excluded because it performs its own explicit check
+    // (`completion` and `man` return in `main` before reaching this).
     let wants_update_check = match &cli.command {
         Commands::Search(args) => args.pretty,
         Commands::Fetch { pretty, .. } => *pretty,
         Commands::Monitors(args) => args.pretty,
-        Commands::Daemon
-        | Commands::Update
-        | Commands::Completion { .. }
-        | Commands::Man { .. } => false,
+        Commands::Daemon | Commands::Update => false,
         _ => true,
     };
     let update_handle =
@@ -894,9 +892,8 @@ async fn run(cli: Cli) {
         Commands::Update => {
             commands::update_cmd::update().await;
         }
-        Commands::Completion { .. } => unreachable!("handled in main before the runtime"),
-        Commands::Man { dir } => {
-            commands::man::man(dir.as_deref(), Cli::command());
+        Commands::Completion { .. } | Commands::Man { .. } => {
+            unreachable!("handled in main before the runtime")
         }
         Commands::Daemon => {
             daemon::run_daemon().await;

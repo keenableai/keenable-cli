@@ -4,11 +4,10 @@ Local only (no API call, no key): each script is checked by the shell that
 reads it when that shell is installed, and skipped otherwise.
 """
 
-import shutil
 import subprocess
 
 import pytest
-from conftest import requires_posix
+from conftest import needs, requires_posix
 
 pytestmark = pytest.mark.offline
 
@@ -24,13 +23,6 @@ def script_file(kn, shell, tmp_path):
     assert res.code == 0, res.err
     path = tmp_path / f"keenable.{shell}"
     path.write_text(res.out, encoding="utf-8")
-    return path
-
-
-def needs(shell):
-    path = shutil.which(shell)
-    if not path:
-        pytest.skip(f"{shell} is not installed")
     return path
 
 
