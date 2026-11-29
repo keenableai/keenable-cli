@@ -758,7 +758,8 @@ pub async fn search(
         Ok(mut data) => {
             fold_description_into_snippet(&mut data);
             if output.is_human() {
-                ui::header(&format!("keenable search \"{}\"", query));
+                // The query may come from stdin: one line, no control characters.
+                ui::header(&format!("keenable search \"{}\"", ui::one_line(query)));
                 if let Some(warning) = response_warning(&data) {
                     ui::warning(&ui::printable(warning));
                     eprintln!();

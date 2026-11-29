@@ -6,4 +6,5 @@ pub mod mcp_common;
 pub mod monitors;
 pub mod reset;
 pub mod search;
+pub mod stdin_args;
 pub mod update_cmd;

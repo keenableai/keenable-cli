@@ -29,6 +29,11 @@ API_KEY = os.environ.get("KEENABLE_API_KEY", "")
 # Seeds basic_search
 SEARCH_QUERY = "rust async patterns"
 
+# Body text of example.com. The page is not frozen: in Sep 2026 it dropped its
+# <h1> and reworded this paragraph (was "...for use in illustrative examples in
+# documents"). When it changes again, update this one line.
+EXAMPLE_BODY = "This domain is for use in documentation examples"
+
 # Every monitor or URL this suite makes up is named with this prefix.
 E2E_PREFIX = "keenable-cli-e2e-"
 
@@ -89,7 +94,12 @@ class Runner:
         self.bin = bin
 
     def __call__(
-        self, *args: str, key: bool = True, timeout: int = 90, env: dict | None = None
+        self,
+        *args: str,
+        key: bool = True,
+        timeout: int = 90,
+        env: dict | None = None,
+        input: str | None = None,
     ) -> Result:
         cmd = [self.bin, *args]
         if key:
@@ -117,10 +127,11 @@ class Runner:
         # reader thread and leaving stdout as None.
         return Result(subprocess.run(
             cmd, capture_output=True, text=True, encoding="utf-8",
-            # No stdin: an interactive prompt reached by mistake (e.g. a
-            # configure/reset run that forgot --yes) must fail fast on a
-            # non-terminal rather than hang the suite.
-            stdin=subprocess.DEVNULL, env=env, timeout=timeout,
+            # No stdin unless `input` is given: an interactive prompt reached
+            # by mistake (e.g. a configure/reset run that forgot --yes) must
+            # fail fast on a non-terminal rather than hang the suite.
+            input=input, stdin=subprocess.DEVNULL if input is None else None,
+            env=env, timeout=timeout,
         ))
 
 

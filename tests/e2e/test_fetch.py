@@ -3,13 +3,7 @@
 import pytest
 from urllib.parse import urlparse
 
-from conftest import assert_pretty_on_stdout, e2e_name
-
-
-# Body text of example.com. The page is not frozen: in Sep 2026 it dropped its
-# <h1> and reworded this paragraph (was "...for use in illustrative examples in
-# documents"). When it changes again, update this one line.
-EXAMPLE_BODY = "This domain is for use in documentation examples"
+from conftest import EXAMPLE_BODY, assert_pretty_on_stdout, e2e_name
 
 
 def test_fetch_single_url(kn):

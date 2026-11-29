@@ -10,6 +10,13 @@ that heading into the version number.
 
 ## Unreleased
 
+- `keenable search -` reads the query from stdin, and a `-` among the
+  `keenable fetch` URLs is replaced by the URLs read from stdin, one per line
+  (blank lines and `#` comments skipped). Empty input, more than 20 URLs in
+  total, `-` twice, more than 1 MiB of input, or `-` with a terminal on stdin
+  is a usage error (exit 2).
+- **Breaking:** `keenable search -` reads stdin instead of searching for `-`
+  (to search for `-`, pipe it in: `echo - | keenable search -`).
 - `--fields <a,b,...>` and `--jq <EXPR>` on `keenable search`, `fetch` and
   `monitors` (like `gh --json fields` / `--jq`), both implying `--json`.
   `--fields` keeps only the named keys in each result (search results, each

@@ -71,6 +71,7 @@ src/
     configure_mcp.rs   # Client detection, MCP configuration, interactive setup
     reset.rs           # Remove Keenable MCP and restore defaults
     search.rs          # search, fetch commands
+    stdin_args.rs      # `-` as the search query or among fetch URLs: read it from stdin
     monitors.rs        # monitors subcommands (/v1/monitors), direct HTTP, never through the daemon
     update_cmd.rs      # Self-update via axoupdater (needs the installer's receipt)
 assets/
@@ -125,6 +126,7 @@ Management commands (`login`, `logout`, `configure-mcp`, `config`) always output
 
 - **With a key** (override or stored, any base): one `POST /v1/fetch`. `FetchOptions::post_body` maps `--max-chars`, `--prompt`, `--schema`, `--links`, `--images` into `content` and `--max-age-hours` into `retrieval`; `--session-id` goes in the `X-Keenable-Session-Id` header, since the body rejects unknown fields. One URL prints `results[0]` as a page (a failed page goes through `handle_api_error` as that URL's error); several print the whole `results` list. Exit non-zero only when the call fails or every URL failed, with `dominant_exit_code` of the page errors.
 - **Without a key**: the keyless `POST /v1/fetch/public` of one URL (body `urls`, plus `content.max_chars`, `content.prompt` and `retrieval.max_age_hours` when set; the answer is `results[0]`, an entry with `error` is that page's failure). Anything else (`FetchOptions::needs_key`) stops before any request with `API key required` and exit 2.
+- **`-` reads stdin** (`src/commands/stdin_args.rs`, run by `main::read_stdin_args` after clap parsing and the `KEENABLE_API_URL` check, before any request; what argv alone shows, the URL count and `-` twice, is checked earlier by `main::check_fetch_urls`, before the API URL): `keenable fetch -` replaces a single `-` among the URLs, in its position, by stdin's URLs (one per line, trimmed, blank lines and lines starting with `#` skipped); the total after expansion must be 1 to `MAX_FETCH_URLS` (checked there, not by clap, so `-` takes no slot), and stdin is read up to `MAX_STDIN_BYTES` (1 MiB), with a leading byte-order mark skipped; URLs are read a line at a time (`urls_from_reader`), so the first URL over the limit stops the read at once, even when the writer never ends. `keenable search -` makes all of stdin the query (lines trimmed, blank ones dropped, joined with single spaces); a literal `-` query can only come through stdin (`echo - | keenable search -`). Empty input, `-` twice, too many URLs, unreadable stdin, or `-` with a terminal on stdin (it never waits for typing) is a clap-style usage error (exit 2, `main::exit_usage_error`). The keyless one-URL rule applies to the expanded list.
 - `DaemonRequest::fetch_request` builds the call for the daemon and the direct path: always a POST of `body`, to `/v1/fetch/public` without a key. A keyless transport error is resent (free); a keyed one never is (`bills_every_page`).
 
 ### Config Command (`src/commands/config_cmd.rs`)
