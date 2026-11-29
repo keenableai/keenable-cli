@@ -11,6 +11,18 @@ macro_rules! eprintln {
     }};
 }
 
+/// One line of pretty result text on stdout (`ui::out`), formatted like
+/// `eprintln!`; `outln!()` prints an empty line. Pretty results go here,
+/// everything else people read (headers, hints, errors) to `eprintln!`.
+macro_rules! outln {
+    () => {
+        $crate::ui::out("")
+    };
+    ($($arg:tt)*) => {
+        $crate::ui::out(&format!($($arg)*))
+    };
+}
+
 /// `eprint!` that never panics (see `eprintln!`).
 macro_rules! eprint {
     ($($arg:tt)*) => {{
@@ -224,13 +236,8 @@ enum Commands {
         #[arg(long = "session-id", value_name = "ID")]
         session_id: Option<String>,
 
-        /// Pretty-print output for humans instead of YAML
-        #[arg(short = 'p', long = "pretty")]
-        pretty: bool,
-
-        /// Print compact JSON on stdout instead of YAML
-        #[arg(long, conflicts_with = "pretty")]
-        json: bool,
+        #[command(flatten)]
+        output: OutputArgs,
 
         /// API key (overrides stored key)
         #[arg(long = "api-key")]
@@ -259,13 +266,8 @@ struct MonitorsArgs {
     #[command(subcommand)]
     action: MonitorsAction,
 
-    /// Pretty-print output for humans instead of YAML
-    #[arg(short = 'p', long = "pretty", global = true)]
-    pretty: bool,
-
-    /// Print compact JSON on stdout instead of YAML
-    #[arg(long, global = true, conflicts_with = "pretty")]
-    json: bool,
+    #[command(flatten)]
+    output: OutputArgs,
 
     /// API key (overrides stored key)
     #[arg(long = "api-key", global = true)]
@@ -596,13 +598,8 @@ struct SearchArgs {
     #[arg(long, value_name = "LEVEL", value_parser = commands::search::parse_moderation_flag)]
     moderation: Option<commands::search::ModerationFlag>,
 
-    /// Pretty-print output for humans instead of YAML
-    #[arg(short = 'p', long = "pretty")]
-    pretty: bool,
-
-    /// Print compact JSON on stdout instead of YAML
-    #[arg(long, conflicts_with = "pretty")]
-    json: bool,
+    #[command(flatten)]
+    output: OutputArgs,
 
     /// API key (overrides stored key)
     #[arg(long = "api-key")]
@@ -610,10 +607,6 @@ struct SearchArgs {
 }
 
 impl SearchArgs {
-    fn output(&self) -> Output {
-        Output::from_flags(self.pretty, self.json)
-    }
-
     fn filters(&self) -> commands::search::SearchFilters {
         commands::search::SearchFilters {
             site: self.site.clone(),
@@ -732,28 +725,70 @@ async fn run_monitors(action: MonitorsAction, output: Output, api_key: Option<&s
     m::run(call, view, output, api_key).await;
 }
 
+/// `-p` / `--json`, the output mode of the agent-facing commands (search,
+/// fetch, monitors), declared once and flattened into each. Global, so
+/// `monitors` takes them before or after its subcommand.
+#[derive(clap::Args, Debug, Clone, Copy)]
+struct OutputArgs {
+    /// Pretty-print output for humans instead of YAML
+    #[arg(short = 'p', long = "pretty", global = true)]
+    pretty: bool,
+
+    /// Print compact JSON on stdout instead of YAML
+    #[arg(long, global = true, conflicts_with = "pretty")]
+    json: bool,
+}
+
+impl OutputArgs {
+    /// The mode the flags of `subcommand` ask for. clap refuses both within
+    /// one level; given on two levels (`monitors --json list -p`) it can't
+    /// see the conflict, so it is refused here with the same usage error
+    /// (exit 2) and that subcommand's usage line.
+    fn output(self, subcommand: &str) -> Output {
+        match (self.pretty, self.json) {
+            (true, true) => {
+                use clap::CommandFactory;
+                let mut cli = Cli::command();
+                cli.build();
+                cli.find_subcommand_mut(subcommand)
+                    .expect("a tool command")
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "the argument '--json' cannot be used with '--pretty'",
+                    )
+                    .exit()
+            }
+            (true, false) => Output::Pretty,
+            (false, true) => Output::Json,
+            (false, false) => Output::Yaml,
+        }
+    }
+}
+
 /// The output mode of the agent-facing commands (search, fetch, monitors);
 /// None for the management commands, which always print human text.
 fn tool_output(command: &Commands) -> Option<Output> {
     match command {
-        Commands::Search(args) => Some(args.output()),
-        Commands::Fetch { pretty, json, .. } => Some(Output::from_flags(*pretty, *json)),
-        Commands::Monitors(args) => Some(Output::from_flags(args.pretty, args.json)),
+        Commands::Search(args) => Some(args.output.output("search")),
+        Commands::Fetch { output, .. } => Some(output.output("fetch")),
+        Commands::Monitors(args) => Some(args.output.output("monitors")),
         _ => None,
     }
 }
 
 /// Fail fast on an invalid `KEENABLE_API_URL` before any command talks to
 /// the API. Agent-facing output (search/fetch/monitors without `-p`) also
-/// gets the error as YAML or JSON on stdout, like API errors.
-fn check_api_base(command: &Commands) {
-    let output = match (tool_output(command), command) {
-        (Some(output), _) => output,
-        (None, Commands::Login { .. } | Commands::ConfigureMcp { .. } | Commands::Daemon) => {
-            Output::Pretty
-        }
-        (None, _) => return,
-    };
+/// gets the error as YAML or JSON on stdout, like API errors; `output` is
+/// None for the management commands, which print human text.
+fn check_api_base(command: &Commands, output: Option<Output>) {
+    let needs_api = output.is_some()
+        || matches!(
+            command,
+            Commands::Login { .. } | Commands::ConfigureMcp { .. } | Commands::Daemon
+        );
+    if !needs_api {
+        return;
+    }
     if let Err(msg) = api::resolved_api_base() {
         api::exit_invalid_api_base(msg, output);
     }
@@ -776,39 +811,19 @@ fn main() {
         .block_on(run());
 }
 
-/// `--json` and `-p` exclude each other. clap checks that within one level
-/// only, and both are global on `monitors`, so `monitors --json list -p`
-/// gets past it: refuse it here with the same usage error (exit 2).
-fn exit_on_output_conflict(command: &Commands) {
-    let Commands::Monitors(args) = command else {
-        return;
-    };
-    if args.pretty && args.json {
-        use clap::CommandFactory;
-        let mut cli = Cli::command();
-        cli.build();
-        cli.find_subcommand_mut("monitors")
-            .expect("monitors is a subcommand")
-            .error(
-                clap::error::ErrorKind::ArgumentConflict,
-                "the argument '--json' cannot be used with '--pretty'",
-            )
-            .exit();
-    }
-}
-
 async fn run() {
     let cli = Cli::parse();
-    exit_on_output_conflict(&cli.command);
+    // Worked out once; exits 2 on `-p` with `--json`.
+    let mode = tool_output(&cli.command);
     net::set_verbose(cli.verbose);
-    check_api_base(&cli.command);
+    check_api_base(&cli.command, mode);
 
     // Update check only for human-facing output: awaiting it would add up to
     // ~5s (on cache miss) to agent-facing YAML/JSON commands and the daemon.
     // `update` is excluded because it performs its own explicit check.
     let wants_update_check = match &cli.command {
         Commands::Daemon | Commands::Update => false,
-        command => tool_output(command).is_none_or(Output::is_human),
+        _ => mode.is_none_or(Output::is_human),
     };
     let update_handle =
         wants_update_check.then(|| tokio::spawn(async { update::check_for_update().await }));
@@ -868,7 +883,7 @@ async fn run() {
                     objective: args.objective.clone(),
                     moderation: args.moderation.and_then(|flag| flag.0),
                 },
-                args.output(),
+                mode.expect("search has an output mode"),
                 args.api_key.as_deref(),
             )
             .await;
@@ -882,8 +897,7 @@ async fn run() {
             links,
             images,
             session_id,
-            pretty,
-            json,
+            output: _,
             api_key,
         } => {
             commands::search::fetch(
@@ -897,7 +911,7 @@ async fn run() {
                     images,
                     session_id,
                 },
-                Output::from_flags(pretty, json),
+                mode.expect("fetch has an output mode"),
                 api_key.as_deref(),
             )
             .await;
@@ -905,11 +919,15 @@ async fn run() {
         Commands::Monitors(args) => {
             let MonitorsArgs {
                 action,
-                pretty,
-                json,
+                output: _,
                 api_key,
             } = *args;
-            run_monitors(action, Output::from_flags(pretty, json), api_key.as_deref()).await;
+            run_monitors(
+                action,
+                mode.expect("monitors has an output mode"),
+                api_key.as_deref(),
+            )
+            .await;
         }
         Commands::Update => {
             commands::update_cmd::update().await;
@@ -1226,7 +1244,7 @@ mod tests {
         let Commands::Monitors(args) = Cli::try_parse_from(argv).unwrap().command else {
             panic!("expected monitors");
         };
-        assert!(args.pretty);
+        assert!(args.output.pretty);
         assert_eq!(args.api_key.as_deref(), Some("keen_x"));
     }
 
@@ -1320,12 +1338,13 @@ mod tests {
             assert_eq!(err.exit_code(), 2, "{args:?}");
         }
         // Split across `monitors` and its subcommand, clap lets it through;
-        // `exit_on_output_conflict` refuses it before anything runs.
+        // `OutputArgs::output` refuses it (exit 2, checked end to end in
+        // tests/e2e) before anything runs.
         let cli = Cli::try_parse_from(["keenable", "monitors", "--json", "list", "-p"]).unwrap();
         let Commands::Monitors(args) = cli.command else {
             panic!("expected monitors");
         };
-        assert!(args.pretty && args.json);
+        assert!(args.output.pretty && args.output.json);
     }
 
     #[test]

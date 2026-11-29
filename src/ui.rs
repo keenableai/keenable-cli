@@ -25,20 +25,7 @@ fn terminal_width() -> usize {
 /// embed colored spans (e.g. `"keenable login".cyan()`) whose escape bytes
 /// must not count as columns or lines wrap far short of the terminal edge.
 fn visible_len(s: &str) -> usize {
-    let mut len = 0;
-    let mut in_escape = false;
-    for c in s.chars() {
-        if in_escape {
-            if c.is_ascii_alphabetic() {
-                in_escape = false;
-            }
-        } else if c == '\x1b' {
-            in_escape = true;
-        } else {
-            len += 1;
-        }
-    }
-    len
+    strip_ansi(s).chars().count()
 }
 
 /// Word-wrap `text` to fit within `width` display columns.
@@ -215,8 +202,11 @@ fn stdout_styled() -> bool {
 }
 
 /// `text` without ANSI escape sequences (CSI `ESC [ … letter`, and any
-/// other `ESC x` pair).
-fn strip_ansi(text: &str) -> String {
+/// other `ESC x` pair). Borrowed when there is no escape to strip.
+fn strip_ansi(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\x1b') {
+        return text.into();
+    }
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -234,25 +224,40 @@ fn strip_ansi(text: &str) -> String {
             }
         }
     }
-    out
+    out.into()
 }
 
-/// Print one line of pretty result text (a search result, a fetched page,
-/// a monitor) on stdout, so `-p > file` keeps the results. Styling stays
-/// only when stdout is a terminal (see `stdout_styled`). Text from the API
-/// or a web page must already have gone through `printable` / `one_line`.
-/// Headers, warnings, hints and errors stay on stderr.
-pub fn out(line: &str) {
-    if stdout_styled() {
-        stdout(&format!("{line}\n"));
+/// Print pretty result text (a search result, a fetched page, a monitor) on
+/// stdout, followed by a newline, so `-p > file` keeps the results. Styling
+/// stays only when stdout is a terminal (see `stdout_styled`). Text from the
+/// API or a web page must already have gone through `printable` /
+/// `one_line`. Headers, warnings, hints and errors stay on stderr. Use
+/// `outln!` for one formatted line, `out_indented` for a block.
+pub fn out(text: &str) {
+    let text = if stdout_styled() {
+        text.into()
     } else {
-        stdout(&format!("{}\n", strip_ansi(line)));
-    }
+        strip_ansi(text)
+    };
+    stdout(&format!("{text}\n"));
 }
 
-/// An empty line of pretty result text on stdout.
-pub fn out_blank() {
-    stdout("\n");
+/// Print each line of `text` with `indent` before it, as one write (a long
+/// fetched page is one write, not one per line). Prints nothing for empty
+/// `text`.
+pub fn out_indented(text: &str, indent: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let mut block = String::with_capacity(text.len() + indent.len() * 64);
+    for line in text.lines() {
+        if !block.is_empty() {
+            block.push('\n');
+        }
+        block.push_str(indent);
+        block.push_str(line);
+    }
+    out(&block);
 }
 
 fn write_or_drop(out: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {

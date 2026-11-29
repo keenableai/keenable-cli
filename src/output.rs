@@ -22,16 +22,6 @@ pub enum Output {
 }
 
 impl Output {
-    /// The mode the `-p` and `--json` flags ask for. clap rejects both at
-    /// once; were both set anyway, pretty wins.
-    pub fn from_flags(pretty: bool, json: bool) -> Self {
-        match (pretty, json) {
-            (true, _) => Self::Pretty,
-            (false, true) => Self::Json,
-            (false, false) => Self::Yaml,
-        }
-    }
-
     /// Pretty output for people.
     pub fn is_human(self) -> bool {
         self == Self::Pretty
@@ -43,11 +33,14 @@ impl Output {
     }
 
     /// `data` as machine text, ending in a newline: compact JSON in JSON
-    /// mode, YAML otherwise (pretty mode never prints machine output; it
-    /// falls back to YAML rather than printing nothing).
+    /// mode, YAML otherwise.
     pub fn render(self, data: &Value) -> String {
         match self {
-            Self::Json => format!("{}\n", serde_json::to_string(data).unwrap_or_default()),
+            Self::Json => {
+                let mut text = serde_json::to_string(data).unwrap_or_default();
+                text.push('\n');
+                text
+            }
             Self::Yaml | Self::Pretty => match serde_yaml::to_string(data) {
                 Ok(yaml) => yaml,
                 Err(_) => format!(
@@ -111,10 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn flags_pick_the_mode() {
-        assert_eq!(Output::from_flags(false, false), Output::Yaml);
-        assert_eq!(Output::from_flags(false, true), Output::Json);
-        assert_eq!(Output::from_flags(true, false), Output::Pretty);
+    fn only_pretty_is_human() {
         assert!(Output::Pretty.is_human());
         assert!(Output::Yaml.is_machine() && Output::Json.is_machine());
     }

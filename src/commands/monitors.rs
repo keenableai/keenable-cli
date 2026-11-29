@@ -443,22 +443,19 @@ fn print_monitor(m: &Value) {
     let name = m["name"]
         .as_str()
         .unwrap_or_else(|| text(&m["search"], "query"));
-    ui::out(&format!(
+    outln!(
         "   {}  {}  {}",
         ui::one_line(name).bold(),
         ui::one_line(text(m, "id")).dimmed(),
         ui::one_line(text(m, "status")).cyan()
-    ));
-    ui::out(&format!(
-        "      Query: {}",
-        ui::one_line(text(&m["search"], "query"))
-    ));
-    ui::out(&format!(
+    );
+    outln!("      Query: {}", ui::one_line(text(&m["search"], "query")));
+    outln!(
         "      Schedule: {}",
         ui::one_line(&schedule_line(&m["schedule"]))
-    ));
+    );
     if let Some(next) = m["next_run_at"].as_str() {
-        ui::out(&format!("      Next run: {}", ui::one_line(next)));
+        outln!("      Next run: {}", ui::one_line(next));
     }
     let search = &m["search"];
     let mut options = Vec::new();
@@ -469,23 +466,20 @@ fn print_monitor(m: &Value) {
         options.push("with page text".into());
     }
     if !options.is_empty() {
-        ui::out(&format!(
-            "      Options: {}",
-            ui::one_line(&options.join(", "))
-        ));
+        outln!("      Options: {}", ui::one_line(&options.join(", ")));
     }
     for (label, key) in [
         ("Only sites", "include_domains"),
         ("Never sites", "exclude_domains"),
     ] {
         if let Some(list) = joined(&search[key]) {
-            ui::out(&format!("      {label}: {}", ui::one_line(&list)));
+            outln!("      {label}: {}", ui::one_line(&list));
         }
     }
     if let Some(url) = m["webhook"]["url"].as_str() {
-        ui::out(&format!("      Webhook: {}", ui::one_line(url)));
+        outln!("      Webhook: {}", ui::one_line(url));
         if let Some(events) = joined(&m["webhook"]["events"]) {
-            ui::out(&format!("      Events: {}", ui::one_line(&events)));
+            outln!("      Events: {}", ui::one_line(&events));
         }
     }
     if let Some(meta) = m["metadata"].as_object().filter(|o| !o.is_empty()) {
@@ -493,10 +487,7 @@ fn print_monitor(m: &Value) {
             .iter()
             .map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or_default()))
             .collect();
-        ui::out(&format!(
-            "      Metadata: {}",
-            ui::one_line(&pairs.join(", "))
-        ));
+        outln!("      Metadata: {}", ui::one_line(&pairs.join(", ")));
     }
 }
 
@@ -508,10 +499,10 @@ fn joined(list: &Value) -> Option<String> {
 
 fn print_result(p: &Value) {
     let title = p["title"].as_str().unwrap_or("Untitled");
-    ui::out(&format!("   {}", ui::one_line(title).bold()));
-    ui::out(&format!("      {}", ui::one_line(text(p, "url")).cyan()));
+    outln!("   {}", ui::one_line(title).bold());
+    outln!("      {}", ui::one_line(text(p, "url")).cyan());
     if let Some(summary) = p["summary"].as_str() {
-        ui::out(&format!("      {}", ui::one_line(summary)));
+        outln!("      {}", ui::one_line(summary));
     }
     let mut facts = Vec::new();
     if let Some(i) = p["importance"].as_u64() {
@@ -524,24 +515,21 @@ fn print_result(p: &Value) {
         facts.push(format!("{n} more on the same story"));
     }
     if !facts.is_empty() {
-        ui::out(&format!(
-            "      {}",
-            ui::one_line(&facts.join("  ")).dimmed()
-        ));
+        outln!("      {}", ui::one_line(&facts.join("  ")).dimmed());
     }
 }
 
 fn print_run(r: &Value) {
     let count = r["results"].as_array().map(|a| a.len());
-    ui::out(&format!(
+    outln!(
         "   {}  {}  {}{}",
         ui::one_line(text(r, "id")).bold(),
         ui::one_line(text(r, "status")).cyan(),
         ui::one_line(r["created_at"].as_str().unwrap_or("")).dimmed(),
         count.map(|n| format!("  {n} results")).unwrap_or_default()
-    ));
+    );
     if let Some(msg) = r["error"]["message"].as_str() {
-        ui::out(&format!("      {}", ui::one_line(msg).red()));
+        outln!("      {}", ui::one_line(msg).red());
     }
 }
 
@@ -620,24 +608,22 @@ fn print_pretty(view: View, data: &Value) {
                 } else {
                     "pending".yellow()
                 };
-                ui::out(&format!(
+                outln!(
                     "   {}  {}  {}  attempts {}",
                     ui::one_line(text(d, "type")).bold(),
                     state,
                     ui::one_line(text(d, "created_at")).dimmed(),
                     d["attempts"].as_u64().unwrap_or(0)
-                ));
+                );
                 if let Some(e) = d["last_error"].as_str() {
-                    ui::out(&format!("      {}", ui::one_line(e).red()));
+                    outln!("      {}", ui::one_line(e).red());
                 }
             }
             more_hint(data);
         }
         View::Plain => {
             let yaml = Output::Yaml.render(data);
-            for line in ui::printable(&yaml).lines() {
-                ui::out(&format!("   {line}"));
-            }
+            ui::out_indented(&ui::printable(&yaml), "   ");
         }
     }
     eprintln!();

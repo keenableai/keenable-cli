@@ -778,15 +778,15 @@ pub async fn search(
                         let snippet_truncated: String = snippet_flat.chars().take(200).collect();
 
                         let num = format!("{:>2}.", i + 1).dimmed();
-                        ui::out(&format!("   {} {}", num, title.bold()));
-                        ui::out(&format!("      {}", url.cyan()));
+                        outln!("   {} {}", num, title.bold());
+                        outln!("      {}", url.cyan());
                         if !snippet_truncated.is_empty() {
-                            ui::out(&format!("      {}", snippet_truncated.dimmed()));
+                            outln!("      {}", snippet_truncated.dimmed());
                         }
                         if let Some(dates) = dates_line(result) {
-                            ui::out(&format!("      {}", ui::one_line(&dates).dimmed()));
+                            outln!("      {}", ui::one_line(&dates).dimmed());
                         }
-                        ui::out_blank();
+                        outln!();
                     }
                 } else {
                     ui::info("No results found.");
@@ -1009,33 +1009,26 @@ fn print_page(page: &Value) {
     let title = ui::one_line(page["title"].as_str().unwrap_or("Untitled"));
     let url = ui::one_line(page["url"].as_str().unwrap_or(""));
     let content = ui::printable(page["content"].as_str().unwrap_or(""));
-    ui::out(&format!("   {} {}", title.bold(), url.cyan()));
+    outln!("   {} {}", title.bold(), url.cyan());
     if let Some(dates) = dates_line(page) {
-        ui::out(&format!("   {}", ui::one_line(&dates).dimmed()));
+        outln!("   {}", ui::one_line(&dates).dimmed());
     }
     for (key, label) in [("image", "image"), ("favicon", "favicon")] {
         if let Some(url) = page[key].as_str().filter(|u| !u.is_empty()) {
-            ui::out(&format!(
-                "   {}",
-                format!("{label}: {}", ui::one_line(url)).dimmed()
-            ));
+            outln!("   {}", format!("{label}: {}", ui::one_line(url)).dimmed());
         }
     }
     if page["stale"].as_bool() == Some(true) {
         ui::warning("Older stored copy: a fresh read failed.");
     }
-    ui::out(&format!("   {}", "─".repeat(60).dimmed()));
-    for line in content.lines() {
-        ui::out(&format!("   {}", line));
-    }
-    ui::out_blank();
+    outln!("   {}", "─".repeat(60).dimmed());
+    ui::out_indented(&content, "   ");
+    outln!();
     if let Some(structured) = page.get("structured").filter(|v| !v.is_null()) {
-        ui::out(&format!("   {}", "Structured".bold()));
+        outln!("   {}", "Structured".bold());
         let text = serde_json::to_string_pretty(structured).unwrap_or_default();
-        for line in ui::printable(&text).lines() {
-            ui::out(&format!("   {}", line));
-        }
-        ui::out_blank();
+        ui::out_indented(&ui::printable(&text), "   ");
+        outln!();
     }
     if let Some(err) = page.get("answer_error").filter(|v| v.is_object()) {
         let message = err["message"].as_str().unwrap_or("no answer");
@@ -1049,10 +1042,7 @@ fn print_page(page: &Value) {
         let Some(items) = page[key].as_array().filter(|a| !a.is_empty()) else {
             continue;
         };
-        ui::out(&format!(
-            "   {}",
-            format!("{label} ({})", items.len()).bold()
-        ));
+        outln!("   {}", format!("{label} ({})", items.len()).bold());
         for item in items {
             let url = ui::one_line(item["url"].as_str().unwrap_or(""));
             match item[text_key]
@@ -1060,11 +1050,11 @@ fn print_page(page: &Value) {
                 .map(ui::one_line)
                 .filter(|t| !t.is_empty())
             {
-                Some(text) => ui::out(&format!("   {}  {}", url.cyan(), text.dimmed())),
-                None => ui::out(&format!("   {}", url.cyan())),
+                Some(text) => outln!("   {}  {}", url.cyan(), text.dimmed()),
+                None => outln!("   {}", url.cyan()),
             }
         }
-        ui::out_blank();
+        outln!();
     }
     if page["truncated"].as_bool() == Some(true) {
         ui::hint("Content was truncated; pass a larger --max-chars for more.");
@@ -1156,10 +1146,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
     if output.is_human() {
         ui::header(&format!("keenable fetch ({} URLs)", results.len()));
         for (i, entry) in results.iter().enumerate() {
-            ui::out(&format!(
-                "   {}",
-                format!("[{}/{}]", i + 1, results.len()).dimmed()
-            ));
+            outln!("   {}", format!("[{}/{}]", i + 1, results.len()).dimmed());
             if is_page_error(entry) {
                 let err = page_error(entry);
                 let url = ui::one_line(entry["url"].as_str().unwrap_or(""));
@@ -1167,8 +1154,8 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
                 // this slot was and that it failed: the error code (or title)
                 // only. The message, hint and details stay on stderr.
                 let what = err.code.as_deref().unwrap_or(&err.error);
-                ui::out(&format!("   {url}: failed ({})", ui::one_line(what)));
-                ui::out_blank();
+                outln!("   {url}: failed ({})", ui::one_line(what));
+                outln!();
                 ui::error(&format!("{url}: {}", err.display()));
                 if let Some(hint) = err.hint(true) {
                     ui::hint(&ui::printable(&hint));
