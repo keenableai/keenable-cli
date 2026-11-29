@@ -4,13 +4,19 @@
 .SH NAME
 keenable\-update \- Update keenable to the latest version
 .SH SYNOPSIS
-\fBkeenable update\fR [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBkeenable update\fR [\fB\-\-check\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
 Update keenable to the latest version
 .SH OPTIONS
 .TP
+\fB\-\-check\fR
+Check for a newer release without installing it
+.TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-\-json\fR
+With \-\-check: print the result as compact JSON on stdout
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
@@ -21,6 +27,14 @@ Works for installs made with the Keenable installer scripts.
 Homebrew installs: use `brew update && brew upgrade keenable\-cli` instead.
 
 Examples:
-  keenable update       Update to the latest version
-  keenable \-\-version    Show the current version
+  keenable update                  Update to the latest version
+  keenable update \-\-check          Show the current and latest versions, install nothing
+  keenable update \-\-check \-\-json   The same as one\-line JSON (for scripts)
+  keenable \-\-version               Show the current version
+
+\-\-check prints the current and latest versions, how this binary was installed
+(installer, homebrew or other) and the command that updates it. It exits 0 whether
+or not an update exists, 7 when the latest version can\*(Aqt be fetched from GitHub.
+\-\-json output: {"current":"0.6.1","latest":"0.7.0","update_available":true,
+"install_method":"installer","update_command":"keenable update"}
 .fi

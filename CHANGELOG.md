@@ -10,14 +10,97 @@ that heading into the version number.
 
 ## Unreleased
 
-- The update notice links to the latest release's notes
-  (`Latest release notes: https://github.com/keenableai/keenable-cli/releases/latest`).
-- Release archives include man pages (`man/man1/keenable.1` and one page per
-  subcommand, such as `keenable-search.1`), generated from the same
-  definitions as `--help`: `man -M ./man keenable` in an unpacked archive.
 - `keenable completion <bash|zsh|fish|powershell|elvish>` prints a shell
   completion script, so Tab completes subcommands and flags. `keenable
   completion --help` shows how to install it for each shell.
+- Release archives include man pages (`man/man1/keenable.1` and one page per
+  subcommand, such as `keenable-search.1`), generated from the same
+  definitions as `--help`: `man -M ./man keenable` in an unpacked archive.
+
+## 0.9.0 - 2026-11-29
+
+- New `keenable status`: the account, key and balance the CLI uses, at a
+  glance. Shows where the key comes from (`--api-key`, `KEENABLE_API_KEY` or
+  the saved key, masked as `keen_…wxyz`), the user and organization
+  (`GET /v1/auth/user`), the balance (`GET /v1/billing`), the API address and
+  the search mode set in `keenable config` (a forced mode says it wins over
+  `--mode`). The report goes to stdout; `--json` prints it as one line of
+  JSON. Without a key it says so and exits 0, naming any other API address
+  that has a saved key; a rejected key exits 3, a network failure 7.
+- Rate-limit and out-of-credits errors say what to do next. A wait of a
+  minute or more reads as minutes and hours, with the exact seconds after it:
+  `Retry after 10m 22s (622s)`, `Retry after 1h 2m (3720s)` (under a minute
+  it stays `Retry after 2s`; YAML `retry_after` stays the raw seconds). The
+  one-line `error: …` summary on stderr of a `429` now ends with that retry
+  time. Out of credits (exit 5) and a keyless `429` add a `billing_url` key
+  after `hint` in the YAML/JSON error object: the API's `billing_url` when it
+  sends one, else https://keenable.ai/console; the out-of-credits hint names
+  the same URL. With `-p`, out of credits also prints `Add credits: <url>`.
+- **Breaking:** the keyless `429` hint now reads
+  ``Retry after …, or run `keenable login` for a higher limit.`` (was
+  ``… to authenticate and increase your limits.``), and `Retry later, …` when
+  the API sent no time. A script that matched the old wording should read
+  the error's `code` (`public_rate_limit_hourly`) and `retry_after` instead.
+- `keenable update --check` shows the current and latest version, how this
+  binary was installed (`installer`, `homebrew` or `other`) and the command
+  that updates it, without installing anything. `--json` prints the same as
+  one line of JSON on stdout. It exits 0 whether or not an update exists, and
+  7 when the latest version can't be fetched from GitHub.
+- Network hints name the host the CLI actually called: with
+  `KEENABLE_API_URL` set, "Couldn't connect to …" and "add … to NO_PROXY" name
+  that host instead of `api.keenable.ai` (#176).
+- **Breaking:** `keenable search` with an empty (or whitespace-only) query,
+  and `keenable fetch` with an argument or stdin line that is not an absolute
+  `http(s)` URL, are usage errors (exit 2, message on stderr, nothing on
+  stdout) before any request, instead of a round trip that the server rejects
+  with exit 8 and a YAML error on stdout. `example.com/page` gets a
+  `did you mean https://example.com/page?` hint (#177).
+- `keenable search --mode X` warns on stderr when `forced_search_mode` (from
+  `keenable config`) overrides it with a different mode: `warning: --mode X
+  ignored: forced_search_mode is Y (keenable config unset forced_search_mode)`.
+  stdout, the mode sent and the exit code are unchanged (#178).
+
+## 0.8.0 - 2026-11-29
+
+- `keenable fetch --live` is back as a deprecated alias of `--max-age-hours 0`.
+  It prints a warning on stderr; `--live` with `--max-age-hours` exits 2 (#148).
+- **Breaking:** an invalid `keenable search --mode` exits 2 (a usage error)
+  instead of 1, and `--help` lists the values (#148).
+- `keenable search -` reads the query from stdin, and a `-` among the
+  `keenable fetch` URLs is replaced by the URLs read from stdin, one per line
+  (blank lines and `#` comments skipped). Empty input, more than 20 URLs in
+  total, `-` twice, more than 1 MiB of input, or `-` with a terminal on stdin
+  is a usage error (exit 2).
+- **Breaking:** `keenable search -` reads stdin instead of searching for `-`
+  (to search for `-`, pipe it in: `echo - | keenable search -`).
+- `--fields <a,b,...>` and `--jq <EXPR>` on `keenable search`, `fetch` and
+  `monitors` (like `gh --json fields` / `--jq`), both implying `--json`.
+  `--fields` keeps only the named keys in each result (search results, each
+  fetched page, each monitor, result, run or delivery of a list, or the one
+  object `get`, `create` and the like return); other top-level keys stay, and a
+  field no result has prints `warning: field "x" is not in any result` on
+  stderr. `--jq` runs a jq filter (the built-in jaq interpreter, no `jq` needed)
+  over the JSON and prints each value on its own line, strings without quotes.
+  A filter that does not compile, an empty field name, or either flag with `-p`
+  is a usage error (exit 2) before any request; a jq error at run time exits 1.
+  Errors print the usual JSON error object, unfiltered. In a multi-URL fetch,
+  `--fields` keeps a failed `{url, error}` entry whole and `--jq` sees it
+  whole; when every URL failed, both flags are ignored. With either flag, a
+  one-time webhook secret also goes to stderr. A jq filter cannot import
+  files (exit 2).
+- `--json` on `keenable search`, `fetch` and `monitors` prints compact
+  one-line JSON on stdout instead of YAML: the same fields, and for errors the
+  same keys as the YAML error object. It can't be combined with `-p` (exit 2).
+- **Breaking:** with `-p`, the results (search results, fetched pages,
+  monitor views) now go to stdout, so `keenable search "q" -p > out.txt` keeps
+  them. The header, warnings, hints, errors and the update notice stay on
+  stderr. Styling on stdout only when it is a terminal and `NO_COLOR` is unset or
+  empty (as no-color.org defines it).
+
+## 0.7.2 - 2026-11-29
+
+- The update notice links to the latest release's notes
+  (`Latest release notes: https://github.com/keenableai/keenable-cli/releases/latest`).
 
 ## 0.7.1 - 2026-11-28
 

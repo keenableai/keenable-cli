@@ -22,6 +22,9 @@ Print version
 keenable\-login(1)
 Authenticate with Keenable and provision an API key
 .TP
+keenable\-status(1)
+Show who the CLI calls the API as: account, key, balance
+.TP
 keenable\-logout(1)
 Remove stored credentials and API key
 .TP
@@ -35,13 +38,13 @@ keenable\-config(1)
 View or modify CLI configuration
 .TP
 keenable\-search(1)
-Search the web (outputs YAML by default, use \-p for pretty output)
+Search the web (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .TP
 keenable\-fetch(1)
-Fetch pages as markdown (outputs YAML by default, use \-p for pretty output)
+Fetch pages as markdown (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .TP
 keenable\-monitors(1)
-Watch the web for news about a topic (outputs YAML by default, use \-p for pretty output)
+Watch the web for news about a topic (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .TP
 keenable\-update(1)
 Update keenable to the latest version
@@ -53,8 +56,11 @@ Print a shell completion script (bash, zsh, fish, powershell, elvish)
 Get started:
   keenable search "query"                  Search the web (works without login)
   keenable search "query" \-p               Same, but pretty\-printed for humans
+  keenable search "query" \-\-json           Same, as compact JSON (for scripts)
+  keenable search "query" \-\-jq \*(Aq.results[].url\*(Aq   Just the URLs, one per line
   keenable fetch https://example.com \-p    Read a page as markdown (works without login)
   keenable login                           Authenticate (agent\-friendly device flow)
+  keenable status                          Show the account, key and balance in use
   printenv KEENABLE_API_KEY | keenable login \-\-api\-key \-
                                            Save an API key (CI, servers)
   keenable configure\-mcp \-\-all             Configure Keenable MCP in all detected clients

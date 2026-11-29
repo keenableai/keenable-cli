@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-monitors\-results \- List the results a monitor found, newest first (its last 500)
 .SH SYNOPSIS
-\fBkeenable monitors results\fR [\fB\-\-limit\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-cursor\fR] [\fB\-\-min\-importance\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-api\-key\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> 
+\fBkeenable monitors results\fR [\fB\-\-limit\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-cursor\fR] [\fB\-\-min\-importance\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR] [\fB\-\-jq\fR] [\fB\-\-api\-key\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> 
 .SH DESCRIPTION
 List the results a monitor found, newest first (its last 500)
 .SH OPTIONS
@@ -23,6 +23,15 @@ Only results rated at least this important to the topic (1\-5)
 .TP
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
+.TP
+\fB\-\-json\fR
+Print compact JSON on stdout instead of YAML
+.TP
+\fB\-\-fields\fR \fI<FIELDS>\fR
+Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+.TP
+\fB\-\-jq\fR \fI<EXPR>\fR
+Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
 .TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
 API key (overrides stored key)

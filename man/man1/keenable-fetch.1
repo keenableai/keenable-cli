@@ -2,11 +2,11 @@
 .el .ds Aq '
 .TH keenable-fetch 1 "" keenable "Keenable CLI"
 .SH NAME
-keenable\-fetch \- Fetch pages as markdown (outputs YAML by default, use \-p for pretty output)
+keenable\-fetch \- Fetch pages as markdown (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH SYNOPSIS
-\fBkeenable fetch\fR [\fB\-\-max\-chars\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-prompt\fR] [\fB\-\-max\-age\-hours\fR] [\fB\-\-schema\fR] [\fB\-\-links\fR] [\fB\-\-images\fR] [\fB\-\-session\-id\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-api\-key\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIURL\fR> 
+\fBkeenable fetch\fR [\fB\-\-max\-chars\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-prompt\fR] [\fB\-\-max\-age\-hours\fR] [\fB\-\-schema\fR] [\fB\-\-links\fR] [\fB\-\-images\fR] [\fB\-\-session\-id\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR] [\fB\-\-jq\fR] [\fB\-\-api\-key\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIURL\fR> 
 .SH DESCRIPTION
-Fetch pages as markdown (outputs YAML by default, use \-p for pretty output)
+Fetch pages as markdown (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH OPTIONS
 .TP
 \fB\-\-max\-chars\fR \fI<MAX_CHARS>\fR
@@ -36,6 +36,15 @@ Session ID that groups related searches and fetches (e.g. one agent run)
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
 .TP
+\fB\-\-json\fR
+Print compact JSON on stdout instead of YAML
+.TP
+\fB\-\-fields\fR \fI<FIELDS>\fR
+Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+.TP
+\fB\-\-jq\fR \fI<EXPR>\fR
+Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
+.TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
 API key (overrides stored key)
 .TP
@@ -43,7 +52,7 @@ API key (overrides stored key)
 Print help
 .TP
 <\fIURL\fR>
-URLs to fetch (1 to 20, each once; more than one needs an API key)
+URLs to fetch (1 to 20, each once; more than one needs an API key); "\-" reads URLs from stdin, one per line
 .SH EXTRA
 .nf
 Without a key, fetch takes one URL with \-\-max\-chars, \-\-prompt and \-\-max\-age\-hours (free tier).
@@ -53,7 +62,14 @@ With a key, each URL is billed as one fetch; the call counts as one request towa
 Examples:
   keenable fetch https://example.com                         YAML output
   keenable fetch https://example.com \-p                      Pretty output
+  keenable fetch https://example.com \-\-json                  Compact JSON output
+  keenable fetch https://example.com \-\-fields url,title      Only these keys of the page (JSON)
+  keenable fetch https://example.com \-\-jq .content           The page text alone, as plain text
+  keenable fetch https://a.com https://b.com \-\-fields url,title
+                                                             Each page\*(Aqs keys; a failed entry prints whole
   keenable fetch https://a.com https://b.com                 Several pages in one call (up to 20)
+  printf "https://a.com\\nhttps://b.com\\n" | keenable fetch \-   URLs from stdin, one per line
+  cat urls.txt | keenable fetch \- \-p                         Same (blank lines and # comments skipped)
   keenable fetch https://example.com \-\-max\-age\-hours 0       Read the live page
   keenable fetch https://example.com \-\-max\-age\-hours 24      Re\-read the page if the stored copy is older
   keenable fetch https://example.com \-\-max\-age\-hours \-1      Stored copy only, never the live page
@@ -67,10 +83,21 @@ Examples:
 
 With several URLs, YAML prints `results`: one page or `{url, error}` per URL, in order. The command
 fails only when the call fails or every URL failed (exit code of the most common error).
+A "\-" among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed,
+blank lines and lines starting with # skipped. The total is still 1 to 20.
+
+Output: YAML on stdout by default. \-\-json prints the same data as compact one\-line JSON.
+\-\-fields a,b keeps only those keys of the page (with several URLs: of each page in `results`;
+a failed `{url, error}` entry is kept whole).
+\-\-jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings without
+quotes. Both imply \-\-json; a field no page has is a warning on stderr. Errors print the JSON
+error, unfiltered.
+\-p prints the results on stdout; the header, warnings, hints and errors go to stderr.
 
 Exit codes:
   0 success   1 other error   2 invalid arguments   3 authentication or permission
   4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network
   8 invalid request   9 server error (retry later)
-On an error, YAML mode prints the structured error on stdout and a one\-line summary on stderr.
+On an error, YAML mode prints the structured error on stdout and a one\-line summary on stderr
+(\-\-json: the same error as JSON).
 .fi
