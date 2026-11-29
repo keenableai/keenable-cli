@@ -27,56 +27,7 @@ fn temp_home(name: &str) -> PathBuf {
 /// Run the binary with `KEENABLE_API_URL` set and `KEENABLE_API_KEY` set to
 /// `key_env` (or unset).
 async fn keenable(home: &Path, api_url: &str, args: &[&str], key_env: Option<&str>) -> Output {
-    keenable_with(home, api_url, args, key_env, &[]).await
-}
-
-/// `keenable` with extra environment variables set.
-async fn keenable_with(
-    home: &Path,
-    api_url: &str,
-    args: &[&str],
-    key_env: Option<&str>,
-    extra_env: &[(&str, &str)],
-) -> Output {
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
-    cmd.args(args)
-        .env("KEENABLE_HOME", home)
-        .env("KEENABLE_API_URL", api_url)
-        .env("KEENABLE_APP_TITLE", "keenable-cli-test")
-        .env("NO_COLOR", "1")
-        .stdin(std::process::Stdio::null());
-    match key_env {
-        Some(key) => cmd.env("KEENABLE_API_KEY", key),
-        None => cmd.env_remove("KEENABLE_API_KEY"),
-    };
-    for var in [
-        "HTTPS_PROXY",
-        "https_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "NO_PROXY",
-        "no_proxy",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-    ] {
-        cmd.env_remove(var);
-    }
-    for (name, value) in extra_env {
-        cmd.env(name, value);
-    }
-    tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
-        .await
-        .expect("keenable timed out")
-        .unwrap()
-}
-
-/// The full key is never printed, on either stream.
-fn assert_key_hidden(out: &Output) {
-    for stream in [&out.stdout, &out.stderr] {
-        assert!(!text(stream).contains(KEY), "{}", text(stream));
-    }
+    run_keenable(home, api_url, args, key_env, &[]).await
 }
 
 fn ok_routes() -> Vec<(&'static str, u16, String)> {
@@ -270,7 +221,7 @@ async fn bad_ssl_cert_file_fails_and_sends_nothing() {
     std::fs::write(&bad, "not a certificate").unwrap();
     let bad = bad.display().to_string();
 
-    let out = keenable_with(
+    let out = run_keenable(
         &home,
         &base,
         &["doctor", "--json"],
@@ -550,7 +501,7 @@ async fn an_unknown_latest_version_warns_and_writes_nothing() {
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = format!("http://{}", closed.local_addr().unwrap());
     drop(closed);
-    let out = keenable_with(
+    let out = run_keenable(
         &home,
         "http://example.com",
         &["-v", "doctor", "--json"],

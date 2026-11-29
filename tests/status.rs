@@ -32,38 +32,7 @@ fn temp_home(name: &str) -> PathBuf {
 /// Run the binary with `KEENABLE_API_URL` set and `KEENABLE_API_KEY` set to
 /// `key_env` (or unset).
 async fn keenable(home: &Path, api_url: &str, args: &[&str], key_env: Option<&str>) -> Output {
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
-    cmd.args(args)
-        .env("KEENABLE_HOME", home)
-        .env("KEENABLE_API_URL", api_url)
-        .env("KEENABLE_APP_TITLE", "keenable-cli-test")
-        .env("NO_COLOR", "1")
-        .stdin(std::process::Stdio::null());
-    match key_env {
-        Some(key) => cmd.env("KEENABLE_API_KEY", key),
-        None => cmd.env_remove("KEENABLE_API_KEY"),
-    };
-    for var in [
-        "HTTPS_PROXY",
-        "https_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-    ] {
-        cmd.env_remove(var);
-    }
-    tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
-        .await
-        .expect("keenable timed out")
-        .unwrap()
-}
-
-/// The full key is never printed, on either stream.
-fn assert_key_hidden(out: &Output) {
-    for stream in [&out.stdout, &out.stderr] {
-        assert!(!text(stream).contains(KEY), "{}", text(stream));
-    }
+    run_keenable(home, api_url, args, key_env, &[]).await
 }
 
 fn ok_routes() -> Vec<(&'static str, u16, String)> {

@@ -215,3 +215,54 @@ pub fn json_out(out: &Output) -> Value {
     );
     serde_json::from_str(&stdout).unwrap()
 }
+
+/// Run the binary under `home` with `KEENABLE_API_URL` set, `KEENABLE_API_KEY`
+/// set to `key_env` (or unset), no proxy or CA variables from the caller's
+/// environment, and `extra_env` on top.
+pub async fn run_keenable(
+    home: &Path,
+    api_url: &str,
+    args: &[&str],
+    key_env: Option<&str>,
+    extra_env: &[(&str, &str)],
+) -> Output {
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
+    cmd.args(args)
+        .env("KEENABLE_HOME", home)
+        .env("KEENABLE_API_URL", api_url)
+        .env("KEENABLE_APP_TITLE", "keenable-cli-test")
+        .env("NO_COLOR", "1")
+        .stdin(std::process::Stdio::null());
+    match key_env {
+        Some(key) => cmd.env("KEENABLE_API_KEY", key),
+        None => cmd.env_remove("KEENABLE_API_KEY"),
+    };
+    for var in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    ] {
+        cmd.env_remove(var);
+    }
+    for (name, value) in extra_env {
+        cmd.env(name, value);
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
+        .await
+        .expect("keenable timed out")
+        .unwrap()
+}
+
+/// The full key `KEY` is never printed, on either stream.
+pub fn assert_key_hidden(out: &Output) {
+    for stream in [&out.stdout, &out.stderr] {
+        assert!(!text(stream).contains(KEY), "{}", text(stream));
+    }
+}
