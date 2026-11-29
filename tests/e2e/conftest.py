@@ -42,7 +42,7 @@ def e2e_name() -> str:
 # POSIX shell installer. On Windows the CLI stubs the daemon out and ships a
 # PowerShell installer instead, so these self-skip there.
 requires_posix = pytest.mark.skipif(
-    os.name != "posix", reason="requires a POSIX platform (Unix daemon / shell installer)"
+    os.name != "posix", reason="requires a POSIX platform (Unix daemon / shell installer / shell checks)"
 )
 
 

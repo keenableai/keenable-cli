@@ -4,19 +4,19 @@ Local only (no API call, no key): each script is checked by the shell that
 reads it when that shell is installed, and skipped otherwise.
 """
 
-import os
 import shutil
 import subprocess
 
 import pytest
+from conftest import requires_posix
 
 pytestmark = pytest.mark.offline
 
 SHELLS = ("bash", "zsh", "fish", "powershell", "elvish")
 
-# The external shells are only run on POSIX: on Windows `bash` on PATH can be
-# the WSL launcher, which fails without a distribution installed.
-posix_shell = pytest.mark.skipif(os.name != "posix", reason="shell checks run on POSIX only")
+# The external shells are only run on POSIX (`requires_posix`): on Windows
+# `bash` on PATH can be the WSL launcher, which fails without a distribution
+# installed.
 
 
 def script_file(kn, shell, tmp_path):
@@ -48,12 +48,19 @@ def test_completion_prints_a_script(kn, shell):
     assert "keenable__daemon" not in res.out
 
 
-@posix_shell
-def test_bash_script_parses_and_completes(kn, tmp_path):
+@requires_posix
+@pytest.mark.parametrize("shell,flag", [("bash", "-n"), ("zsh", "-n"), ("fish", "--no-execute")])
+def test_script_parses(kn, tmp_path, shell, flag):
+    exe = needs(shell)
+    path = script_file(kn, shell, tmp_path)
+    check = subprocess.run([exe, flag, str(path)], capture_output=True, text=True)
+    assert check.returncode == 0, check.stderr
+
+
+@requires_posix
+def test_bash_script_completes(kn, tmp_path):
     bash = needs("bash")
     path = script_file(kn, "bash", tmp_path)
-    check = subprocess.run([bash, "-n", str(path)], capture_output=True, text=True)
-    assert check.returncode == 0, check.stderr
     # Source it and complete `keenable <Tab>` and `keenable completion <Tab>`.
     probe = (
         f'source "{path}" && complete -p keenable && '
@@ -72,22 +79,6 @@ def test_bash_script_parses_and_completes(kn, tmp_path):
     shells = next(line for line in res.stdout.splitlines() if line.startswith("shells: ")).split()
     for shell in SHELLS:
         assert shell in shells, f"`keenable completion <Tab>` misses {shell}: {shells}"
-
-
-@posix_shell
-def test_zsh_script_parses(kn, tmp_path):
-    zsh = needs("zsh")
-    path = script_file(kn, "zsh", tmp_path)
-    check = subprocess.run([zsh, "-n", str(path)], capture_output=True, text=True)
-    assert check.returncode == 0, check.stderr
-
-
-@posix_shell
-def test_fish_script_parses(kn, tmp_path):
-    fish = needs("fish")
-    path = script_file(kn, "fish", tmp_path)
-    check = subprocess.run([fish, "--no-execute", str(path)], capture_output=True, text=True)
-    assert check.returncode == 0, check.stderr
 
 
 def test_completion_unknown_shell_is_a_usage_error(kn):

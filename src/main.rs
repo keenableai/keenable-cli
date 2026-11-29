@@ -28,7 +28,7 @@ mod net;
 mod ui;
 mod update;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(
@@ -684,7 +684,7 @@ async fn run_monitors(action: MonitorsAction, human: bool, api_key: Option<&str>
                 .as_object()
                 .is_some_and(|b| b.is_empty())
             {
-                let mut cli = cli_command();
+                let mut cli = Cli::command();
                 cli.build();
                 let update = cli
                     .find_subcommand_mut("monitors")
@@ -723,14 +723,6 @@ async fn run_monitors(action: MonitorsAction, human: bool, api_key: Option<&str>
     m::run(call, view, human, api_key).await;
 }
 
-/// The whole clap command tree, hidden subcommands included. Shared by code
-/// that generates from the CLI's definition (shell completions; later a man
-/// page) and by usage errors raised after parsing.
-fn cli_command() -> clap::Command {
-    use clap::CommandFactory;
-    Cli::command()
-}
-
 /// Fail fast on an invalid `KEENABLE_API_URL` before any command talks to
 /// the API. Agent-facing output (search/fetch without `-p`) also gets the
 /// error as YAML on stdout, like API errors.
@@ -757,15 +749,20 @@ fn main() {
         // writes the environment concurrently.
         unsafe { std::env::remove_var(name) };
     }
+    let cli = Cli::parse();
+    // Synchronous and run from shell startup files: skip building the runtime.
+    if let Commands::Completion { shell } = cli.command {
+        commands::completion::completion(shell);
+        return;
+    }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("failed to start the async runtime")
-        .block_on(run());
+        .block_on(run(cli));
 }
 
-async fn run() {
-    let cli = Cli::parse();
+async fn run(cli: Cli) {
     net::set_verbose(cli.verbose);
     check_api_base(&cli.command);
 
@@ -883,9 +880,7 @@ async fn run() {
         Commands::Update => {
             commands::update_cmd::update().await;
         }
-        Commands::Completion { shell } => {
-            commands::completion::completion(shell, cli_command());
-        }
+        Commands::Completion { .. } => unreachable!("handled in main before the runtime"),
         Commands::Daemon => {
             daemon::run_daemon().await;
         }
@@ -1228,31 +1223,5 @@ mod tests {
             ])
             .is_err()
         );
-    }
-
-    #[test]
-    fn completion_takes_the_five_shells_and_no_others() {
-        use clap_complete::Shell;
-        for (name, shell) in [
-            ("bash", Shell::Bash),
-            ("zsh", Shell::Zsh),
-            ("fish", Shell::Fish),
-            ("powershell", Shell::PowerShell),
-            ("elvish", Shell::Elvish),
-        ] {
-            match Cli::try_parse_from(["keenable", "completion", name]).map(|c| c.command) {
-                Ok(Commands::Completion { shell: got }) => assert_eq!(got, shell),
-                _ => panic!("`completion {name}` should parse"),
-            }
-        }
-        let err = Cli::try_parse_from(["keenable", "completion", "tcsh"])
-            .err()
-            .expect("tcsh is not a supported shell");
-        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
-        assert_eq!(err.exit_code(), 2);
-        let err = Cli::try_parse_from(["keenable", "completion"])
-            .err()
-            .expect("the shell is required");
-        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 }
