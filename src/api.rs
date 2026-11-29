@@ -637,7 +637,7 @@ pub fn bare_client() -> Result<Client, net::CertFileError> {
 /// unit tests.
 /// `scheme://user:pass@host/...` with the user and password replaced by
 /// `***`, so an invalid URL can be shown without its credentials.
-pub(crate) fn redact_userinfo(raw: &str) -> String {
+fn redact_userinfo(raw: &str) -> String {
     let Some((scheme, rest)) = raw.split_once("://") else {
         return raw.to_string();
     };
