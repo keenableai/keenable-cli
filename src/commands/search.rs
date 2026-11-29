@@ -702,25 +702,32 @@ fn wire_mode(m: &str) -> String {
     }
 }
 
-/// The effective search mode, as sent. Priority: forced_search_mode config
-/// > --mode flag > default_search_mode config > none (the server default,
-/// including org-level overrides). Also the warning to print when a forced
-/// mode drops a different `--mode`.
+/// The effective search mode, as sent, in this order: forced_search_mode
+/// config, then the `--mode` flag, then default_search_mode config, then
+/// none (the server default, including org-level overrides). Also the
+/// warning to print when a forced mode drops a different `--mode`; modes
+/// are compared as sent, and named as the user wrote them.
 fn pick_mode(
     flag: Option<&str>,
     forced: Option<String>,
     default: impl FnOnce() -> Option<String>,
 ) -> (Option<String>, Option<String>) {
-    let flag = flag.map(wire_mode);
-    if let Some(forced) = forced.as_deref().map(wire_mode) {
-        let ignored = flag.filter(|f| *f != forced).map(|f| {
+    if let Some(forced) = forced {
+        let sent = wire_mode(&forced);
+        let ignored = flag.filter(|f| wire_mode(f) != sent).map(|f| {
             format!(
                 "--mode {f} ignored: forced_search_mode is {forced} (keenable config unset forced_search_mode)"
             )
         });
-        return (Some(forced), ignored);
+        return (Some(sent), ignored);
     }
-    (flag.or_else(|| default().as_deref().map(wire_mode)), None)
+    (
+        flag.map(str::to_string)
+            .or_else(default)
+            .as_deref()
+            .map(wire_mode),
+        None,
+    )
 }
 
 /// `pick_mode` over the saved config.
@@ -1510,6 +1517,22 @@ mod tests {
         assert_eq!(
             pick_mode(Some("realtime"), some("standard"), no_default),
             (some("realtime"), None)
+        );
+        // Named as written, compared as sent.
+        assert_eq!(
+            pick_mode(Some("standard"), some("pro"), no_default)
+                .1
+                .unwrap(),
+            "--mode standard ignored: forced_search_mode is pro (keenable config unset forced_search_mode)"
+        );
+        assert_eq!(
+            pick_mode(Some("pro"), some("standard"), no_default),
+            (
+                some("realtime"),
+                some(
+                    "--mode pro ignored: forced_search_mode is standard (keenable config unset forced_search_mode)"
+                )
+            )
         );
         // No --mode: the forced mode applies silently.
         assert_eq!(

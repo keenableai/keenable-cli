@@ -54,9 +54,9 @@ CLOSED_API = {"KEENABLE_API_URL": "http://127.0.0.1:9"}
 
 
 @pytest.mark.offline
-def test_forced_mode_that_drops_a_different_flag_warns(kn_fresh):
-    assert kn_fresh("config", "set", "forced_search_mode", "pro", key=False).code == 0
-    res = kn_fresh("search", "x", "--mode", "realtime", key=False, env=CLOSED_API)
+def test_forced_mode_that_drops_a_different_flag_warns(kn_offline):
+    assert kn_offline("config", "set", "forced_search_mode", "pro", key=False).code == 0
+    res = kn_offline("search", "x", "--mode", "realtime", key=False, env=CLOSED_API)
     assert ("warning: --mode realtime ignored: forced_search_mode is pro "
             "(keenable config unset forced_search_mode)") in res.err
     assert "ignored" not in res.out
@@ -64,9 +64,9 @@ def test_forced_mode_that_drops_a_different_flag_warns(kn_fresh):
 
 @pytest.mark.offline
 @pytest.mark.parametrize("flags", [["--mode", "pro"], []])
-def test_forced_mode_matching_or_without_a_flag_does_not_warn(kn_fresh, flags):
-    assert kn_fresh("config", "set", "forced_search_mode", "pro", key=False).code == 0
-    res = kn_fresh("search", "x", *flags, key=False, env=CLOSED_API)
+def test_forced_mode_matching_or_without_a_flag_does_not_warn(kn_offline, flags):
+    assert kn_offline("config", "set", "forced_search_mode", "pro", key=False).code == 0
+    res = kn_offline("search", "x", *flags, key=False, env=CLOSED_API)
     assert "ignored" not in res.err
 
 
