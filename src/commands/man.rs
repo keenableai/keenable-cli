@@ -112,17 +112,15 @@ fn render(cmd: &Command, title: &str) -> String {
 /// took no value; this writes `[--max-chars <MAX_CHARS>]` and `<URL>...`.
 fn synopsis(cmd: &Command) -> String {
     let name = cmd.get_bin_name().unwrap_or_else(|| cmd.get_name());
-    let mut line = format!("\\fB{}\\fR", roff_escape(name));
-    let visible: Vec<_> = cmd.get_arguments().filter(|a| !a.is_hide_set()).collect();
-    let options = visible.iter().filter(|a| !a.is_positional());
-    // Optional options first, then required ones, then the positionals.
-    let (required, optional): (Vec<_>, Vec<_>) = options.partition(|a| a.is_required_set());
-    let positionals = visible.iter().filter(|a| a.is_positional());
-    for arg in optional.into_iter().chain(required).chain(positionals) {
+    let mut line = bold(name);
+    let mut args: Vec<_> = cmd.get_arguments().filter(|a| !a.is_hide_set()).collect();
+    // Optional options, then required ones, then the positionals in order.
+    args.sort_by_key(|a| (a.is_positional(), !a.is_positional() && a.is_required_set()));
+    for arg in args {
         let mut text = match (arg.get_short(), arg.get_long()) {
-            (Some(s), Some(l)) => format!("\\fB\\-{s}\\fR|\\fB\\-\\-{}\\fR", roff_escape(l)),
-            (Some(s), None) => format!("\\fB\\-{s}\\fR"),
-            (None, Some(l)) => format!("\\fB\\-\\-{}\\fR", roff_escape(l)),
+            (Some(s), Some(l)) => format!("{}|{}", bold(&format!("-{s}")), bold(&format!("--{l}"))),
+            (Some(s), None) => bold(&format!("-{s}")),
+            (None, Some(l)) => bold(&format!("--{l}")),
             (None, None) => String::new(),
         };
         let values = arg.get_num_args().expect("the command is built");
@@ -131,16 +129,15 @@ fn synopsis(cmd: &Command) -> String {
                 .get_value_names()
                 .map(|n| n.join(" "))
                 .unwrap_or_else(|| arg.get_id().as_str().to_uppercase());
-            let value = format!("<\\fI{}\\fR>", roff_escape(&names));
-            let value = if values.min_values() == 0 {
-                format!("[{value}]")
-            } else {
-                value
-            };
+            let value = format!("<{}>", italic(&names));
             if !text.is_empty() {
                 text.push(' ');
             }
-            text.push_str(&value);
+            if values.min_values() == 0 {
+                write!(text, "[{value}]").unwrap();
+            } else {
+                text.push_str(&value);
+            }
         }
         if values.max_values() > 1
             || matches!(arg.get_action(), ArgAction::Append | ArgAction::Count)
@@ -154,14 +151,24 @@ fn synopsis(cmd: &Command) -> String {
         }
     }
     if cmd.has_subcommands() {
-        let sub = if cmd.is_subcommand_required_set() {
-            "<\\fIcommand\\fR>"
+        let sub = italic("command");
+        if cmd.is_subcommand_required_set() {
+            write!(line, " <{sub}>").unwrap();
         } else {
-            "[\\fIcommand\\fR]"
-        };
-        write!(line, " {sub}").unwrap();
+            write!(line, " [{sub}]").unwrap();
+        }
     }
     line
+}
+
+/// `text` in bold, escaped for a roff line.
+fn bold(text: &str) -> String {
+    format!("\\fB{}\\fR", roff_escape(text))
+}
+
+/// `text` in italics, escaped for a roff line.
+fn italic(text: &str) -> String {
+    format!("\\fI{}\\fR", roff_escape(text))
 }
 
 /// Escapes text for a roff line: backslashes and hyphens (so `-` is never a
