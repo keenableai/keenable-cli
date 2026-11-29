@@ -753,6 +753,9 @@ fn tool_output(command: &Commands) -> Option<Output> {
         Commands::Search(args) => Some(args.output()),
         Commands::Fetch { pretty, json, .. } => Some(Output::from_flags(*pretty, *json)),
         Commands::Monitors(args) => Some(Output::from_flags(args.pretty, args.json)),
+        // Text for people by default; --json is for scripts.
+        Commands::Status { json: true, .. } => Some(Output::Json),
+        Commands::Status { .. } => Some(Output::Pretty),
         _ => None,
     }
 }
@@ -766,8 +769,6 @@ fn check_api_base(command: &Commands) {
         (None, Commands::Login { .. } | Commands::ConfigureMcp { .. } | Commands::Daemon) => {
             Output::Pretty
         }
-        (None, Commands::Status { json: true, .. }) => Output::Json,
-        (None, Commands::Status { .. }) => Output::Pretty,
         (None, _) => return,
     };
     if let Err(msg) = api::resolved_api_base() {
@@ -824,8 +825,6 @@ async fn run() {
     // `update` is excluded because it performs its own explicit check.
     let wants_update_check = match &cli.command {
         Commands::Daemon | Commands::Update => false,
-        // A management command, except that --json output is for scripts.
-        Commands::Status { json, .. } => !json,
         command => tool_output(command).is_none_or(Output::is_human),
     };
     let update_handle =
@@ -838,8 +837,9 @@ async fn run() {
         Commands::Logout => {
             commands::login::logout();
         }
-        Commands::Status { json, api_key } => {
-            commands::status::status(json, api_key.as_deref()).await;
+        Commands::Status { ref api_key, .. } => {
+            let output = tool_output(&cli.command).unwrap_or(Output::Pretty);
+            commands::status::status(output, api_key.as_deref()).await;
         }
         Commands::ConfigureMcp {
             all,
@@ -1361,8 +1361,11 @@ mod tests {
         assert_eq!(api_key.as_deref(), Some("keen_x"));
         // Human text is the default; there is no -p.
         assert!(parse(&["status", "-p"]).is_err());
-        // Like a management command: no tool output mode of its own.
-        assert_eq!(output_of(&["status", "--json"]).unwrap(), None);
+        assert_eq!(output_of(&["status"]).unwrap(), Some(Output::Pretty));
+        assert_eq!(
+            output_of(&["status", "--json"]).unwrap(),
+            Some(Output::Json)
+        );
     }
 
     #[test]

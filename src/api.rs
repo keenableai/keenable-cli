@@ -102,6 +102,15 @@ pub mod exit_code {
 }
 
 impl ApiError {
+    /// No home directory to keep the config in (see `config::NO_HOME`).
+    pub fn no_home() -> Self {
+        ApiError {
+            error: crate::config::NO_HOME.into(),
+            transport_hint: Some(crate::config::NO_HOME_HINT.into()),
+            ..Default::default()
+        }
+    }
+
     /// The process exit code for this error (see `exit_code`). The v1 `type`
     /// decides when the server sent one: it is more precise than the status
     /// (a `target_error` 403 is the fetched site's refusal, not the key's;
@@ -327,7 +336,7 @@ impl ApiError {
             return None;
         }
         if self.is_auth_error() {
-            return Some("Run `keenable login` to authenticate.".into());
+            return Some(LOGIN_HINT.into());
         }
         match self.status {
             400 | 422 => Some(
@@ -369,6 +378,9 @@ impl ApiError {
         }
     }
 }
+
+/// The hint of an authentication error: log in.
+pub const LOGIN_HINT: &str = "Run `keenable login` to authenticate.";
 
 impl From<net::CertFileError> for ApiError {
     fn from(e: net::CertFileError) -> Self {
@@ -412,7 +424,11 @@ pub async fn validate_api_key(api_key: &str) -> KeyCheck {
 /// `validate_api_key` against a given API base: configure-mcp checks the
 /// production key against production, never against an override.
 pub async fn validate_api_key_at(base: &str, api_key: &str) -> KeyCheck {
-    match send_auth_user(base, api_key, KEY_CHECK_TIMEOUT).await {
+    let client = match api_key_client(api_key) {
+        Ok(c) => c,
+        Err(e) => return KeyCheck::Unreachable(Some(Box::new(e.into()))),
+    };
+    match get_at(&client, base, "/v1/auth/user", KEY_CHECK_TIMEOUT).await {
         Ok(resp) if resp.status().is_success() => KeyCheck::Valid,
         Ok(resp) if resp.status() == 401 || resp.status() == 403 => KeyCheck::Invalid,
         Ok(_) => KeyCheck::Unreachable(None),
@@ -423,17 +439,15 @@ pub async fn validate_api_key_at(base: &str, api_key: &str) -> KeyCheck {
 /// Timeout of the key check: a pre-flight, not worth the 60s client timeout.
 const KEY_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// `GET path` on `base` with `api_key`, directly (never through the daemon)
-/// and with its own `timeout`. A client that can't be built (an unusable
-/// `SSL_CERT_FILE`) or a transport failure is the error; any HTTP answer,
-/// success or not, is the response.
-pub async fn get_with_key_at(
+/// `GET path` on `base` with `client`, directly (never through the daemon)
+/// and with its own `timeout`. A transport failure is the error; any HTTP
+/// answer, success or not, is the response.
+pub async fn get_at(
+    client: &Client,
     base: &str,
     path: &str,
-    api_key: &str,
     timeout: std::time::Duration,
 ) -> Result<reqwest::Response, Box<ApiError>> {
-    let client = api_key_client(api_key).map_err(|e| Box::new(ApiError::from(e)))?;
     client
         .get(api_url_at(base, path))
         .timeout(timeout)
@@ -442,25 +456,15 @@ pub async fn get_with_key_at(
         .map_err(|e| Box::new(ApiError::from_transport(&e)))
 }
 
-/// `GET /v1/auth/user`: the one request behind the key check and
-/// `keenable status`.
-async fn send_auth_user(
+/// `get_at`, with the answer parsed by `handle_response`: the JSON body of
+/// a success, else the API's error.
+pub async fn get_json_at(
+    client: &Client,
     base: &str,
-    api_key: &str,
-    timeout: std::time::Duration,
-) -> Result<reqwest::Response, Box<ApiError>> {
-    get_with_key_at(base, "/v1/auth/user", api_key, timeout).await
-}
-
-/// The identity of `api_key` on `base` (`GET /v1/auth/user`): `user_id`,
-/// `email`, `display_name`, `org_id`, `org_name`. A rejected key (401, 403)
-/// is the API's error, as `handle_response` parses it.
-pub async fn auth_user_at(
-    base: &str,
-    api_key: &str,
+    path: &str,
     timeout: std::time::Duration,
 ) -> Result<Value, Box<ApiError>> {
-    handle_response(send_auth_user(base, api_key, timeout).await?).await
+    handle_response(get_at(client, base, path, timeout).await?).await
 }
 
 /// The `X-API-Key` header value for `api_key`; None for a blank key or one

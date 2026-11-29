@@ -5,25 +5,16 @@ reports the key's source, user, organization and balance; the key itself is
 only ever shown masked. Without a key it makes no request and exits 0.
 """
 
-import json
-import time
-
 import pytest
 
 from conftest import API_KEY, Runner
 
 
 @pytest.fixture
-def home(tmp_path) -> Runner:
+def home(kn_offline) -> Runner:
     """A per-test home with a fresh update-check cache, so the human output
     (which checks for updates) never waits on GitHub."""
-    keen = tmp_path / ".keenable"
-    keen.mkdir(parents=True, exist_ok=True)
-    (keen / ".update_check").write_text(json.dumps({
-        "last_check": int(time.time()),
-        "latest_version": "0.0.0",
-    }))
-    return Runner(str(tmp_path))
+    return kn_offline
 
 
 def masked(key: str) -> str:
