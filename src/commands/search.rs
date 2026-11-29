@@ -603,14 +603,14 @@ fn daemon_error(resp: daemon::DaemonResponse) -> ApiError {
 }
 
 /// A Money value's `amount` as exact decimal text: a string `amount`
-/// (backend #947 on), else `amount_decimal`, else a numeric `amount` (older
-/// servers). Never parsed through f64. None for anything that isn't a plain
-/// decimal, so server text never reaches the terminal unchecked.
+/// (backend #947 on), else `amount_decimal` (older servers, which send the
+/// amount as a number next to it). A numeric `amount` alone is not read: the
+/// response is decoded through f64, so its digits may no longer be the ones
+/// the server sent. None for anything that isn't a plain decimal, so server
+/// text never reaches the terminal unchecked.
 fn money_amount(money: &Value) -> Option<String> {
     let text = match (&money["amount"], &money["amount_decimal"]) {
-        (Value::String(s), _) => s.clone(),
-        (_, Value::String(s)) => s.clone(),
-        (Value::Number(n), _) => n.to_string(),
+        (Value::String(s), _) | (_, Value::String(s)) => s.clone(),
         _ => return None,
     };
     let digits = text.strip_prefix('-').unwrap_or(&text);
@@ -1169,10 +1169,11 @@ fn dominant_exit_code(errors: &[ApiError]) -> i32 {
 
 /// Pretty-mode balance line for a batch. Servers from backend #951 on send
 /// one call-level `usage`; older ones put a `usage` on each page, so take the
-/// lowest balance any page reported (lowest credits left on the oldest).
+/// lowest balance any page reported, then the lowest credits left, and only
+/// then any call-level credits.
 fn batch_balance_line(data: &Value, pages: &[Value]) -> Option<String> {
-    if let Some(line) = balance_line(data) {
-        return Some(line);
+    if money_amount(&data["usage"]["balance"]).is_some() {
+        return balance_line(data);
     }
     let lowest_balance = pages
         .iter()
@@ -1187,7 +1188,7 @@ fn batch_balance_line(data: &Value, pages: &[Value]) -> Option<String> {
     let page = lowest_balance
         .map(|(_, p)| p)
         .or_else(|| lowest_credits().map(|(_, p)| p));
-    page.and_then(balance_line)
+    page.and_then(balance_line).or_else(|| balance_line(data))
 }
 
 /// One fetched page in pretty mode: the page itself (title, URL, dates,
@@ -1266,22 +1267,27 @@ fn print_single_page(page: &Value, output: Output) {
 /// The only page of a single-URL fetch answer, with the call-level `usage`
 /// (backend #951 on) added when the page has none of its own (older servers
 /// sent one per page), so YAML and `-p` still show the usage when only the
-/// page is printed.
-fn single_page_with_call_usage(mut data: Value) -> Value {
+/// page is printed. None when that result is not a page object.
+fn single_page_with_call_usage(mut data: Value) -> Option<Value> {
     let mut page = data["results"][0].take();
     let call_usage = data["usage"].take();
-    if page.get("usage").is_none() && call_usage.is_object() {
-        page["usage"] = call_usage;
+    let fields = page.as_object_mut()?;
+    if !fields.contains_key("usage") && call_usage.is_object() {
+        fields.insert("usage".into(), call_usage);
     }
-    page
+    Some(page)
+}
+
+fn malformed_response(message: &str) -> ApiError {
+    ApiError {
+        error: "Failed to parse response".into(),
+        message: Some(message.into()),
+        ..Default::default()
+    }
 }
 
 fn missing_results() -> ApiError {
-    ApiError {
-        error: "Failed to parse response".into(),
-        message: Some("The response has no `results` list.".into()),
-        ..Default::default()
-    }
+    malformed_response("The response has no `results` list.")
 }
 
 pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_key: Option<&str>) {
@@ -1333,7 +1339,11 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
         if is_page_error(only) {
             handle_api_error((page_error(only), true), output);
         }
-        print_single_page(&single_page_with_call_usage(data), output);
+        let Some(page) = single_page_with_call_usage(data) else {
+            let err = malformed_response("The fetched result is not a page object.");
+            handle_api_error((err, true), output);
+        };
+        print_single_page(&page, output);
         return;
     }
 
@@ -1501,9 +1511,18 @@ mod tests {
             "balance": {"amount": 399.996, "amount_decimal": "399.996", "currency": "usd"},
         }});
         assert_eq!(line(a), want("$399.996"));
-        // A numeric amount alone is still read, without amount_decimal.
-        let bare = json!({"usage": {"balance": {"amount": 12.5, "currency": "usd"}}});
-        assert_eq!(line(bare), want("$12.5"));
+        // A numeric amount alone is not read: decoded through f64, its digits
+        // may not be the server's (0.30000000000000001 reads as 0.3).
+        let raw = r#"{"usage": {"balance": {"amount": 0.30000000000000001, "currency": "usd"}}}"#;
+        let bare: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(line(bare), None);
+        let raw =
+            r#"{"usage": {"credits_remaining": 75, "balance": {"amount": 0.30000000000000001}}}"#;
+        let with_credits: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            line(with_credits),
+            Some(format!("Credits left: 75 {CONSOLE}"))
+        );
         // B: backend #947, string amount, credits_remaining still sent.
         let b = json!({"usage": {
             "sku": "search.pro", "amount": 1, "credits": 1, "paid": true,
@@ -2564,6 +2583,25 @@ mod tests {
         assert_eq!(batch_balance_line(&data, &c), want("$399.996"));
         // Keyless or unbilled: no usage anywhere, no line.
         assert_eq!(batch_balance_line(&json!({"results": c}), &c), None);
+        // Call-level credits never hide a page's balance or credits; they
+        // are used only when no page reports either.
+        let pages = [
+            json!({"usage": {"credits_remaining": 50, "balance": {"amount": "3.996", "currency": "usd"}}}),
+            json!({"usage": {"credits_remaining": 40}}),
+        ];
+        let data = json!({"results": pages, "usage": {"credits_remaining": 100}});
+        assert_eq!(batch_balance_line(&data, &pages), want("$3.996"));
+        let credits_only = [json!({"usage": {"credits_remaining": 40}})];
+        let data = json!({"results": credits_only, "usage": {"credits_remaining": 100}});
+        assert_eq!(
+            batch_balance_line(&data, &credits_only),
+            Some(format!("Credits left: 40 {CONSOLE}"))
+        );
+        let data = json!({"results": c, "usage": {"credits_remaining": 100}});
+        assert_eq!(
+            batch_balance_line(&data, &c),
+            Some(format!("Credits left: 100 {CONSOLE}"))
+        );
     }
 
     #[test]
@@ -2575,7 +2613,7 @@ mod tests {
         });
         let page = json!({"url": "u", "content": "x"});
         let data = json!({"results": [page], "usage": usage});
-        let shown = single_page_with_call_usage(data.clone());
+        let shown = single_page_with_call_usage(data.clone()).unwrap();
         assert_eq!(shown["usage"], usage);
         assert_eq!(
             balance_line(&shown).as_deref(),
@@ -2584,12 +2622,17 @@ mod tests {
         // A page's own usage (older servers) is kept as sent.
         let own = json!({"url": "u", "usage": {"credits_remaining": 3}});
         let with_own = json!({"results": [own], "usage": usage});
-        assert_eq!(single_page_with_call_usage(with_own), own);
+        assert_eq!(single_page_with_call_usage(with_own), Some(own));
         // Keyless: nothing to add.
         assert_eq!(
             single_page_with_call_usage(json!({"results": [page]})),
-            page
+            Some(page)
         );
+        // A result that isn't a page object is a malformed answer, not a panic.
+        for bad in [json!("invalid page"), json!(null), json!([1])] {
+            let data = json!({"results": [bad], "usage": {}});
+            assert_eq!(single_page_with_call_usage(data), None, "{bad}");
+        }
     }
 
     #[test]
