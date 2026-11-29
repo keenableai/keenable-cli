@@ -49,8 +49,15 @@ def test_unknown_key_is_usage_error(kn_offline):
 
 
 # A closed local port: the search fails after the mode is chosen, so only
-# stderr matters and no key or network is needed.
-CLOSED_API = {"KEENABLE_API_URL": "http://127.0.0.1:9"}
+# stderr matters and no key or network is needed. No proxy, so nothing
+# leaves the machine.
+CLOSED_API = {
+    "KEENABLE_API_URL": "http://127.0.0.1:9",
+    **{v: None for v in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+                         "ALL_PROXY", "all_proxy")},
+    "NO_PROXY": "127.0.0.1,localhost",
+    "no_proxy": "127.0.0.1,localhost",
+}
 
 
 @pytest.mark.offline

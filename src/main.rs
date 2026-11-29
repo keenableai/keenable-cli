@@ -579,6 +579,7 @@ struct SearchArgs {
     /// Search mode: "pro" for deeper retrieval, or "realtime" for the fastest response.
     /// Without it, `keenable config` default_search_mode applies, then your organization's
     /// mode, then "pro". A forced_search_mode set with `keenable config` overrides this flag
+    /// (a different --mode then prints a warning on stderr)
     #[arg(long, value_parser = commands::search::mode_value_parser())]
     mode: Option<String>,
 
