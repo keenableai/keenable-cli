@@ -523,6 +523,12 @@ fn redact_userinfo(raw: &str) -> String {
     }
 }
 
+/// Whether `raw` is an API base `KEENABLE_API_URL` would accept (https, or
+/// http to loopback; no user, password, query or fragment).
+pub fn is_valid_api_base(raw: &str) -> bool {
+    !raw.trim().is_empty() && resolve_api_base(Some(raw)).is_ok()
+}
+
 fn resolve_api_base(env_value: Option<&str>) -> Result<String, String> {
     let raw = match env_value.map(str::trim) {
         Some(v) if !v.is_empty() => v.trim_end_matches('/'),

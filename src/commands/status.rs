@@ -99,19 +99,54 @@ fn resolve(
     }
 }
 
-/// `err` with every copy of `key` in its text replaced by the masked key:
-/// a server or proxy error that echoes the key must not print it.
-fn redact(mut err: ApiError, key: &str) -> ApiError {
-    let key = key.trim();
-    if key.is_empty() {
-        return err;
-    }
-    let masked = mask_key(key);
-    let scrub = |text: &mut String| {
-        if text.contains(key) {
-            *text = text.replace(key, &masked);
+/// Replaces every copy of a key in text with the masked key: server text
+/// (an error, a URL in an answer) that echoes the key must not print it.
+struct Scrubber {
+    key: String,
+    masked: String,
+}
+
+impl Scrubber {
+    fn new(key: &str) -> Self {
+        let key = key.trim();
+        Self {
+            key: key.to_string(),
+            masked: mask_key(key),
         }
-    };
+    }
+
+    fn text(&self, text: &mut String) {
+        if !self.key.is_empty() && text.contains(&self.key) {
+            *text = text.replace(&self.key, &self.masked);
+        }
+    }
+
+    /// Every string in `value`, object keys included.
+    fn value(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => self.text(text),
+            Value::Array(items) => items.iter_mut().for_each(|v| self.value(v)),
+            Value::Object(map) => {
+                if !self.key.is_empty() && map.keys().any(|k| k.contains(&self.key)) {
+                    *map = std::mem::take(map)
+                        .into_iter()
+                        .map(|(mut k, v)| {
+                            self.text(&mut k);
+                            (k, v)
+                        })
+                        .collect();
+                }
+                map.values_mut().for_each(|v| self.value(v));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `err` with every copy of `key` in its text masked.
+fn redact(mut err: ApiError, key: &str) -> ApiError {
+    let scrubber = Scrubber::new(key);
+    let scrub = |text: &mut String| scrubber.text(text);
     scrub(&mut err.error);
     for text in [
         &mut err.error_type,
@@ -130,6 +165,16 @@ fn redact(mut err: ApiError, key: &str) -> ApiError {
     }
     err.chain.iter_mut().for_each(scrub);
     err
+}
+
+/// The error when the config can't be read: its key, if any, is unknown.
+fn unreadable_config(path: &std::path::Path, why: &str) -> ApiError {
+    ApiError {
+        error: "Could not read the config".into(),
+        message: Some(format!("{}: {why}", path.display())),
+        transport_hint: Some("Fix the file, or delete it and run `keenable login` again.".into()),
+        ..Default::default()
+    }
 }
 
 /// The error when `/v1/auth/user` answers without an organization: the
@@ -342,12 +387,16 @@ pub async fn status(output: Output, api_key: Option<&str>) {
     if override_key.is_none() && !has_home {
         handle_api_error((ApiError::no_home(), false), output);
     }
-    // Without a home directory there is no config to read (and reading it
-    // would exit): only reached with a key override.
-    let cfg = if has_home {
-        config::get_config()
-    } else {
-        Value::Null
+    // Without a home directory there is no config to read: only reached
+    // with a key override. Without one, a config that can't be read is an
+    // error, not "no key".
+    let cfg = match (has_home, override_key.is_some()) {
+        (false, _) => Value::Null,
+        (true, true) => config::get_config(),
+        (true, false) => match config::read_config_checked() {
+            Ok(cfg) => cfg,
+            Err((path, why)) => handle_api_error((unreadable_config(&path, &why), false), output),
+        },
     };
     let (stored, saved_elsewhere) = if override_key.is_some() {
         (StoredKey::None, Vec::new())
@@ -404,27 +453,43 @@ pub async fn status(output: Output, api_key: Option<&str>) {
         api::get_json_at(&client, base, "/v1/auth/user", TIMEOUT),
         api::get_json_at(&client, base, "/v1/billing", TIMEOUT),
     );
-    // Server text can echo the key: it is masked before any of it is shown.
+    // Server text can echo the key, in an error or an answer: it is masked
+    // before any of it is shown.
+    let scrubber = Scrubber::new(&key);
     let user = match user {
-        Ok(user) if text(&user["org_id"]).is_some() => user,
+        Ok(mut user) if text(&user["org_id"]).is_some() => {
+            scrubber.value(&mut user);
+            user
+        }
         Ok(_) => handle_api_error((unconfirmed_key(), true), output),
         Err(e) => handle_api_error((redact(*e, &key), true), output),
     };
     let (balance, billing_url, balance_problem) = match billing {
-        Ok(b) => {
+        Ok(mut b) => {
+            scrubber.value(&mut b);
             let balance = balance_of(&b);
-            let problem = balance
-                .is_none()
-                .then(|| "the billing answer carried no balance".to_string());
+            let problem = balance.is_none().then(|| ApiError {
+                error: "the billing answer carried no balance".into(),
+                ..Default::default()
+            });
             let url = text(&b["account"]["billing_url"]).map(str::to_string);
             (balance, url, problem)
         }
-        Err(e) => (None, None, Some(redact(*e, &key).display())),
+        Err(e) => (None, None, Some(redact(*e, &key))),
     };
 
     if output.is_machine() {
-        if let Some(why) = &balance_problem {
-            ui::warning_line(&format!("could not read the balance: {why}"));
+        if let Some(err) = &balance_problem {
+            // One line; -v adds the cause chain to it.
+            let cause = err
+                .cause()
+                .filter(|_| crate::net::verbose())
+                .map(|c| format!(" (cause: {c})"))
+                .unwrap_or_default();
+            ui::warning_line(&format!(
+                "could not read the balance: {}{cause}",
+                err.display()
+            ));
         }
         let data = authenticated_json(
             source,
@@ -454,10 +519,13 @@ pub async fn status(output: Output, api_key: Option<&str>) {
                 .as_deref()
                 .map_or_else(|| api::CONSOLE_URL.to_string(), ui::one_line)
         ),
-        None => ui::warning(&format!(
-            "Balance unavailable: {}",
-            balance_problem.as_deref().unwrap_or_default()
-        )),
+        None => {
+            if let Some(err) = &balance_problem {
+                ui::warning(&format!("Balance unavailable: {}", err.display()));
+                // The cause, or with -v the full chain.
+                err.print_cause();
+            }
+        }
     }
     outln!("    API: {base}");
     outln!("    {}", modes.line());
@@ -796,6 +864,25 @@ mod tests {
         }
         // Nothing to do without the key in it, or with a blank key.
         assert_eq!(redact(ApiError::default(), " ").error, "");
+    }
+
+    #[test]
+    fn scrubber_masks_the_key_in_answers_too() {
+        let key = "keen_abcdefghijklmnopwxyz";
+        let mut v = json!({
+            "billing_url": format!("https://x/billing?key={key}"),
+            "nested": [format!("{key}!"), 1, null],
+            key: "as a key"
+        });
+        Scrubber::new(key).value(&mut v);
+        let text = v.to_string();
+        assert!(!text.contains(key), "{text}");
+        assert_eq!(v["billing_url"], "https://x/billing?key=keen_…wxyz");
+        assert_eq!(v["keen_…wxyz"], "as a key");
+        // A blank key leaves everything as it is.
+        let mut v = json!({"a": "b"});
+        Scrubber::new(" ").value(&mut v);
+        assert_eq!(v, json!({"a": "b"}));
     }
 
     #[test]

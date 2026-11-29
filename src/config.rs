@@ -100,16 +100,20 @@ fn parse_config_for_write(content: Option<&str>) -> Result<Value, String> {
 }
 
 fn read_config_for_write() -> Value {
+    read_config_checked().unwrap_or_else(|(path, why)| exit_config_error(&path, &why))
+}
+
+/// The config, or why it can't be used: a file that can't be read or isn't
+/// a JSON object (a missing file is an empty config). `get_config` treats
+/// those as empty, which is fine for defaults but not for a report.
+pub fn read_config_checked() -> Result<Value, (PathBuf, String)> {
     let path = config_file();
     let content = match fs::read_to_string(&path) {
         Ok(c) => Some(c),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => exit_config_error(&path, &format!("it could not be read ({e})")),
+        Err(e) => return Err((path, format!("it could not be read ({e})"))),
     };
-    match parse_config_for_write(content.as_deref()) {
-        Ok(v) => v,
-        Err(why) => exit_config_error(&path, &why),
-    }
+    parse_config_for_write(content.as_deref()).map_err(|why| (path, why))
 }
 
 /// Exit 1 now if a later write to config.json would be refused, before a
@@ -362,7 +366,13 @@ pub fn bases_with_keys_other_than(config: &Value, base: &str) -> Vec<String> {
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(saved_for, key)| non_empty_key(key).is_some() && !is_production(saved_for))
+        // A hand-edited entry that is not a valid base (a password in the
+        // URL, say) is never echoed.
+        .filter(|(saved_for, key)| {
+            non_empty_key(key).is_some()
+                && !is_production(saved_for)
+                && crate::api::is_valid_api_base(saved_for)
+        })
         .map(|(saved_for, _)| saved_for.trim().to_string());
     production_key
         .into_iter()
@@ -669,6 +679,16 @@ mod tests {
         assert_eq!(
             bases_with_keys_other_than(&config, "https://staging.example/"),
             ["https://api.keenable.ai", "https://other.example/"]
+        );
+        // An invalid base is left out: its text is never echoed.
+        let bad = json!({"api_keys": {
+            "https://user:secret@staging.example": "keen_x",
+            "http://not-loopback.example": "keen_x",
+            "https://ok.example": "keen_x"
+        }});
+        assert_eq!(
+            bases_with_keys_other_than(&bad, "https://api.keenable.ai"),
+            ["https://ok.example"]
         );
         // A blank key does not count.
         assert_eq!(

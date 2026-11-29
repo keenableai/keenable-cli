@@ -366,6 +366,64 @@ async fn a_server_error_that_echoes_the_key_is_masked() {
 }
 
 #[tokio::test]
+async fn a_successful_answer_that_echoes_the_key_is_masked() {
+    let billing = json!({
+        "account": {
+            "balance": {"available": {"amount_decimal": "1.00", "currency": "usd"}},
+            "billing_url": format!("https://keenable.ai/console/billing?key={KEY}")
+        }
+    })
+    .to_string();
+    let user =
+        json!({"org_id": "org_1", "org_name": format!("Org of {KEY}"), "email": null}).to_string();
+    let (port, _log) = spawn_stub(vec![
+        ("/v1/auth/user", 200, user),
+        ("/v1/billing", 200, billing),
+    ])
+    .await;
+    let base = format!("http://127.0.0.1:{port}");
+    let home = temp_home("echo200");
+    for args in [&["status", "--json"][..], &["status"][..]] {
+        let out = keenable(&home, &base, args, Some(KEY)).await;
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert_key_hidden(&out);
+        assert!(
+            text(&out.stdout).contains(&format!("billing?key={MASKED}")),
+            "{}",
+            text(&out.stdout)
+        );
+    }
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn an_unreadable_config_is_an_error_not_keyless() {
+    let (port, log) = spawn_stub(ok_routes()).await;
+    let base = format!("http://127.0.0.1:{port}");
+    let home = temp_home("badconfig");
+    std::fs::write(home.join(".keenable/config.json"), "{not json").unwrap();
+    let out = keenable(&home, &base, &["status", "--json"], None).await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let data = json_out(&out);
+    assert_eq!(data["error"], "Could not read the config");
+    assert!(data.get("tier").is_none(), "{data}");
+    let out = keenable(&home, &base, &["status"], None).await;
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("Could not read the config"));
+    // With a key override the config is not needed: status still works.
+    let out = keenable(&home, &base, &["status", "--json"], Some(KEY)).await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(json_out(&out)["authenticated"], true);
+    assert_eq!(log.lock().unwrap().len(), 2);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
 async fn an_identity_answer_without_an_org_is_not_logged_in() {
     for body in ["{}", "null", r#"{"email": "dev@example.com"}"#] {
         let (port, _log) = spawn_stub(vec![
