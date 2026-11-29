@@ -339,7 +339,7 @@ Supported clients: Claude Code, Cursor, Devin Desktop (`--devin`, writes `~/.con
 ```bash
 keenable config                                   # Show all settings
 keenable config set default_search_mode realtime  # Mode when --mode isn't given
-keenable config set forced_search_mode pro        # Mode for every search, even with --mode
+keenable config set forced_search_mode pro        # Mode for every search, even with --mode (a different --mode warns on stderr)
 keenable config get default_search_mode
 keenable config unset default_search_mode
 ```

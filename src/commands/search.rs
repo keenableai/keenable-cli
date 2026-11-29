@@ -692,24 +692,50 @@ fn config_mode(cfg: &Value, key: &str) -> Option<String> {
     }
 }
 
-/// Resolve the effective search mode.
-/// Priority: forced_search_mode config > --mode flag > default_search_mode config > none.
-/// None lets the server default apply (including org-level overrides).
-fn resolve_mode(flag: Option<&str>) -> Option<String> {
+/// The mode sent for a legacy or current mode name ("standard" is sent as
+/// "realtime").
+fn wire_mode(m: &str) -> String {
+    if m == LEGACY_STANDARD_MODE {
+        "realtime".to_string()
+    } else {
+        m.to_string()
+    }
+}
+
+/// The effective search mode, as sent, in this order: forced_search_mode
+/// config, then the `--mode` flag, then default_search_mode config, then
+/// none (the server default, including org-level overrides). Also the
+/// warning to print when a forced mode drops a different `--mode`; modes
+/// are compared as sent, and named as the user wrote them.
+fn pick_mode(
+    flag: Option<&str>,
+    forced: Option<String>,
+    default: impl FnOnce() -> Option<String>,
+) -> (Option<String>, Option<String>) {
+    if let Some(forced) = forced {
+        let sent = wire_mode(&forced);
+        let ignored = flag.filter(|f| wire_mode(f) != sent).map(|f| {
+            format!(
+                "--mode {f} ignored: forced_search_mode is {forced} (keenable config unset forced_search_mode)"
+            )
+        });
+        return (Some(sent), ignored);
+    }
+    (
+        flag.map(str::to_string)
+            .or_else(default)
+            .as_deref()
+            .map(wire_mode),
+        None,
+    )
+}
+
+/// `pick_mode` over the saved config.
+fn resolve_mode(flag: Option<&str>) -> (Option<String>, Option<String>) {
     let cfg = config::get_config();
-
-    // forced_search_mode always wins
-    if let Some(forced) = config_mode(&cfg, "forced_search_mode") {
-        return Some(forced);
-    }
-
-    // --mode flag
-    if let Some(m) = flag {
-        return Some(m.to_string());
-    }
-
-    // default_search_mode as fallback
-    config_mode(&cfg, "default_search_mode")
+    pick_mode(flag, config_mode(&cfg, "forced_search_mode"), || {
+        config_mode(&cfg, "default_search_mode")
+    })
 }
 
 fn build_search_body(
@@ -739,14 +765,14 @@ pub async fn search(
     output: Output,
     api_key: Option<&str>,
 ) {
-    let effective_mode = resolve_mode(mode).map(|m| {
-        // Graceful fallback: "standard" → "realtime"
-        if m == LEGACY_STANDARD_MODE {
-            "realtime".to_string()
+    let (effective_mode, ignored_flag) = resolve_mode(mode);
+    if let Some(warning) = ignored_flag {
+        if output.is_human() {
+            ui::warning(&warning);
         } else {
-            m
+            ui::warning_line(&warning);
         }
-    });
+    }
 
     let body = build_search_body(query, effective_mode.as_deref(), &filters, &options);
 
@@ -1468,6 +1494,65 @@ mod tests {
                 "session_id": "sess-1",
             })
         );
+    }
+
+    #[test]
+    fn forced_mode_wins_and_warns_only_when_it_drops_a_different_flag() {
+        let some = |m: &str| Some(m.to_string());
+        let no_default = || None;
+        let warning = "--mode realtime ignored: forced_search_mode is pro (keenable config unset forced_search_mode)";
+        assert_eq!(
+            pick_mode(Some("realtime"), some("pro"), no_default),
+            (some("pro"), some(warning))
+        );
+        // Same mode, or a legacy name that maps to it: nothing to warn about.
+        assert_eq!(
+            pick_mode(Some("pro"), some("pro"), no_default),
+            (some("pro"), None)
+        );
+        assert_eq!(
+            pick_mode(Some("standard"), some("realtime"), no_default),
+            (some("realtime"), None)
+        );
+        assert_eq!(
+            pick_mode(Some("realtime"), some("standard"), no_default),
+            (some("realtime"), None)
+        );
+        // Named as written, compared as sent.
+        assert_eq!(
+            pick_mode(Some("standard"), some("pro"), no_default)
+                .1
+                .unwrap(),
+            "--mode standard ignored: forced_search_mode is pro (keenable config unset forced_search_mode)"
+        );
+        assert_eq!(
+            pick_mode(Some("pro"), some("standard"), no_default),
+            (
+                some("realtime"),
+                some(
+                    "--mode pro ignored: forced_search_mode is standard (keenable config unset forced_search_mode)"
+                )
+            )
+        );
+        // No --mode: the forced mode applies silently.
+        assert_eq!(
+            pick_mode(None, some("pro"), no_default),
+            (some("pro"), None)
+        );
+    }
+
+    #[test]
+    fn without_a_forced_mode_the_flag_then_the_default_apply() {
+        let some = |m: &str| Some(m.to_string());
+        assert_eq!(
+            pick_mode(Some("pro"), None, || some("realtime")),
+            (some("pro"), None)
+        );
+        assert_eq!(
+            pick_mode(None, None, || some("standard")),
+            (some("realtime"), None)
+        );
+        assert_eq!(pick_mode(None, None, || None), (None, None));
     }
 
     #[test]
