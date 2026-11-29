@@ -7,6 +7,7 @@
 
 use serde_json::Value;
 
+use crate::filter::{self, Shape};
 use crate::ui;
 
 /// How a command prints its result and its errors.
@@ -56,7 +57,7 @@ impl Output {
 /// raw inside strings (from page text), and readers that split on Unicode
 /// line breaks (Python's `splitlines`) would see several lines. They can
 /// only occur inside JSON strings, so the escapes are exact.
-fn one_line_json(json: &str) -> String {
+pub(crate) fn one_line_json(json: &str) -> String {
     if !json.contains(['\u{85}', '\u{2028}', '\u{2029}']) {
         return json.to_string();
     }
@@ -69,6 +70,17 @@ fn one_line_json(json: &str) -> String {
 /// JSON), through `ui::stdout` so a closed reader is not an error.
 pub fn print_machine(data: &Value, output: Output) {
     ui::stdout(&output.render(data));
+}
+
+/// Print a successful answer in the machine format of `output`, with
+/// `--fields` / `--jq` applied when given (both imply JSON). `shape` says
+/// where the answer's result items are. Errors never come here: they go
+/// through `print_machine` unfiltered.
+pub fn print_result(data: &Value, output: Output, shape: Shape) {
+    match filter::installed() {
+        Some(selection) if output == Output::Json => filter::print(data, shape, selection),
+        _ => print_machine(data, output),
+    }
 }
 
 #[cfg(test)]

@@ -7,8 +7,9 @@ use crate::api::{
 use crate::config;
 use crate::constants::SEARCH_MODES;
 use crate::daemon::{self, DaemonRequest};
+use crate::filter::Shape;
 use crate::net;
-use crate::output::{Output, print_machine};
+use crate::output::{Output, print_machine, print_result};
 use crate::ui;
 
 pub struct SearchFilters {
@@ -806,7 +807,7 @@ pub async fn search(
             for warning in response_warnings(&data) {
                 ui::warning_line(&warning);
             }
-            print_machine(&data, output);
+            print_result(&data, output, Shape::Items("results"));
         }
         Err(e) => handle_api_error(*e, output),
     }
@@ -1069,7 +1070,7 @@ fn print_page(page: &Value) {
 
 fn print_single_page(page: &Value, output: Output) {
     if output.is_machine() {
-        print_machine(page, output);
+        print_result(page, output, Shape::Object);
         return;
     }
     ui::header("keenable fetch");
@@ -1179,7 +1180,12 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
             eprintln!();
         }
     } else {
-        print_machine(&data, output);
+        if all_failed {
+            // A failed call: errors are never filtered.
+            print_machine(&data, output);
+        } else {
+            print_result(&data, output, Shape::Pages);
+        }
         if all_failed {
             ui::error_line(&format!("all {} URLs failed", errors.len()));
         }

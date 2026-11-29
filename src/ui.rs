@@ -181,9 +181,18 @@ fn is_bidi_control(c: char) -> bool {
 /// Any other write failure (a full disk, an I/O error) exits 1, so a script
 /// never takes truncated output for success.
 pub fn stdout(text: &str) {
-    if let Err(e) = write_or_drop(&mut std::io::stdout().lock(), text) {
-        error_line(&format!("could not write output: {e}"));
-        std::process::exit(1);
+    stdout_open(text);
+}
+
+/// `stdout`, telling whether the reader is still there: false once it went
+/// away, so a long stream of output can stop early.
+pub fn stdout_open(text: &str) -> bool {
+    match write_or_drop(&mut std::io::stdout().lock(), text) {
+        Ok(open) => open,
+        Err(e) => {
+            error_line(&format!("could not write output: {e}"));
+            std::process::exit(1);
+        }
     }
 }
 
@@ -276,10 +285,12 @@ pub fn out_indented(text: &str, indent: &str) {
     out(&block);
 }
 
-fn write_or_drop(out: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {
+/// Write `text`; Ok(false) when the reader went away (broken pipe).
+fn write_or_drop(out: &mut impl std::io::Write, text: &str) -> std::io::Result<bool> {
     match out.write_all(text.as_bytes()).and_then(|_| out.flush()) {
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-        other => other,
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -375,9 +386,9 @@ mod one_line_tests {
                 Err(std::io::ErrorKind::BrokenPipe.into())
             }
         }
-        assert!(super::write_or_drop(&mut Closed, "results: []\n").is_ok());
+        assert!(!super::write_or_drop(&mut Closed, "results: []\n").unwrap());
         let mut buf = Vec::new();
-        super::write_or_drop(&mut buf, "ok\n").unwrap();
+        assert!(super::write_or_drop(&mut buf, "ok\n").unwrap());
         assert_eq!(buf, b"ok\n");
     }
 

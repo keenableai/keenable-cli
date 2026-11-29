@@ -36,6 +36,7 @@ mod commands;
 mod config;
 mod constants;
 mod daemon;
+mod filter;
 mod net;
 mod output;
 mod ui;
@@ -49,7 +50,7 @@ use output::Output;
     name = "keenable",
     about = "Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP",
     version,
-    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
+    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
 )]
 struct Cli {
     /// Show network details: proxy in use, trusted CA sources, and the full
@@ -188,65 +189,19 @@ enum Commands {
 
     /// Search the web (outputs YAML by default, use -p for pretty output or --json for JSON)
     #[command(
-        after_help = "Works without login (free tier). Log in for higher rate limits.\n\nExamples:\n  keenable search \"rust async\"                                    YAML output (for agents)\n  keenable search \"rust async\" -p                                 Pretty output (for humans)\n  keenable search \"rust async\" --json                             Compact JSON output (for scripts)\n  keenable search \"AI news\" --mode realtime                       Fastest response (default mode: pro)\n  keenable search \"AI news\" --site techcrunch.com                 Restrict to site\n  keenable search \"AI news\" --exclude-domain spam.com,ads.net     Never these domains (repeatable)\n  keenable search \"tax forms\" --exclude-domain .gov               Never any host under .gov\n  keenable search \"dodgers braves\" --published-after 2026-01-01   Date filter (YYYY-MM-DD)\n  keenable search \"AI news\" --acquired-after 7d                   Relative date (min, h, d, w, mo, y)\n  keenable search \"AI news\" --acquired-after 2026-01-15T10:30:00Z ISO 8601 datetime\n  keenable search \"rust async\" --snippet-max-length 2000          Longer snippets (180-10000)\n  keenable search \"rust async\" --max-results 25                   More results (1-50, default 10)\n  keenable search \"AI news\" --query-time 2026-01-01T00:00:00Z     Point-in-time search\n  keenable search \"rust async\" --session-id agent-run-42           Group related calls in a session\n  keenable search \"rust async\" --objective \"Find the tokio docs page on spawn_blocking\"   Say what the search is for (used in ranking)\n  keenable search \"query\" --moderation strict                     Remove unsafe results (moderate or strict)\n  KEENABLE_API_KEY=\"$KEY\" keenable search \"rust async\"          Use a specific API key (or --api-key)\n  keenable search \"rust async\" -p -v                              Show proxy, trusted CAs and full errors\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
+        after_help = "Works without login (free tier). Log in for higher rate limits.\n\nExamples:\n  keenable search \"rust async\"                                    YAML output (for agents)\n  keenable search \"rust async\" -p                                 Pretty output (for humans)\n  keenable search \"rust async\" --json                             Compact JSON output (for scripts)\n  keenable search \"rust async\" --fields title,url                 Only these keys of each result (JSON)\n  keenable search \"rust async\" --jq '.results[].url'              jq filter: one URL per line\n  keenable search \"rust async\" --fields title,url --jq '.results[] | \"\\(.title): \\(.url)\"'\n                                                                  Both: --fields first, then --jq\n  keenable search \"AI news\" --mode realtime                       Fastest response (default mode: pro)\n  keenable search \"AI news\" --site techcrunch.com                 Restrict to site\n  keenable search \"AI news\" --exclude-domain spam.com,ads.net     Never these domains (repeatable)\n  keenable search \"tax forms\" --exclude-domain .gov               Never any host under .gov\n  keenable search \"dodgers braves\" --published-after 2026-01-01   Date filter (YYYY-MM-DD)\n  keenable search \"AI news\" --acquired-after 7d                   Relative date (min, h, d, w, mo, y)\n  keenable search \"AI news\" --acquired-after 2026-01-15T10:30:00Z ISO 8601 datetime\n  keenable search \"rust async\" --snippet-max-length 2000          Longer snippets (180-10000)\n  keenable search \"rust async\" --max-results 25                   More results (1-50, default 10)\n  keenable search \"AI news\" --query-time 2026-01-01T00:00:00Z     Point-in-time search\n  keenable search \"rust async\" --session-id agent-run-42           Group related calls in a session\n  keenable search \"rust async\" --objective \"Find the tokio docs page on spawn_blocking\"   Say what the search is for (used in ranking)\n  keenable search \"query\" --moderation strict                     Remove unsafe results (moderate or strict)\n  KEENABLE_API_KEY=\"$KEY\" keenable search \"rust async\"          Use a specific API key (or --api-key)\n  keenable search \"rust async\" -p -v                              Show proxy, trusted CAs and full errors\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n--fields a,b keeps only those keys in each result; other top-level keys stay. --jq EXPR runs a\njq filter over the JSON and prints each value on its own line, strings without quotes. Both imply\n--json; a field no result has is a warning on stderr. Errors print the JSON error, unfiltered.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
     Search(Box<SearchArgs>),
 
     /// Fetch pages as markdown (outputs YAML by default, use -p for pretty output or --json for JSON)
     #[command(
-        after_help = "Without a key, fetch takes one URL with --max-chars, --prompt and --max-age-hours (free tier).\nSeveral URLs, --schema, --links and --images need an API key (keenable login).\nWith a key, each URL is billed as one fetch; the call counts as one request toward the rate limit.\n\nExamples:\n  keenable fetch https://example.com                         YAML output\n  keenable fetch https://example.com -p                      Pretty output\n  keenable fetch https://example.com --json                  Compact JSON output\n  keenable fetch https://a.com https://b.com                 Several pages in one call (up to 20)\n  keenable fetch https://example.com --max-age-hours 0       Read the live page\n  keenable fetch https://example.com --max-age-hours 24      Re-read the page if the stored copy is older\n  keenable fetch https://example.com --max-age-hours -1      Stored copy only, never the live page\n  keenable fetch https://example.com --prompt \"List all pricing tiers\"     Extract with an LLM\n  keenable fetch https://example.com --schema @plans.json    Typed answer in `structured` (JSON or @file)\n  keenable fetch https://example.com --links 50 --images 5   Links and images found on the page\n  keenable fetch https://example.com --max-chars 200000      Raise the 50000-char content cap\n  keenable fetch https://example.com --session-id agent-run-42   Group with related calls in a session\n  KEENABLE_API_KEY=\"$KEY\" keenable fetch https://example.com   Use a specific API key (or --api-key)\n  keenable fetch https://example.com -p -v                   Show proxy, trusted CAs and full errors\n\nWith several URLs, YAML prints `results`: one page or `{url, error}` per URL, in order. The command\nfails only when the call fails or every URL failed (exit code of the most common error).\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
+        after_help = "Without a key, fetch takes one URL with --max-chars, --prompt and --max-age-hours (free tier).\nSeveral URLs, --schema, --links and --images need an API key (keenable login).\nWith a key, each URL is billed as one fetch; the call counts as one request toward the rate limit.\n\nExamples:\n  keenable fetch https://example.com                         YAML output\n  keenable fetch https://example.com -p                      Pretty output\n  keenable fetch https://example.com --json                  Compact JSON output\n  keenable fetch https://example.com --fields url,title      Only these keys of the page (JSON)\n  keenable fetch https://example.com --jq .content           The page text alone, as plain text\n  keenable fetch https://a.com https://b.com --fields url,title\n                                                             Each page's keys; a failed entry prints whole\n  keenable fetch https://a.com https://b.com                 Several pages in one call (up to 20)\n  keenable fetch https://example.com --max-age-hours 0       Read the live page\n  keenable fetch https://example.com --max-age-hours 24      Re-read the page if the stored copy is older\n  keenable fetch https://example.com --max-age-hours -1      Stored copy only, never the live page\n  keenable fetch https://example.com --prompt \"List all pricing tiers\"     Extract with an LLM\n  keenable fetch https://example.com --schema @plans.json    Typed answer in `structured` (JSON or @file)\n  keenable fetch https://example.com --links 50 --images 5   Links and images found on the page\n  keenable fetch https://example.com --max-chars 200000      Raise the 50000-char content cap\n  keenable fetch https://example.com --session-id agent-run-42   Group with related calls in a session\n  KEENABLE_API_KEY=\"$KEY\" keenable fetch https://example.com   Use a specific API key (or --api-key)\n  keenable fetch https://example.com -p -v                   Show proxy, trusted CAs and full errors\n\nWith several URLs, YAML prints `results`: one page or `{url, error}` per URL, in order. The command\nfails only when the call fails or every URL failed (exit code of the most common error).\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n--fields a,b keeps only those keys of the page (with several URLs: of each page in `results`;\na failed `{url, error}` entry is kept whole).\n--jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings without\nquotes. Both imply --json; a field no page has is a warning on stderr. Errors print the JSON\nerror, unfiltered.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
-    Fetch {
-        /// URLs to fetch (1 to 20, each once; more than one needs an API key)
-        #[arg(value_name = "URL", required = true, num_args = 1..=commands::search::MAX_FETCH_URLS)]
-        urls: Vec<String>,
-
-        /// Truncate content at this many characters (default: 50000)
-        #[arg(long = "max-chars", value_parser = clap::value_parser!(u64).range(1..))]
-        max_chars: Option<u64>,
-
-        /// Extraction instruction: an LLM reads the page and returns only
-        /// this instruction's output instead of the full page (max 2000 chars)
-        #[arg(long)]
-        prompt: Option<String>,
-
-        /// Oldest stored copy to accept, in hours (0 to 720, fractions allowed); 0 reads the live page,
-        /// -1 reads only the stored copy, of any age, never the live page
-        #[arg(
-            long = "max-age-hours",
-            value_name = "HOURS",
-            allow_negative_numbers = true,
-            value_parser = commands::search::parse_max_age_hours
-        )]
-        max_age_hours: Option<f64>,
-
-        /// JSON Schema (root type object, inline or @file) for a typed answer in `structured`. Needs an API key
-        #[arg(long, value_name = "JSON|@FILE", value_parser = commands::search::parse_schema)]
-        schema: Option<serde_json::Value>,
-
-        /// Return up to N links found on the page (1 to 1000). Needs an API key
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..=1000))]
-        links: Option<u64>,
-
-        /// Return up to N images from the page (0 to 25). Needs an API key
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(0..=25))]
-        images: Option<u64>,
-
-        /// Session ID that groups related searches and fetches (e.g. one agent run)
-        #[arg(long = "session-id", value_name = "ID")]
-        session_id: Option<String>,
-
-        #[command(flatten)]
-        output: OutputArgs,
-
-        /// API key (overrides stored key)
-        #[arg(long = "api-key")]
-        api_key: Option<String>,
-    },
+    Fetch(Box<FetchArgs>),
 
     /// Watch the web for news about a topic (outputs YAML by default, use -p for pretty output or --json for JSON)
     #[command(
-        after_help = "A monitor is a standing query: every newly crawled page that is news about its topic is kept as a\nresult of that monitor, and sent to your webhook or returned in scheduled runs. Needs an API key\n(run `keenable login`). Monitors are free for now; an organization holds up to 100 active monitors.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --every 1d     Daily runs\n  keenable monitors create \"EU AI Act enforcement\" --webhook https://example.com/hook\n                                                                          Each result to a webhook as it is found\n  keenable monitors list -p                                               Your organization's monitors\n  keenable monitors list --json                                           The same as compact JSON (for scripts)\n  keenable monitors results mon_123 --min-importance 4 -p                 The important results it found\n  keenable monitors pause mon_123                                         Stop it for a while\n  keenable monitors delete mon_123 --yes                                  Delete it and its results\n\nOutput: YAML on stdout by default; --json prints compact one-line JSON; -p prints a readable\nview on stdout, with the header, hints and errors on stderr.\n\nDocs: https://docs.keenable.ai/products/monitors\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   7 network   8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
+        after_help = "A monitor is a standing query: every newly crawled page that is news about its topic is kept as a\nresult of that monitor, and sent to your webhook or returned in scheduled runs. Needs an API key\n(run `keenable login`). Monitors are free for now; an organization holds up to 100 active monitors.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --every 1d     Daily runs\n  keenable monitors create \"EU AI Act enforcement\" --webhook https://example.com/hook\n                                                                          Each result to a webhook as it is found\n  keenable monitors list -p                                               Your organization's monitors\n  keenable monitors list --json                                           The same as compact JSON (for scripts)\n  keenable monitors list --fields id,name,status                          Only these keys of each monitor (JSON)\n  keenable monitors results mon_123 --jq '.data[].url'                    jq filter: one URL per line\n  keenable monitors results mon_123 --min-importance 4 -p                 The important results it found\n  keenable monitors pause mon_123                                         Stop it for a while\n  keenable monitors delete mon_123 --yes                                  Delete it and its results\n\nOutput: YAML on stdout by default; --json prints compact one-line JSON; -p prints a readable\nview on stdout, with the header, hints and errors on stderr. --fields a,b keeps only those keys in\neach item of a list (`data`: monitors, results, runs, deliveries) or of the one object (a monitor,\na run); --jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings\nwithout quotes. Both imply --json; errors print the JSON error, unfiltered.\n\nDocs: https://docs.keenable.ai/products/monitors\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   7 network   8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
     Monitors(Box<MonitorsArgs>),
 
@@ -540,6 +495,55 @@ enum MonitorsAction {
 }
 
 #[derive(clap::Args)]
+struct FetchArgs {
+    /// URLs to fetch (1 to 20, each once; more than one needs an API key)
+    #[arg(value_name = "URL", required = true, num_args = 1..=commands::search::MAX_FETCH_URLS)]
+    urls: Vec<String>,
+
+    /// Truncate content at this many characters (default: 50000)
+    #[arg(long = "max-chars", value_parser = clap::value_parser!(u64).range(1..))]
+    max_chars: Option<u64>,
+
+    /// Extraction instruction: an LLM reads the page and returns only
+    /// this instruction's output instead of the full page (max 2000 chars)
+    #[arg(long)]
+    prompt: Option<String>,
+
+    /// Oldest stored copy to accept, in hours (0 to 720, fractions allowed); 0 reads the live page,
+    /// -1 reads only the stored copy, of any age, never the live page
+    #[arg(
+        long = "max-age-hours",
+        value_name = "HOURS",
+        allow_negative_numbers = true,
+        value_parser = commands::search::parse_max_age_hours
+    )]
+    max_age_hours: Option<f64>,
+
+    /// JSON Schema (root type object, inline or @file) for a typed answer in `structured`. Needs an API key
+    #[arg(long, value_name = "JSON|@FILE", value_parser = commands::search::parse_schema)]
+    schema: Option<serde_json::Value>,
+
+    /// Return up to N links found on the page (1 to 1000). Needs an API key
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..=1000))]
+    links: Option<u64>,
+
+    /// Return up to N images from the page (0 to 25). Needs an API key
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(0..=25))]
+    images: Option<u64>,
+
+    /// Session ID that groups related searches and fetches (e.g. one agent run)
+    #[arg(long = "session-id", value_name = "ID")]
+    session_id: Option<String>,
+
+    #[command(flatten)]
+    output: OutputArgs,
+
+    /// API key (overrides stored key)
+    #[arg(long = "api-key")]
+    api_key: Option<String>,
+}
+
+#[derive(clap::Args)]
 struct SearchArgs {
     /// Search query
     query: String,
@@ -728,7 +732,7 @@ async fn run_monitors(action: MonitorsAction, output: Output, api_key: Option<&s
 /// `-p` / `--json`, the output mode of the agent-facing commands (search,
 /// fetch, monitors), declared once and flattened into each. Global, so
 /// `monitors` takes them before or after its subcommand.
-#[derive(clap::Args, Debug, Clone, Copy)]
+#[derive(clap::Args, Debug, Clone)]
 struct OutputArgs {
     /// Pretty-print output for humans instead of YAML
     #[arg(short = 'p', long = "pretty", global = true)]
@@ -737,16 +741,34 @@ struct OutputArgs {
     /// Print compact JSON on stdout instead of YAML
     #[arg(long, global = true, conflicts_with = "pretty")]
     json: bool,
+
+    /// Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma-separated, repeatable; implies --json)
+    #[arg(long, value_name = "FIELDS", value_delimiter = ',', value_parser = filter::parse_field, global = true, conflicts_with = "pretty")]
+    fields: Vec<String>,
+
+    /// Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies --json)
+    #[arg(long, value_name = "EXPR", value_parser = filter::parse_jq, global = true, allow_hyphen_values = true, conflicts_with = "pretty")]
+    jq: Option<filter::Jq>,
 }
 
 impl OutputArgs {
-    /// The mode the flags of `subcommand` ask for. clap refuses both within
-    /// one level; given on two levels (`monitors --json list -p`) it can't
-    /// see the conflict, so it is refused here with the same usage error
-    /// (exit 2) and that subcommand's usage line.
-    fn output(self, subcommand: &str) -> Output {
-        match (self.pretty, self.json) {
-            (true, true) => {
+    /// The mode the flags of `subcommand` ask for: `--json`, `--fields` and
+    /// `--jq` each mean JSON, and each excludes `-p`. clap refuses that
+    /// within one level; given on two levels (`monitors --json list -p`) it
+    /// can't see the conflict, so it is refused here with the same usage
+    /// error (exit 2) and that subcommand's usage line.
+    fn output(&self, subcommand: &str) -> Output {
+        let json_flag = if self.json {
+            Some("--json")
+        } else if !self.fields.is_empty() {
+            Some("--fields <FIELDS>")
+        } else if self.jq.is_some() {
+            Some("--jq <EXPR>")
+        } else {
+            None
+        };
+        match (self.pretty, json_flag) {
+            (true, Some(flag)) => {
                 use clap::CommandFactory;
                 let mut cli = Cli::command();
                 cli.build();
@@ -754,24 +776,41 @@ impl OutputArgs {
                     .expect("a tool command")
                     .error(
                         clap::error::ErrorKind::ArgumentConflict,
-                        "the argument '--json' cannot be used with '--pretty'",
+                        format!("the argument '{flag}' cannot be used with '--pretty'"),
                     )
                     .exit()
             }
-            (true, false) => Output::Pretty,
-            (false, true) => Output::Json,
-            (false, false) => Output::Yaml,
+            (true, None) => Output::Pretty,
+            (false, Some(_)) => Output::Json,
+            (false, None) => Output::Yaml,
         }
+    }
+
+    /// The `--fields` / `--jq` to apply to a successful answer.
+    fn selection(&self) -> filter::Selection {
+        filter::Selection::new(self.fields.clone(), self.jq.clone())
     }
 }
 
 /// The output mode of the agent-facing commands (search, fetch, monitors);
 /// None for the management commands, which always print human text.
 fn tool_output(command: &Commands) -> Option<Output> {
+    tool_output_args(command).map(|(name, args)| args.output(name))
+}
+
+/// The `--fields` / `--jq` of the agent-facing commands (empty otherwise).
+fn tool_selection(command: &Commands) -> filter::Selection {
+    tool_output_args(command)
+        .map(|(_, args)| args.selection())
+        .unwrap_or_default()
+}
+
+/// The output flags of the agent-facing commands, with the subcommand name.
+fn tool_output_args(command: &Commands) -> Option<(&'static str, &OutputArgs)> {
     match command {
-        Commands::Search(args) => Some(args.output.output("search")),
-        Commands::Fetch { output, .. } => Some(output.output("fetch")),
-        Commands::Monitors(args) => Some(args.output.output("monitors")),
+        Commands::Search(args) => Some(("search", &args.output)),
+        Commands::Fetch(args) => Some(("fetch", &args.output)),
+        Commands::Monitors(args) => Some(("monitors", &args.output)),
         _ => None,
     }
 }
@@ -813,8 +852,11 @@ fn main() {
 
 async fn run() {
     let cli = Cli::parse();
-    // Worked out once; exits 2 on `-p` with `--json`.
+    // Worked out once; exits 2 on `-p` with `--json`, `--fields` or `--jq`.
     let mode = tool_output(&cli.command);
+    // `--jq` already compiled while the flags were parsed (a bad filter is
+    // exit 2 before this line), so no request is sent for a typo.
+    filter::install(tool_selection(&cli.command));
     net::set_verbose(cli.verbose);
     check_api_base(&cli.command, mode);
 
@@ -888,18 +930,19 @@ async fn run() {
             )
             .await;
         }
-        Commands::Fetch {
-            urls,
-            max_chars,
-            prompt,
-            max_age_hours,
-            schema,
-            links,
-            images,
-            session_id,
-            output: _,
-            api_key,
-        } => {
+        Commands::Fetch(args) => {
+            let FetchArgs {
+                urls,
+                max_chars,
+                prompt,
+                max_age_hours,
+                schema,
+                links,
+                images,
+                session_id,
+                output: _,
+                api_key,
+            } = *args;
             commands::search::fetch(
                 &urls,
                 commands::search::FetchOptions {
@@ -966,7 +1009,7 @@ mod tests {
             .iter()
             .chain(args);
         match Cli::try_parse_from(argv)?.command {
-            Commands::Fetch { max_age_hours, .. } => Ok(max_age_hours),
+            Commands::Fetch(args) => Ok(args.max_age_hours),
             _ => panic!("expected the fetch subcommand"),
         }
     }
@@ -1345,6 +1388,88 @@ mod tests {
             panic!("expected monitors");
         };
         assert!(args.output.pretty && args.output.json);
+    }
+
+    fn selection_of(args: &[&str]) -> filter::Selection {
+        let argv = std::iter::once(&"keenable").chain(args);
+        tool_selection(&Cli::try_parse_from(argv).unwrap().command)
+    }
+
+    #[test]
+    fn fields_and_jq_imply_json_on_every_tool_command() {
+        for args in [
+            &["search", "q", "--fields", "title,url"][..],
+            &["search", "q", "--jq", ".results[].url"][..],
+            &["search", "q", "--json", "--fields", "url"][..],
+            &["fetch", "https://example.com", "--fields", "content"][..],
+            &[
+                "fetch",
+                "https://a.com",
+                "https://b.com",
+                "--jq",
+                ".results",
+            ][..],
+            &["monitors", "list", "--fields", "id"][..],
+            &["monitors", "--jq", ".id", "get", "mon_1"][..],
+        ] {
+            assert_eq!(output_of(args).unwrap(), Some(Output::Json), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn fields_split_on_commas_repeat_and_combine_with_jq() {
+        let s = selection_of(&[
+            "search",
+            "q",
+            "--fields",
+            "title, url",
+            "--fields",
+            "score",
+            "--jq",
+            ".results",
+        ]);
+        assert_eq!(s.fields, ["title", "url", "score"]);
+        assert_eq!(s.jq.as_ref().map(filter::Jq::code), Some(".results"));
+        let s = selection_of(&[
+            "monitors", "runs", "mon_1", "--fields", "id", "--fields", "status",
+        ]);
+        assert_eq!(s.fields, ["id", "status"]);
+        // clap: a global flag given on the subcommand replaces the one given
+        // on `monitors`.
+        let s = selection_of(&[
+            "monitors", "--fields", "id", "runs", "mon_1", "--fields", "status",
+        ]);
+        assert_eq!(s.fields, ["status"]);
+        // A filter may start with "-" (unary minus).
+        let s = selection_of(&["search", "q", "--jq", "-1"]);
+        assert_eq!(s.jq.as_ref().map(filter::Jq::code), Some("-1"));
+        assert!(selection_of(&["search", "q", "--json"]).is_empty());
+        assert!(selection_of(&["logout"]).is_empty());
+    }
+
+    #[test]
+    fn bad_fields_or_jq_and_pretty_conflicts_are_usage_errors() {
+        for args in [
+            &["search", "q", "--fields", "title,,url"][..],
+            &["search", "q", "--fields", ""][..],
+            &["search", "q", "--jq", ".results["][..],
+            &["fetch", "https://example.com", "--jq", "undefined_fn"][..],
+            &["monitors", "list", "--jq", "{"][..],
+            &["search", "q", "--jq", ".", "-p"][..],
+            &["search", "q", "--fields", "url", "--pretty"][..],
+            &["fetch", "https://example.com", "-p", "--fields", "url"][..],
+            &["monitors", "list", "--jq", ".", "-p"][..],
+        ] {
+            let err = output_of(args).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{args:?}");
+        }
+        // Split across `monitors` and its subcommand: `OutputArgs::output`.
+        let cli =
+            Cli::try_parse_from(["keenable", "monitors", "--fields", "id", "list", "-p"]).unwrap();
+        let Commands::Monitors(args) = cli.command else {
+            panic!("expected monitors");
+        };
+        assert!(args.output.pretty && !args.output.fields.is_empty());
     }
 
     #[test]

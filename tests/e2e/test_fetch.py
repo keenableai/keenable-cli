@@ -179,6 +179,17 @@ def test_every_url_failed(kn):
     assert "all 2 URLs failed" in res.err
 
 
+@pytest.mark.parametrize("flags", [["--fields", "url,title"], ["--jq", ".results[].content | ascii_downcase"]])
+def test_every_url_failed_is_unfiltered_with_fields_or_jq(kn, flags):
+    res = kn("fetch", "https://www.iana.org/nonexistent-xyz-1",
+             "https://www.iana.org/nonexistent-xyz-2", *flags)
+    # The fetch's own exit code, not a jq error's 1; the errors in full.
+    assert res.code == 6, res.err
+    results = res.json()["results"]
+    assert [r["error"]["status"] for r in results] == [404, 404]
+    assert "all 2 URLs failed" in res.err
+
+
 def test_more_than_20_urls_rejected(kn):
     urls = [f"https://example.com/{i}" for i in range(21)]
     res = kn("fetch", *urls)

@@ -10,6 +10,19 @@ that heading into the version number.
 
 ## Unreleased
 
+- `--fields <a,b,...>` and `--jq <EXPR>` on `keenable search`, `fetch` and
+  `monitors` (like `gh --json fields` / `--jq`), both implying `--json`.
+  `--fields` keeps only the named keys in each result (search results, each
+  fetched page, each monitor, result, run or delivery of a list, or the one
+  object `get`, `create` and the like return); other top-level keys stay, and a
+  field no result has prints `warning: field "x" is not in any result` on
+  stderr. `--jq` runs a jq filter (the built-in jaq interpreter, no `jq` needed)
+  over the JSON and prints each value on its own line, strings without quotes.
+  A filter that does not compile, an empty field name, or either flag with `-p`
+  is a usage error (exit 2) before any request; a jq error at run time exits 1.
+  Errors print the usual JSON error object, unfiltered, and so do failed
+  entries of a multi-URL fetch. With either flag, a one-time webhook secret
+  also goes to stderr.
 - `--json` on `keenable search`, `fetch` and `monitors` prints compact
   one-line JSON on stdout instead of YAML: the same fields, and for errors the
   same keys as the YAML error object. It can't be combined with `-p` (exit 2).

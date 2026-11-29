@@ -81,6 +81,8 @@ results:
 keenable search "query"                                    # YAML output (for agents)
 keenable search "query" -p                                 # Pretty output (for humans)
 keenable search "query" --json                             # Compact one-line JSON (for scripts, e.g. | jq; next release)
+keenable search "query" --fields title,url                 # Only these keys of each result, as JSON (next release)
+keenable search "query" --jq '.results[].url'              # Built-in jq filter: one URL per line (next release)
 keenable search "query" --mode realtime                    # Fastest response (default: pro, deeper retrieval)
 keenable search "query" --max-results 25                   # More results (1-50, default 10)
 keenable search "AI news" --site techcrunch.com            # Restrict to site
@@ -104,6 +106,32 @@ as leaving the flag out. It works in the `pro` and `realtime` modes; the API
 rejects it (exit 8) for a URL query fetched as-is. When the API reports a deprecated request parameter, YAML (and JSON) output
 carries its `warnings` list and each warning also goes to stderr as a
 `warning: …` line; `-p` prints each warning on stderr.
+
+#### Picking fields and filtering with jq
+
+*(next release)* `--fields` and `--jq` work on `search`, `fetch` and `monitors`, and both print JSON:
+
+```bash
+keenable search "rust async" --fields title,url                      # {"query":…,"results":[{"title":…,"url":…},…],…}
+keenable search "rust async" --jq '.results[].url'                   # One URL per line
+keenable search "rust async" --fields title,url --jq '.results[] | "\(.title): \(.url)"'
+```
+
+`--fields a,b` (comma-separated, repeatable) keeps only those keys in each
+result: each search result, the fetched page (each entry of `results` with
+several URLs), each monitor, result, run or delivery of a `monitors` list, or
+the one object `monitors get`, `create` and the like print. Other top-level keys
+(`query`, `usage`, `next_cursor`, ...) stay. A field that no result has prints
+`warning: field "x" is not in any result` on stderr. A failed `{url, error}`
+entry of a multi-URL fetch is kept whole. `--jq` runs a jq filter
+with the built-in jaq interpreter (no `jq` install needed) after `--fields`, and
+prints each value on its own line: strings without quotes, like `jq -r`,
+everything else as compact JSON. A filter that does not compile, an empty
+field name, or either flag with `-p` is a usage error (exit 2) before any
+request; a jq error at run time exits 1. Errors print the usual JSON error
+object, unfiltered. With `--fields` or `--jq`, `monitors create` and `update`
+also print the one-time webhook secret on stderr, so it is never lost. With `monitors`, give `--fields` either before or after the
+subcommand, not both: the subcommand's wins.
 
 #### Excluding domains
 
@@ -147,6 +175,7 @@ keenable search "security council vote" --exclude-domain blogs.un.org --exclude-
 keenable fetch https://example.com      # Fetch page content
 keenable fetch https://example.com -p   # Pretty output
 keenable fetch https://example.com --json   # Compact one-line JSON (next release)
+keenable fetch https://example.com --jq .content   # Just the page text, as plain text (next release)
 keenable fetch https://a.com https://b.com   # Several pages in one call (1 to 20 URLs, each once)
 keenable fetch https://example.com --max-age-hours 0    # Read the live page
 keenable fetch https://example.com --max-age-hours 24   # Re-read the page if the stored copy is older (0 to 720, fractions allowed)
@@ -174,6 +203,7 @@ keenable monitors create "Series A rounds in robotics" --cron "0 9 * * 1-5" --ti
 keenable monitors create "CVE in OpenSSL" --webhook https://example.com/hook   # Each result to a webhook as it is found
 keenable monitors list -p                                               # Your organization's monitors
 keenable monitors list --json                                           # The same as compact JSON (next release)
+keenable monitors list --fields id,name,status                          # Only these keys of each monitor (next release)
 keenable monitors results mon_123 --min-importance 4 -p                 # The important results it found
 keenable monitors update mon_123 --every 6h                             # Change only what you pass
 keenable monitors trigger mon_123                                       # Run now
