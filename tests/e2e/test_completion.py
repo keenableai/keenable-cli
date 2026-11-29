@@ -4,6 +4,7 @@ Local only (no API call, no key): each script is checked by the shell that
 reads it when that shell is installed, and skipped otherwise.
 """
 
+import os
 import shutil
 import subprocess
 
@@ -96,7 +97,10 @@ def test_bash_completes_flags_after_a_positional(kn, tmp_path):
 
 
 # Runs wherever pwsh is installed (GitHub's Linux, macOS and Windows runners
-# have it). `TabExpansion2` is what PowerShell calls on Tab.
+# have it). `TabExpansion2` is what PowerShell calls on Tab. PowerShell only
+# runs a native completer for a command it can resolve, so `keenable` must be
+# on PATH; `$ErrorActionPreference = 'Stop'` turns an error while loading the
+# script into a non-zero exit instead of silently empty completions.
 @pytest.mark.parametrize(
     "line,expected,absent",
     [
@@ -111,17 +115,29 @@ def test_bash_completes_flags_after_a_positional(kn, tmp_path):
 def test_powershell_completes(kn, tmp_path, line, expected, absent):
     pwsh = needs("pwsh")
     path = script_file(kn, "powershell", tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    exe = "keenable.exe" if os.name == "nt" else "keenable"
+    src = shutil.which(kn.bin)
+    assert src, f"keenable binary not found: {kn.bin}"
+    shutil.copy(src, bin_dir / exe)
     probe = (
+        "$ErrorActionPreference = 'Stop'; "
         f". '{path}'; "
+        "if (-not (Get-Command keenable -CommandType Application)) { throw 'keenable not on PATH' }; "
         f"(TabExpansion2 -inputScript '{line}' -cursorColumn {len(line)}).CompletionMatches"
         " | ForEach-Object { $_.CompletionText }"
     )
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
     res = subprocess.run(
-        [pwsh, "-NoProfile", "-NonInteractive", "-Command", probe], capture_output=True, text=True
+        [pwsh, "-NoProfile", "-NonInteractive", "-Command", probe],
+        capture_output=True,
+        text=True,
+        env=env,
     )
     assert res.returncode == 0, res.stderr
     got = res.stdout.split()
-    assert expected in got, f"`{line}<Tab>` gave {got}"
+    assert expected in got, f"`{line}<Tab>` gave {got}; stderr: {res.stderr}"
     if absent:
         assert absent not in got
 
