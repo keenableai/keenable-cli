@@ -663,7 +663,7 @@ async fn run_monitors(action: MonitorsAction, human: bool, api_key: Option<&str>
             return;
         }
         MonitorsAction::Delete { id, yes } => {
-            m::delete(&id, yes || env::yes(), human, api_key).await;
+            m::delete(&id, env::yes_or(yes), human, api_key).await;
             return;
         }
         MonitorsAction::List {
@@ -743,16 +743,15 @@ impl Commands {
 /// `KEENABLE_NON_INTERACTIVE`: a plain `keenable login` (no `--api-key`,
 /// no `--complete`) becomes `keenable login --non-interactive`. Read only
 /// for that command, so an unrecognized value warns only where it matters.
-fn apply_env_switches(command: &mut Commands) {
+fn apply_non_interactive_env(command: &mut Commands) {
     if let Commands::Login {
         api_key: None,
-        non_interactive,
+        non_interactive: ni @ false,
         complete: None,
     } = command
-        && !*non_interactive
         && env::non_interactive()
     {
-        *non_interactive = true;
+        *ni = true;
     }
 }
 
@@ -797,7 +796,7 @@ fn main() {
 
 async fn run() {
     let mut cli = Cli::parse();
-    apply_env_switches(&mut cli.command);
+    apply_non_interactive_env(&mut cli.command);
     net::set_verbose(cli.verbose);
     check_api_base(&cli.command);
 
@@ -847,7 +846,7 @@ async fn run() {
         } => {
             let flags =
                 collect_client_flags(all, claude_code, cursor, devin, windsurf, codex, opencode);
-            commands::configure_mcp::configure_mcp(flags, yes || env::yes()).await;
+            commands::configure_mcp::configure_mcp(flags, env::yes_or(yes)).await;
         }
         Commands::Reset {
             all,
@@ -861,7 +860,7 @@ async fn run() {
         } => {
             let flags =
                 collect_client_flags(all, claude_code, cursor, devin, windsurf, codex, opencode);
-            commands::reset::reset(flags, yes || env::yes());
+            commands::reset::reset(flags, env::yes_or(yes));
         }
         Commands::Config { action } => match action {
             None => commands::config_cmd::config_view(),

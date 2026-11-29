@@ -150,7 +150,7 @@ impl Drop for Home {
     }
 }
 
-async fn keenable(home: &Path, api_url: &str, args: &[&str]) -> Output {
+async fn keenable(home: &Path, api_url: &str, args: &[&str], envs: &[(&str, &str)]) -> Output {
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
     cmd.args(args)
         .env("KEENABLE_HOME", home)
@@ -166,6 +166,8 @@ async fn keenable(home: &Path, api_url: &str, args: &[&str]) -> Output {
         .kill_on_drop(true);
     for var in [
         "KEENABLE_API_KEY",
+        "KEENABLE_YES",
+        "KEENABLE_NON_INTERACTIVE",
         "HTTPS_PROXY",
         "https_proxy",
         "HTTP_PROXY",
@@ -179,6 +181,7 @@ async fn keenable(home: &Path, api_url: &str, args: &[&str]) -> Output {
     ] {
         cmd.env_remove(var);
     }
+    cmd.envs(envs.iter().copied());
     tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
         .await
         .expect("keenable timed out")
@@ -187,11 +190,20 @@ async fn keenable(home: &Path, api_url: &str, args: &[&str]) -> Output {
 
 /// Runs `keenable monitors <args> --api-key keen_test` against the stub.
 async fn monitors(stub: &Stub, args: &[&str]) -> (Output, String, String) {
+    monitors_with_env(stub, args, &[]).await
+}
+
+/// `monitors` with extra environment variables set.
+async fn monitors_with_env(
+    stub: &Stub,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> (Output, String, String) {
     let home = Home::new("run");
     let mut all = vec!["monitors"];
     all.extend_from_slice(args);
     all.extend_from_slice(&["--api-key", "keen_test"]);
-    let out = keenable(&home.0, &stub.base, &all).await;
+    let out = keenable(&home.0, &stub.base, &all, envs).await;
     let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
     (out, stdout, stderr)
 }
@@ -469,10 +481,48 @@ async fn delete_without_a_terminal_refuses_and_sends_nothing() {
 }
 
 #[tokio::test]
+async fn keenable_yes_deletes_a_monitor_without_asking() {
+    let stub = Stub::start(Routes::from([(
+        "DELETE /v1/monitors/mon_1",
+        (200, json!({"id": "mon_1", "deleted": true})),
+    )]))
+    .await;
+    let (out, stdout, stderr) =
+        monitors_with_env(&stub, &["delete", "mon_1"], &[("KEENABLE_YES", "yes")]).await;
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stdout.contains("deleted: true"), "{stdout}");
+    let seen = stub.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, "DELETE");
+}
+
+#[tokio::test]
+async fn delete_without_a_terminal_still_refuses_when_keenable_yes_is_off() {
+    let stub = Stub::start(Routes::from([(
+        "DELETE /v1/monitors/mon_1",
+        (200, json!({"id": "mon_1", "deleted": true})),
+    )]))
+    .await;
+    for (value, warns) in [("0", false), ("", false), ("maybe", true)] {
+        let (out, stdout, stderr) =
+            monitors_with_env(&stub, &["delete", "mon_1"], &[("KEENABLE_YES", value)]).await;
+        assert_eq!(out.status.code(), Some(1), "{value:?}: {stderr}");
+        assert!(stdout.contains("Confirmation required"), "{stdout}");
+        assert!(stdout.contains("KEENABLE_YES=1"), "{stdout}");
+        assert_eq!(
+            stderr.contains("warning: ignoring KEENABLE_YES=\"maybe\""),
+            warns,
+            "{value:?}: {stderr}"
+        );
+    }
+    assert!(stub.seen().is_empty(), "{:?}", stub.seen());
+}
+
+#[tokio::test]
 async fn without_a_key_nothing_is_sent() {
     let stub = Stub::start(Routes::new()).await;
     let home = Home::new("no-key");
-    let out = keenable(&home.0, &stub.base, &["monitors", "list"]).await;
+    let out = keenable(&home.0, &stub.base, &["monitors", "list"], &[]).await;
     assert_eq!(out.status.code(), Some(3));
     let stdout = text(&out.stdout);
     assert!(stdout.contains("authentication_error"), "{stdout}");
