@@ -245,15 +245,26 @@ def test_configure_embeds_stored_api_key(mcp):
 # ── --verify (one live search against production) ───────────────────
 
 
+def assert_keyless_verify_ok(res):
+    """A keyless verify search passes, or hits the shared-IP rate limit of
+    the public endpoint (exit 1 with the keyless 429 hint): the CI runner's
+    IP can be out of quota. Success is covered deterministically in
+    tests/tls_proxy.rs."""
+    if res.code == 1 and "for a higher limit" in res.err:
+        assert "Verify: search failed" in res.err, res.err
+        return
+    assert res.code == 0, res.err
+    assert "Verify: search ok (" in res.err
+    assert " ms)" in res.err
+
+
 def test_configure_verify_runs_a_search_after_configuring(mcp):
     home = Path(mcp.home)
     (home / ".cursor").mkdir()
 
     res = mcp("configure-mcp", "--cursor", "--yes", "--verify", key=False)
-    assert res.code == 0, res.err
     assert "keenable" in read_json(cursor_cfg(home))["mcpServers"]
-    assert "Verify: search ok (" in res.err
-    assert " ms)" in res.err
+    assert_keyless_verify_ok(res)
 
 
 def test_configure_verify_alone_configures_nothing(mcp):
@@ -261,9 +272,8 @@ def test_configure_verify_alone_configures_nothing(mcp):
     (home / ".cursor").mkdir()
 
     res = mcp("configure-mcp", "--verify", key=False)
-    assert res.code == 0, res.err
-    assert "Verify: search ok" in res.err
     assert not cursor_cfg(home).exists()
+    assert_keyless_verify_ok(res)
 
 
 @pytest.mark.skipif(not API_KEY, reason="needs KEENABLE_API_KEY for the authenticated path")

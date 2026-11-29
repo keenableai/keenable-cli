@@ -147,7 +147,7 @@ async fn healthy_setup_passes_every_check() {
     }
     assert_eq!(
         check(&report, "cli_version")["message"],
-        format!("keenable {}", env!("CARGO_PKG_VERSION"))
+        format!("keenable {}, the latest version", env!("CARGO_PKG_VERSION"))
     );
     assert_eq!(
         check(&report, "api_url")["message"],
@@ -203,7 +203,8 @@ async fn healthy_setup_passes_every_check() {
         "✓  Proxy: None (direct connection)",
         "✓  API reachable:",
         "✓  API key: Logged in to Example Inc",
-        "✓  Daemon: Not running",
+        // "Not running" on Linux; "Not used" where no daemon runs.
+        "✓  Daemon: ",
         "✓  MCP clients: No supported clients detected",
         "All checks passed",
     ] {
@@ -358,9 +359,7 @@ async fn production_key_is_never_sent_to_an_override() {
     assert_eq!(key["status"], "warn");
     assert_eq!(
         key["message"],
-        format!(
-            "The stored API key was saved for https://api.keenable.ai and is not sent to {base}"
-        )
+        format!("API keys are saved for https://api.keenable.ai only, and are not sent to {base}")
     );
     assert!(key["fix"].as_str().unwrap().contains("KEENABLE_API_URL"));
     assert!(
@@ -418,7 +417,7 @@ async fn mcp_clients_are_read_and_never_written() {
     std::fs::create_dir_all(home.join(".cursor")).unwrap();
     let cursor = json!({"mcpServers": {
         "keenable": {"url": "https://api.keenable.ai/mcp", "type": "streamable-http"},
-        "keenable-old": {"url": "https://api.keenable.ai/mcp"},
+        "keenable-\u{1b}[31mold": {"url": "https://api.keenable.ai/mcp"},
         "tavily": {"command": "npx"}
     }})
     .to_string();
@@ -433,7 +432,14 @@ async fn mcp_clients_are_read_and_never_written() {
     let report = json_out(&out);
     let clients = check(&report, "mcp_clients");
     assert_eq!(clients["status"], "warn");
-    assert_eq!(clients["fix"], "Run `keenable configure-mcp --all`");
+    // configure-mcp won't rewrite the broken Codex file: fixing it comes first.
+    assert_eq!(
+        clients["fix"],
+        format!(
+            "Fix or remove {}, then run `keenable configure-mcp --all`",
+            home.join(".codex/config.toml").display()
+        )
+    );
     let by_name = |name: &str| {
         clients["clients"]
             .as_array()
@@ -449,7 +455,7 @@ async fn mcp_clients_are_read_and_never_written() {
     assert_eq!(
         c["issues"],
         json!([
-            "Duplicate entries: keenable-old",
+            "Duplicate entries: keenable-\u{1b}[31mold",
             "Other search MCPs found: tavily"
         ])
     );
@@ -475,10 +481,95 @@ async fn mcp_clients_are_read_and_never_written() {
     let out = keenable(&home, &base, &["doctor"], None).await;
     let stderr = text(&out.stderr);
     assert!(stderr.contains("⚠  MCP clients:"), "{stderr}");
+    // An entry name can't drive the terminal.
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
     assert!(
-        stderr.contains("Cursor: Duplicate entries: keenable-old"),
+        stderr.contains("Cursor: Duplicate entries: keenable- [31mold"),
         "{stderr}"
     );
     assert!(stderr.contains("Devin Desktop: not configured"), "{stderr}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn blank_api_key_flag_is_a_failed_check_not_an_early_exit() {
+    let (port, log) = spawn_stub(ok_routes()).await;
+    let base = format!("http://127.0.0.1:{port}");
+    let home = temp_home("blankflag");
+    let out = keenable(&home, &base, &["doctor", "--json", "--api-key", ""], None).await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let report = json_out(&out);
+    assert_eq!(report["ok"], false);
+    let key = check(&report, "api_key");
+    assert_eq!(key["status"], "fail", "{report}");
+    assert!(
+        key["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Empty API key"),
+        "{report}"
+    );
+    // The other checks still ran; no key was sent anywhere.
+    assert_eq!(status_of(&report, "api_reachable"), "ok");
+    assert!(seen(&log).iter().all(|(_, _, key)| key.is_none()));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn unreadable_config_fails_the_key_check() {
+    let (port, log) = spawn_stub(ok_routes()).await;
+    let base = format!("http://127.0.0.1:{port}");
+    let home = temp_home("badconfig");
+    std::fs::write(home.join(".keenable/config.json"), r#"{"api_key": "keen_"#).unwrap();
+    let out = keenable(&home, &base, &["doctor", "--json"], None).await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let report = json_out(&out);
+    let key = check(&report, "api_key");
+    assert_eq!(key["status"], "fail", "{report}");
+    assert!(
+        key["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Could not read the config"),
+        "{report}"
+    );
+    assert!(
+        key["fix"].as_str().unwrap().contains("Fix the file"),
+        "{report}"
+    );
+    assert!(seen(&log).iter().all(|(_, _, key)| key.is_none()));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn an_unknown_latest_version_warns_and_writes_nothing() {
+    // No update cache, GitHub unreachable (a proxy nothing listens on), an
+    // invalid KEENABLE_API_URL and -v: still a full report, and doctor
+    // writes no cache file.
+    let home = common::temp_dir("doctor", "nocache");
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let out = keenable_with(
+        &home,
+        "http://example.com",
+        &["-v", "doctor", "--json"],
+        None,
+        &[("HTTPS_PROXY", &proxy)],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let report = json_out(&out);
+    assert_eq!(status_of(&report, "api_url"), "fail");
+    let version = check(&report, "cli_version");
+    assert_eq!(version["status"], "warn", "{report}");
+    assert!(
+        version["message"]
+            .as_str()
+            .unwrap()
+            .contains("couldn't check for a newer version"),
+        "{report}"
+    );
+    assert!(!home.join(".keenable").exists());
     std::fs::remove_dir_all(&home).ok();
 }

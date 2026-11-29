@@ -51,9 +51,10 @@ pub struct ProductStatus {
     /// configure would strip it.
     pub entry_key_without_login: bool,
     pub uses_legacy_npx: bool,
-    /// A keyless entry whose URL differs from the one configure would write
-    /// now (keyless Codex moved from /mcp to /mcp-public).
-    pub outdated_keyless_url: bool,
+    /// An entry whose URL differs from the one configure would write now
+    /// for its key (keyless Codex moved from /mcp to /mcp-public), or that
+    /// has none.
+    pub outdated_url: bool,
     pub standard_tools_disabled: bool,
     /// Denies exist in ~/.claude.json but not in ~/.claude/settings.json.
     pub has_legacy_deny_only: bool,
@@ -87,12 +88,10 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
 
     let uses_legacy_npx = existing.as_ref().and_then(|e| e["command"].as_str()) == Some("npx");
 
-    let outdated_keyless_url = !uses_legacy_npx
-        && existing_key.is_none()
-        && desired_key.is_none()
-        && existing
-            .as_ref()
-            .is_some_and(|e| extract_url(e) != extract_url(&build_keenable_entry(ide, None)));
+    let outdated_url = !uses_legacy_npx
+        && existing.as_ref().is_some_and(|e| {
+            extract_url(e) != extract_url(&build_keenable_entry(ide, existing_key.as_deref()))
+        });
 
     let (standard_tools_disabled, has_legacy_deny_only) = if ide.has_standard_tools {
         if ide.flag == "opencode" {
@@ -210,7 +209,7 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
         missing_api_key,
         entry_key_without_login,
         uses_legacy_npx,
-        outdated_keyless_url,
+        outdated_url,
         standard_tools_disabled,
         has_legacy_deny_only,
         duplicate_entries,
@@ -276,11 +275,17 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool) {
         show_configure_status(&detected, &not_detected, api_key.as_deref());
         if verify {
             eprintln!();
-            // Nothing was rewritten, so clients configured earlier still
-            // send the stored production key: verify with it, even when the
-            // pre-flight found it rejected (it then fails with the
-            // `keenable login` hint instead of passing keylessly).
-            exit_unless_verified(stored.as_deref()).await;
+            // Nothing was rewritten: verify with the keys the configured
+            // clients hold, even one the pre-flight found rejected (it then
+            // fails with the `keenable login` hint instead of passing
+            // keylessly). No client configured: the stored production key,
+            // the one configure-mcp would give them.
+            let held = keys_held_by_clients(&detected);
+            if held.is_empty() {
+                exit_unless_verified(&[(stored, Vec::new())]).await;
+            } else {
+                exit_unless_verified(&held).await;
+            }
         }
     } else {
         let is_all = selected_flags.contains(&"all".to_string());
@@ -335,7 +340,7 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool) {
             std::process::exit(1);
         }
         if verify {
-            exit_unless_verified(api_key.as_deref()).await;
+            exit_unless_verified(&[(api_key, Vec::new())]).await;
         }
     }
 
@@ -397,24 +402,53 @@ async fn verify_search(api_key: Option<&str>) -> Result<(), Box<crate::api::ApiE
     }
 }
 
-/// `configure-mcp --verify`: run the verify search with `api_key` (after
-/// configuring, the key the clients were just given; in status mode, the
-/// stored production key the clients may still hold) and print
-/// `Verify: search ok (87 ms)`, or the failure with its fix and exit 1.
-async fn exit_unless_verified(api_key: Option<&str>) {
-    let started = std::time::Instant::now();
-    match verify_search(api_key).await {
-        Ok(()) => ui::success(&format!(
-            "Verify: search ok ({} ms)",
-            started.elapsed().as_millis()
-        )),
-        Err(err) => {
-            ui::error(&format!("Verify: search failed: {}", err.display()));
-            let hint = err.hint(api_key.is_some());
-            crate::commands::search::print_error_hints(&err, hint.as_deref(), false);
-            eprintln!();
-            std::process::exit(1);
+/// Each distinct key (None: keyless) the configured clients among
+/// `detected` send, with the names of the clients that send it.
+fn keys_held_by_clients(detected: &[&IDEDef]) -> Vec<(Option<String>, Vec<&'static str>)> {
+    let mut held: Vec<(Option<String>, Vec<&'static str>)> = Vec::new();
+    for ide in detected {
+        let config = read_config_lenient(&ide.config_path);
+        let Some(entry) = config.pointer(&format!("/{}/{}", ide.servers_key, ENTRY_NAME)) else {
+            continue;
+        };
+        let key = extract_entry_api_key(entry);
+        match held.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, names)) => names.push(ide.name),
+            None => held.push((key, vec![ide.name])),
         }
+    }
+    held
+}
+
+/// `configure-mcp --verify`: one verify search per key (after configuring,
+/// the key the clients were just given; in status mode, each key the
+/// clients hold, labeled with their names; keys are never shown). Prints
+/// `Verify: search ok (87 ms)` or the failure with its fix; exits 1 when
+/// any search failed.
+async fn exit_unless_verified(keys: &[(Option<String>, Vec<&'static str>)]) {
+    let mut failed = false;
+    for (api_key, clients) in keys {
+        let label = if clients.is_empty() {
+            "Verify".to_string()
+        } else {
+            format!("Verify ({})", clients.join(", "))
+        };
+        let started = std::time::Instant::now();
+        match verify_search(api_key.as_deref()).await {
+            Ok(()) => ui::success(&format!(
+                "{label}: search ok ({} ms)",
+                started.elapsed().as_millis()
+            )),
+            Err(err) => {
+                ui::error(&format!("{label}: search failed: {}", err.display()));
+                crate::commands::search::print_error_hints(&err, api_key.is_some());
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        eprintln!();
+        std::process::exit(1);
     }
 }
 
@@ -735,7 +769,7 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
             || status.missing_api_key
             || status.entry_key_without_login
             || status.uses_legacy_npx
-            || status.outdated_keyless_url
+            || status.outdated_url
             || !status.duplicate_entries.is_empty()
             || !status.conflicting_mcps.is_empty()
             || (ide.has_standard_tools && !status.standard_tools_disabled)
@@ -793,7 +827,7 @@ fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
             CONFIGURE_CMD
         ));
     }
-    if status.outdated_keyless_url {
+    if status.outdated_url {
         issues.push(format!(
             "Points at an older endpoint. Re-run {} to update it",
             CONFIGURE_CMD
@@ -852,6 +886,10 @@ pub struct ClientReport {
     /// The same issues `configure-mcp` lists in status mode, plus a config
     /// file that can't be read.
     pub issues: Vec<String>,
+    /// The config file, when it can't be read or parsed: `configure-mcp`
+    /// refuses to rewrite it, so it has to be fixed first.
+    #[serde(skip)]
+    pub unreadable: Option<std::path::PathBuf>,
 }
 
 /// Every detected client with its Keenable status, read-only: the same
@@ -863,13 +901,16 @@ pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
         .filter(|ide| is_detected(ide))
         .map(|ide| {
             let mut issues = Vec::new();
+            let mut unreadable = None;
             // An unreadable file reads as empty, as for configure-mcp's
-            // status; say why it looks unconfigured.
+            // status; say why it looks unconfigured. (`read_config`'s error
+            // never quotes the file, which may hold a key.)
             let config = read_config(&ide.config_path).unwrap_or_else(|e| {
                 issues.push(ui::one_line(&format!(
                     "Can't read {}: {e}",
                     ide.config_path.display()
                 )));
+                unreadable = Some(ide.config_path.clone());
                 json!({})
             });
             let status = product_status_of(ide, &config, api_key);
@@ -881,6 +922,7 @@ pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
                 flag: ide.flag,
                 configured: status.has_entry,
                 issues,
+                unreadable,
             }
         })
         .collect()

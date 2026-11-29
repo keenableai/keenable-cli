@@ -1,10 +1,12 @@
-//! `KEENABLE_API_URL` end to end: the built binary against a loopback stub
-//! API. No request leaves the machine.
+//! `KEENABLE_API_URL` end to end, and `-` reading the search query or fetch
+//! URLs from stdin: the built binary against a loopback stub API. No request
+//! leaves the machine.
 
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Output, Stdio};
 use std::sync::{Arc, Mutex};
 
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -14,6 +16,7 @@ struct Seen {
     method: String,
     path: String,
     api_key: Option<String>,
+    body: Value,
 }
 
 type Log = Arc<Mutex<Vec<Seen>>>;
@@ -59,10 +62,14 @@ async fn serve(stream: TcpStream, seen: Log) -> std::io::Result<()> {
     }
     let mut body = vec![0; content_length];
     stream.read_exact(&mut body).await?;
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
 
     // A fetch of `https://fail.example/` answers with one read page and that
     // URL as a failed page.
-    let payload = if String::from_utf8_lossy(&body).contains("https://fail.example/") {
+    let fails = body["urls"]
+        .as_array()
+        .is_some_and(|urls| urls.iter().any(|u| u == "https://fail.example/"));
+    let payload = if fails {
         r#"{"results":[{"url":"https://example.org/","title":"stub"},{"url":"https://fail.example/","error":{"status":404,"error":"Target failed","type":"target_error","code":"target_http_error","message":"The site answered 404 for /private-detail"}}]}"#.to_string()
     } else {
         format!(r#"{{"results":[{{"url":"https://stub.example{path}","title":"stub"}}]}}"#)
@@ -76,6 +83,7 @@ async fn serve(stream: TcpStream, seen: Log) -> std::io::Result<()> {
         method,
         path,
         api_key,
+        body,
     });
     if let Some(location) = redirect {
         let response = format!(
@@ -124,13 +132,14 @@ fn temp_home(name: &str) -> PathBuf {
     dir
 }
 
-async fn keenable(home: &Path, api_url: &str, args: &[&str]) -> Output {
+/// The binary with a test home and base, and no key or proxy from the
+/// environment.
+fn command(home: &Path, api_url: &str, args: &[&str]) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
     cmd.args(args)
         .env("KEENABLE_HOME", home)
         .env("KEENABLE_API_URL", api_url)
-        .env("KEENABLE_APP_TITLE", "keenable-cli-test")
-        .stdin(std::process::Stdio::null());
+        .env("KEENABLE_APP_TITLE", "keenable-cli-test");
     for var in [
         "KEENABLE_API_KEY",
         "HTTPS_PROXY",
@@ -142,7 +151,30 @@ async fn keenable(home: &Path, api_url: &str, args: &[&str]) -> Output {
     ] {
         cmd.env_remove(var);
     }
+    cmd
+}
+
+async fn keenable(home: &Path, api_url: &str, args: &[&str]) -> Output {
+    let mut cmd = command(home, api_url, args);
+    cmd.stdin(Stdio::null());
     tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
+        .await
+        .expect("keenable timed out")
+        .unwrap()
+}
+
+/// Run the binary with `input` piped to stdin.
+async fn keenable_with_input(home: &Path, api_url: &str, args: &[&str], input: &str) -> Output {
+    let mut cmd = command(home, api_url, args);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // The CLI may exit before reading stdin (a usage error): ignore EPIPE.
+    let _ = stdin.write_all(input.as_bytes()).await;
+    drop(stdin);
+    tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output())
         .await
         .expect("keenable timed out")
         .unwrap()
@@ -666,23 +698,8 @@ async fn closed_port() -> u16 {
 }
 
 async fn keenable_with_env(home: &Path, api_url: &str, args: &[&str], key_env: &str) -> Output {
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
-    cmd.args(args)
-        .env("KEENABLE_HOME", home)
-        .env("KEENABLE_API_URL", api_url)
-        .env("KEENABLE_APP_TITLE", "keenable-cli-test")
-        .env("KEENABLE_API_KEY", key_env)
-        .stdin(std::process::Stdio::null());
-    for var in [
-        "HTTPS_PROXY",
-        "https_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-    ] {
-        cmd.env_remove(var);
-    }
+    let mut cmd = command(home, api_url, args);
+    cmd.env("KEENABLE_API_KEY", key_env).stdin(Stdio::null());
     tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
         .await
         .expect("keenable timed out")
@@ -933,6 +950,92 @@ async fn json_errors_carry_the_yaml_keys() {
 }
 
 #[tokio::test]
+async fn search_dash_sends_the_stdin_query_in_the_body() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("stdin-search");
+    let out = keenable_with_input(
+        &home,
+        &format!("http://127.0.0.1:{port}"),
+        &["search", "-", "--api-key", "keen_test"],
+        "  rust\r\n\n async runtime  \n",
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("title: stub"));
+
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(seen[0].path, "/v1/search");
+    assert_eq!(seen[0].body["query"], "rust async runtime");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn fetch_dash_posts_every_stdin_url_in_one_call() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("stdin-fetch");
+    let out = keenable_with_input(
+        &home,
+        &format!("http://127.0.0.1:{port}"),
+        &[
+            "fetch",
+            "https://first.example",
+            "-",
+            "https://last.example",
+            "--api-key",
+            "keen_test",
+        ],
+        "# reading list\nhttps://a.example\r\n\n  https://b.example  \n",
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("title: stub"));
+
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(seen[0].path, "/v1/fetch");
+    assert_eq!(
+        seen[0].body["urls"],
+        json!([
+            "https://first.example",
+            "https://a.example",
+            "https://b.example",
+            "https://last.example"
+        ])
+    );
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn keyless_fetch_dash_takes_one_url() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("stdin-keyless");
+    let base = format!("http://127.0.0.1:{port}");
+    // -v goes direct, so no daemon is left behind.
+    let out = keenable_with_input(&home, &base, &["fetch", "-", "-v"], "https://a.example\n").await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+
+    // Two URLs after expansion: the keyless one-URL rule applies.
+    let out = keenable_with_input(
+        &home,
+        &base,
+        &["fetch", "-", "-v"],
+        "https://a.example\nhttps://b.example\n",
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("error: API key required"));
+
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].path, "/v1/fetch/public");
+    assert_eq!(seen[0].body["urls"], json!(["https://a.example"]));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
 async fn pretty_failed_page_names_the_code_on_stdout_and_the_message_on_stderr() {
     let (port, _log) = spawn_stub().await;
     let home = temp_home("pretty-failed-page");
@@ -958,5 +1061,41 @@ async fn pretty_failed_page_names_the_code_on_stdout_and_the_message_on_stderr()
     // The server's message is a diagnostic: stderr only, never in `-p > file`.
     assert!(!stdout.contains("private-detail"), "{stdout}");
     assert!(stderr.contains("private-detail"), "{stderr}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn bad_stdin_input_is_a_usage_error_before_any_request() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("stdin-usage");
+    let base = format!("http://127.0.0.1:{port}");
+    let lines = |n: usize| -> String {
+        (0..n)
+            .map(|i| format!("https://example.com/{i}\n"))
+            .collect()
+    };
+    let (twenty, too_many) = (lines(20), lines(21));
+    let cases: &[(&[&str], &str, &str)] = &[
+        (
+            &["search", "-"],
+            " \n\t\n",
+            "pipe in a non-empty query or pass it as an argument",
+        ),
+        (&["fetch", "-"], "\n# nothing\n", "no URLs to fetch"),
+        (&["fetch", "-", "-"], "https://a.example\n", "only once"),
+        (&["fetch", "-"], &too_many, "at most 20"),
+        (&["fetch", "https://a.example", "-"], &twenty, "at most 20"),
+    ];
+    for (args, input, expected) in cases {
+        let mut args = args.to_vec();
+        args.extend(["--api-key", "keen_test"]);
+        let out = keenable_with_input(&home, &base, &args, input).await;
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        assert!(stderr.contains("Usage:"), "{args:?}: {stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}: {}", text(&out.stdout));
+    }
+    assert!(log.lock().unwrap().is_empty());
     std::fs::remove_dir_all(&home).ok();
 }

@@ -7,6 +7,7 @@
 
 use serde_json::Value;
 
+use crate::filter::{self, Shape};
 use crate::ui;
 
 /// How a command prints its result and its errors.
@@ -22,16 +23,6 @@ pub enum Output {
 }
 
 impl Output {
-    /// The mode the `-p` and `--json` flags ask for. clap rejects both at
-    /// once; were both set anyway, pretty wins.
-    pub fn from_flags(pretty: bool, json: bool) -> Self {
-        match (pretty, json) {
-            (true, _) => Self::Pretty,
-            (false, true) => Self::Json,
-            (false, false) => Self::Yaml,
-        }
-    }
-
     /// Pretty output for people.
     pub fn is_human(self) -> bool {
         self == Self::Pretty
@@ -43,11 +34,14 @@ impl Output {
     }
 
     /// `data` as machine text, ending in a newline: compact JSON in JSON
-    /// mode, YAML otherwise (pretty mode never prints machine output; it
-    /// falls back to YAML rather than printing nothing).
+    /// mode, YAML otherwise.
     pub fn render(self, data: &Value) -> String {
         match self {
-            Self::Json => format!("{}\n", serde_json::to_string(data).unwrap_or_default()),
+            Self::Json => {
+                let mut text = one_line_json(&serde_json::to_string(data).unwrap_or_default());
+                text.push('\n');
+                text
+            }
             Self::Yaml | Self::Pretty => match serde_yaml::to_string(data) {
                 Ok(yaml) => yaml,
                 Err(_) => format!(
@@ -59,10 +53,34 @@ impl Output {
     }
 }
 
+/// `json` with U+0085, U+2028 and U+2029 escaped. serde_json writes them
+/// raw inside strings (from page text), and readers that split on Unicode
+/// line breaks (Python's `splitlines`) would see several lines. They can
+/// only occur inside JSON strings, so the escapes are exact.
+pub(crate) fn one_line_json(json: &str) -> String {
+    if !json.contains(['\u{85}', '\u{2028}', '\u{2029}']) {
+        return json.to_string();
+    }
+    json.replace('\u{85}', "\\u0085")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
 /// Print `data` on stdout in the machine format of `output` (YAML or
 /// JSON), through `ui::stdout` so a closed reader is not an error.
 pub fn print_machine(data: &Value, output: Output) {
     ui::stdout(&output.render(data));
+}
+
+/// Print a successful answer in the machine format of `output`, with
+/// `--fields` / `--jq` applied when given (both imply JSON). `shape` says
+/// where the answer's result items are. Errors never come here: they go
+/// through `print_machine` unfiltered.
+pub fn print_result(data: &Value, output: Output, shape: Shape) {
+    match filter::installed() {
+        Some(selection) if output == Output::Json => filter::print(data, shape, selection),
+        _ => print_machine(data, output),
+    }
 }
 
 #[cfg(test)]
@@ -111,10 +129,18 @@ mod tests {
     }
 
     #[test]
-    fn flags_pick_the_mode() {
-        assert_eq!(Output::from_flags(false, false), Output::Yaml);
-        assert_eq!(Output::from_flags(false, true), Output::Json);
-        assert_eq!(Output::from_flags(true, false), Output::Pretty);
+    fn json_escapes_unicode_line_breaks() {
+        let data = json!({"content": "a\u{2028}b\u{2029}c\u{85}d\ne"});
+        let text = Output::Json.render(&data);
+        assert_eq!(text, "{\"content\":\"a\\u2028b\\u2029c\\u0085d\\ne\"}\n");
+        assert_eq!(text.lines().count(), 1);
+        assert!(!text.contains(['\u{85}', '\u{2028}', '\u{2029}']));
+        let back: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, data);
+    }
+
+    #[test]
+    fn only_pretty_is_human() {
         assert!(Output::Pretty.is_human());
         assert!(Output::Yaml.is_machine() && Output::Json.is_machine());
     }

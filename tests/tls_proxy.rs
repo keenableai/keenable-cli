@@ -6,64 +6,19 @@
 //! host signed by a throwaway CA, and returns a canned search response. No
 //! request leaves the machine.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::{Arc, Mutex};
 
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use common::{mitm, seed_update_cache};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
-use tokio_rustls::rustls::ServerConfig;
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-
-mod common;
-use common::seed_update_cache;
 
 const API_HOST: &str = "api.keenable.ai";
 const CANNED_RESULT_URL: &str = "https://intercepted.example/ok";
-
-struct Mitm {
-    ca_pem: String,
-    acceptor: TlsAcceptor,
-}
-
-fn mitm() -> Mitm {
-    let ca_key = KeyPair::generate().unwrap();
-    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    ca_params
-        .distinguished_name
-        .push(DnType::CommonName, "keenable-cli test MITM CA");
-    ca_params.key_usages = vec![
-        KeyUsagePurpose::KeyCertSign,
-        KeyUsagePurpose::CrlSign,
-        KeyUsagePurpose::DigitalSignature,
-    ];
-    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-    let issuer = Issuer::new(ca_params, ca_key);
-
-    let leaf_key = KeyPair::generate().unwrap();
-    let leaf_params = CertificateParams::new(vec![API_HOST.to_string()]).unwrap();
-    let leaf_cert = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
-
-    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
-    let config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![
-                CertificateDer::from(leaf_cert.der().to_vec()),
-                CertificateDer::from(ca_cert.der().to_vec()),
-            ],
-            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
-        )
-        .unwrap();
-
-    Mitm {
-        ca_pem: ca_cert.pem(),
-        acceptor: TlsAcceptor::from(Arc::new(config)),
-    }
-}
 
 /// CONNECT targets the proxy has seen, e.g. `api.github.com:443`.
 type Tunnels = Arc<Mutex<Vec<String>>>;
@@ -180,17 +135,7 @@ async fn handle_tunnel(
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "keenable-tls-{}-{}-{}",
-        name,
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    common::temp_dir("tls", name)
 }
 
 /// Run `keenable search` through the proxy. `--api-key` takes the direct
@@ -247,7 +192,7 @@ async fn keenable_via_proxy(
 
 #[tokio::test]
 async fn trusts_proxy_ca_from_ssl_cert_file() {
-    let mitm = mitm();
+    let mitm = mitm(API_HOST);
     let (proxy, _) = spawn_proxy(mitm.acceptor).await;
     let dir = temp_dir("trusted");
     let ca_file = dir.join("proxy-ca.pem");
@@ -267,7 +212,7 @@ async fn trusts_proxy_ca_from_ssl_cert_file() {
 
 #[tokio::test]
 async fn rejects_proxy_ca_that_is_not_trusted() {
-    let mitm = mitm();
+    let mitm = mitm(API_HOST);
     let (proxy, _) = spawn_proxy(mitm.acceptor).await;
     let dir = temp_dir("untrusted");
 
@@ -275,7 +220,7 @@ async fn rejects_proxy_ca_that_is_not_trusted() {
     // host's trust store (SSL_CERT_FILE replaces it); only the bundled roots
     // and that unrelated CA remain, and neither signed the proxy's cert.
     let other_ca = dir.join("other-ca.pem");
-    std::fs::write(&other_ca, self::mitm().ca_pem).unwrap();
+    std::fs::write(&other_ca, self::mitm(API_HOST).ca_pem).unwrap();
 
     let out = search_via_proxy(&proxy, &dir, Some(&other_ca), &[]).await;
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -291,7 +236,7 @@ async fn rejects_proxy_ca_that_is_not_trusted() {
 
 #[tokio::test]
 async fn corrupt_ssl_cert_file_is_a_clear_error() {
-    let mitm = mitm();
+    let mitm = mitm(API_HOST);
     let (proxy, tunnels) = spawn_proxy(mitm.acceptor).await;
     let dir = temp_dir("corrupt");
 
@@ -331,7 +276,7 @@ async fn corrupt_ssl_cert_file_is_a_clear_error() {
 /// proxy's canned answer for api.keenable.ai), whatever else it does.
 #[tokio::test]
 async fn configure_mcp_verify_searches_production() {
-    let mitm = mitm();
+    let mitm = mitm(API_HOST);
     let (proxy, tunnels) = spawn_proxy(mitm.acceptor).await;
     let dir = temp_dir("verify-ok");
     seed_update_cache(&dir);
@@ -375,13 +320,13 @@ async fn configure_mcp_verify_searches_production() {
 /// A failed verify search makes configure-mcp exit 1, after configuring.
 #[tokio::test]
 async fn configure_mcp_verify_failure_exits_1() {
-    let mitm = mitm();
+    let mitm = mitm(API_HOST);
     let (proxy, _) = spawn_proxy(mitm.acceptor).await;
     let dir = temp_dir("verify-fail");
     seed_update_cache(&dir);
     // Trust only an unrelated CA: the proxy's certificate is rejected.
     let other_ca = dir.join("other-ca.pem");
-    std::fs::write(&other_ca, self::mitm().ca_pem).unwrap();
+    std::fs::write(&other_ca, self::mitm(API_HOST).ca_pem).unwrap();
     std::fs::create_dir_all(dir.join(".cursor")).unwrap();
 
     let out = keenable_via_proxy(
@@ -412,7 +357,7 @@ async fn configure_mcp_verify_failure_exits_1() {
 /// passing with a keyless search.
 #[tokio::test]
 async fn configure_mcp_verify_alone_fails_on_a_rejected_stored_key() {
-    let mitm = mitm();
+    let mitm = mitm(API_HOST);
     let (proxy, _, requests) = spawn_proxy_with(mitm.acceptor, true).await;
     let dir = temp_dir("verify-revoked");
     seed_update_cache(&dir);
@@ -443,6 +388,65 @@ async fn configure_mcp_verify_alone_fails_on_a_rejected_stored_key() {
             Some("keen_revoked".to_string())
         )),
         "verify searched with the stored key: {requests:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `configure-mcp --verify` alone verifies what each configured client
+/// sends, not the CLI's own key: here Cursor holds a key the server rejects
+/// and Devin Desktop is keyless, with no key stored. Each key is verified
+/// once, labeled with its clients, and the rejected one fails.
+#[tokio::test]
+async fn configure_mcp_verify_alone_checks_each_clients_key() {
+    let mitm = mitm(API_HOST);
+    let (proxy, _, requests) = spawn_proxy_with(mitm.acceptor, true).await;
+    let dir = temp_dir("verify-clients");
+    seed_update_cache(&dir);
+    let ca_file = dir.join("proxy-ca.pem");
+    std::fs::write(&ca_file, &mitm.ca_pem).unwrap();
+    std::fs::create_dir_all(dir.join(".cursor")).unwrap();
+    std::fs::write(
+        dir.join(".cursor/mcp.json"),
+        r#"{"mcpServers":{"keenable":{"url":"https://api.keenable.ai/mcp","headers":{"X-API-Key":"keen_client_revoked"}}}}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join(".config/devin")).unwrap();
+    std::fs::write(
+        dir.join(".config/devin/mcp_config.json"),
+        r#"{"mcpServers":{"keenable":{"url":"https://api.keenable.ai/mcp-public"}}}"#,
+    )
+    .unwrap();
+
+    let out =
+        keenable_via_proxy(&proxy, &dir, Some(&ca_file), &["configure-mcp", "--verify"]).await;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("Verify (Cursor): search failed"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("Verify (Devin Desktop): search ok"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("keen_client_revoked"), "stderr: {stderr}");
+    let searches: Vec<_> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(line, _)| line.starts_with("POST /v1/search"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        searches,
+        [
+            (
+                "POST /v1/search".to_string(),
+                Some("keen_client_revoked".to_string())
+            ),
+            ("POST /v1/search/public".to_string(), None),
+        ],
+        "one search per client key"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

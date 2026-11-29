@@ -160,8 +160,10 @@ pub fn read_config(path: &PathBuf) -> Result<Value, String> {
     }
     let content = fs::read_to_string(path).map_err(|e| format!("cannot read: {}", e))?;
     let value: Value = if is_toml(path) {
+        // Not the parser's Display: it quotes the offending line, which
+        // can be the one holding the API key.
         let toml_val: toml::Value =
-            toml::from_str(&content).map_err(|e| format!("invalid TOML: {}", e))?;
+            toml::from_str(&content).map_err(|e| toml_error(&content, &e))?;
         serde_json::to_value(&toml_val).map_err(|e| format!("invalid TOML: {}", e))?
     } else {
         serde_json::from_str(&content).map_err(|e| format!("invalid JSON: {}", e))?
@@ -170,6 +172,19 @@ pub fn read_config(path: &PathBuf) -> Result<Value, String> {
         return Err("root is not an object".to_string());
     }
     Ok(value)
+}
+
+/// A TOML parse error without the source text: the message and the line.
+fn toml_error(content: &str, e: &toml::de::Error) -> String {
+    let message = e.message().trim_end_matches('\n');
+    match e.span() {
+        Some(span) => {
+            let before = content.get(..span.start).unwrap_or(content);
+            let line = before.matches('\n').count() + 1;
+            format!("invalid TOML at line {line}: {message}")
+        }
+        None => format!("invalid TOML: {message}"),
+    }
 }
 
 /// Lenient read for status display only — invalid configs read as empty.
@@ -412,6 +427,24 @@ pub fn extract_entry_api_key(entry: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_toml_parse_error_never_quotes_the_file() {
+        let path = std::env::temp_dir().join(format!(
+            "keenable-ide-toml-{}-{:?}.toml",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::write(
+            &path,
+            "[mcp_servers.keenable]\nurl = \"u\"\n[mcp_servers.keenable.http_headers]\nX-API-Key = keen_SENTINEL123\"\n",
+        )
+        .unwrap();
+        let err = read_config(&path).unwrap_err();
+        fs::remove_file(&path).ok();
+        assert!(err.starts_with("invalid TOML at line 4: "), "{err}");
+        assert!(!err.contains("SENTINEL"), "{err}");
+    }
 
     fn ide(flag: &str) -> IDEDef {
         all_ides().into_iter().find(|i| i.flag == flag).unwrap()

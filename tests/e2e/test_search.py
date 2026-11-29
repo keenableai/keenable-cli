@@ -165,23 +165,12 @@ def test_no_mode_flag_uses_server_default(kn):
 
 @pytest.mark.offline
 def test_invalid_mode(kn):
-    # Refused before any request, so no key is needed.
+    # A usage error before any request, so no key is needed.
     res = kn("search", "x", "--mode", "bogus", key=False)
-    assert res.code == 1
-    assert 'Invalid mode "bogus". Must be "realtime" or "pro".' in res.err
-
-
-@pytest.mark.offline
-def test_invalid_mode_in_json_and_yaml(kn):
-    # Scripts get the error object on stdout, like any other error.
-    yaml_res = kn("search", "x", "--mode", "bogus", key=False)
-    json_res = kn("search", "x", "--mode", "bogus", "--json", key=False)
-    assert yaml_res.code == json_res.code == 1
-    data = json_res.json()
-    assert data["error"] == 'Invalid mode "bogus". Must be "realtime" or "pro".'
-    assert "--mode realtime" in data["hint"]
-    assert data == yaml_res.yaml()
-    assert json_res.err.startswith("error: Invalid mode")
+    assert res.code == 2
+    assert res.out == ""
+    assert "invalid value 'bogus' for '--mode <MODE>'" in res.err
+    assert "[possible values: realtime, pro]" in res.err
 
 
 def test_mode_standard_legacy_alias(kn):
@@ -412,12 +401,14 @@ def test_missing_query_arg(kn):
     assert "<QUERY>" in res.err
 
 
-def test_empty_query(kn):
-    res = kn("search", "")
-    assert res.code == 8
-    data = res.yaml()
-    assert data["error"] == "Missing required parameter"
-    assert '"query" is required' in data["message"]
+@pytest.mark.offline
+@pytest.mark.parametrize("query", ["", "   ", "\t\n"])
+def test_empty_query_is_a_usage_error(kn_fresh, query):
+    # Refused before any request, even with a bad KEENABLE_API_URL.
+    res = kn_fresh("search", query, key=False, env={"KEENABLE_API_URL": "not a url"})
+    assert res.code == 2, res.err
+    assert "the search query is empty" in res.err
+    assert res.out == ""
 
 
 def test_invalid_api_key(kn):

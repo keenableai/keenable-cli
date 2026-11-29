@@ -1,10 +1,10 @@
 //! `keenable doctor`: local and remote health checks in one run, each
 //! reported as `{name, status: ok|warn|fail, message, fix?}`.
 //!
-//! Read-only: it starts, stops and rewrites nothing (the daemon is only
-//! asked for its identity, client configs are only read). Remote calls go
-//! direct with a short timeout, and the stored key is sent only to the API
-//! base it was saved for, like search and fetch.
+//! Read-only: it starts, stops and writes nothing (the daemon is only asked
+//! for its identity, client configs and the update-check cache are only
+//! read). Remote calls go direct with a short timeout, and the stored key is
+//! sent only to the API base it was saved for, like search and fetch.
 
 use std::time::{Duration, Instant};
 
@@ -14,9 +14,11 @@ use serde_json::{Value, json};
 
 use crate::api::{self, ApiError, exit_code};
 use crate::commands::mcp_common::{ClientReport, client_reports};
-use crate::commands::search::{key_override_or_exit, stored_key_not_used};
-use crate::commands::status::{KeySource, Resolved, logged_in_line, mask_key, resolve};
-use crate::config::{self, StoredKey};
+use crate::commands::search::key_override_checked;
+use crate::commands::status::{
+    KeySource, Resolved, fetch_user, logged_in_line, mask_key, other_base_hint, resolve_key,
+};
+use crate::config;
 use crate::constants::{API_URL_ENV, DEFAULT_API_BASE_URL};
 use crate::daemon::{DaemonIdentity, DaemonProbe};
 use crate::net::{self, ProxyInfo};
@@ -122,9 +124,10 @@ pub(crate) fn report_json(checks: &[Check]) -> Value {
 
 // ── The checks (pure parts first, for unit tests) ───────────────────
 
-fn cli_version_check(current: &str, newer: Option<&str>, update_hint: &str) -> Check {
-    match newer {
-        Some(latest) => Check::warn(
+/// `latest` is the latest released version, or why it is unknown.
+fn cli_version_check(current: &str, latest: Result<&str, &ApiError>, update_hint: &str) -> Check {
+    match latest {
+        Ok(latest) if update::is_newer(latest, current) => Check::warn(
             CheckName::CliVersion,
             format!(
                 "keenable {current}; a newer version ({}) is available",
@@ -132,7 +135,18 @@ fn cli_version_check(current: &str, newer: Option<&str>, update_hint: &str) -> C
             ),
             Some(format!("Run `{update_hint}`")),
         ),
-        None => Check::ok(CheckName::CliVersion, format!("keenable {current}")),
+        Ok(_) => Check::ok(
+            CheckName::CliVersion,
+            format!("keenable {current}, the latest version"),
+        ),
+        Err(err) => Check::warn(
+            CheckName::CliVersion,
+            format!(
+                "keenable {current}; couldn't check for a newer version: {}",
+                err.display()
+            ),
+            err.hint(false),
+        ),
     }
 }
 
@@ -272,8 +286,9 @@ fn api_reachable_check(
 
 const LOGIN_FIX: &str = "Run `keenable login`";
 
-/// The key check once the key was sent: `result` is `GET /v1/auth/user`.
-fn api_key_check_of(key: &str, source: KeySource, result: Result<Value, Box<ApiError>>) -> Check {
+/// The key check once the key was sent: `result` is `status::fetch_user`
+/// (any copy of the key in it already masked).
+fn api_key_check_of(key: &str, source: KeySource, result: Result<Value, ApiError>) -> Check {
     let which = format!("{} from {}", mask_key(key), source.shown());
     match result {
         Ok(user) => Check::ok(
@@ -305,21 +320,32 @@ fn api_key_check_of(key: &str, source: KeySource, result: Result<Value, Box<ApiE
     }
 }
 
-/// The key check when no key is sent: none at all (`saved_for` None), or
-/// only one saved for another base (never sent here).
-fn api_key_check_unsent(base: &str, saved_for: Option<&str>) -> Check {
-    match saved_for {
-        None => Check::warn(
+/// The key check when no key is sent: none at all (`saved_for` empty), or
+/// keys saved only for other API bases (never sent here; the bases come
+/// from `config::bases_with_keys_other_than`, which never lists one with a
+/// password in it).
+fn api_key_check_unsent(base: &str, saved_for: &[String]) -> Check {
+    if saved_for.is_empty() {
+        return Check::warn(
             CheckName::ApiKey,
             "No API key: search and fetch use the free tier (IP-based rate limits)",
             Some(format!("{LOGIN_FIX} for higher limits.")),
-        ),
-        Some(saved_for) => Check::warn(
-            CheckName::ApiKey,
-            format!("The stored API key was saved for {saved_for} and is not sent to {base}"),
-            stored_key_not_used(saved_for).transport_hint,
-        ),
+        );
     }
+    Check::warn(
+        CheckName::ApiKey,
+        format!(
+            "API keys are saved for {} only, and are not sent to {base}",
+            saved_for.join(", ")
+        ),
+        Some(other_base_hint(base)),
+    )
+}
+
+/// The key check when the key can't be worked out: a blank `--api-key`, or
+/// a config that can't be read.
+fn api_key_check_unresolved(err: &ApiError) -> Check {
+    Check::fail(CheckName::ApiKey, err.display(), err.hint(false))
 }
 
 fn pid_shown(pid: Option<u32>) -> String {
@@ -339,18 +365,15 @@ fn daemon_check(probe: DaemonProbe, current: &DaemonIdentity) -> Check {
             CheckName::Daemon,
             "Not running (a socket file is left over; the next search or fetch cleans it up and starts a new daemon)",
         ),
+        // The pid comes from the pid file, which can be stale: shown, but
+        // never put in a `kill` command.
         DaemonProbe::Unresponsive { pid } => Check::warn(
             CheckName::Daemon,
             format!("Running{} but not answering", pid_shown(pid)),
-            Some(match pid {
-                Some(pid) => {
-                    format!("Stop it with `kill {pid}`; the next search or fetch starts a new one.")
-                }
-                None => {
-                    "Stop the `keenable daemon` process; the next search or fetch starts a new one."
-                        .into()
-                }
-            }),
+            Some(
+                "Stop the `keenable daemon` process; the next search or fetch starts a new one."
+                    .into(),
+            ),
         ),
         DaemonProbe::Running {
             pid,
@@ -407,18 +430,25 @@ fn mcp_clients_check(clients: Vec<ClientReport>) -> Check {
         first.make_ascii_uppercase();
     }
     let needs_work: Vec<&ClientReport> = clients.iter().filter(|c| !is_fine(c)).collect();
-    let mut check = match needs_work.as_slice() {
-        [] => Check::ok(CheckName::McpClients, message),
-        [one] => Check::warn(
-            CheckName::McpClients,
-            message,
-            Some(format!("Run `keenable configure-mcp --{}`", one.flag)),
-        ),
-        _ => Check::warn(
-            CheckName::McpClients,
-            message,
-            Some("Run `keenable configure-mcp --all`".into()),
-        ),
+    let configure = match needs_work.as_slice() {
+        [] => None,
+        [one] => Some(format!("`keenable configure-mcp --{}`", one.flag)),
+        _ => Some("`keenable configure-mcp --all`".to_string()),
+    };
+    // configure-mcp refuses to rewrite a file it can't parse: that comes
+    // first.
+    let broken: Vec<String> = needs_work
+        .iter()
+        .filter_map(|c| c.unreadable.as_ref())
+        .map(|path| path.display().to_string())
+        .collect();
+    let fix = configure.map(|configure| match broken.as_slice() {
+        [] => format!("Run {configure}"),
+        paths => format!("Fix or remove {}, then run {configure}", paths.join(", ")),
+    });
+    let mut check = match fix {
+        None => Check::ok(CheckName::McpClients, message),
+        fix => Check::warn(CheckName::McpClients, message, fix),
     };
     check.clients = Some(clients);
     check
@@ -452,13 +482,13 @@ async fn api_key_check(base: &str, resolved: Resolved) -> Check {
     match resolved {
         Resolved::Key { key, source } => {
             let result = match api::api_key_client(&key) {
-                Ok(client) => api::get_json_at(&client, base, "/v1/auth/user", TIMEOUT).await,
-                Err(e) => Err(Box::new(ApiError::from(e))),
+                Ok(client) => fetch_user(&client, base, &key).await,
+                Err(e) => Err(ApiError::from(e)),
             };
             api_key_check_of(&key, source, result)
         }
-        Resolved::Keyless => api_key_check_unsent(base, None),
-        Resolved::OtherBase { saved_for } => api_key_check_unsent(base, Some(&saved_for)),
+        Resolved::Keyless => api_key_check_unsent(base, &[]),
+        Resolved::OtherBase { saved_for } => api_key_check_unsent(base, &saved_for),
     }
 }
 
@@ -469,7 +499,8 @@ fn env_set(name: &str) -> bool {
 /// Run `keenable doctor`.
 pub async fn doctor(json: bool, api_key: Option<&str>) {
     let output = if json { Output::Json } else { Output::Pretty };
-    let override_key = key_override_or_exit(api_key, output);
+    // A blank --api-key is a failed api_key check, not an early exit.
+    let override_key = key_override_checked(api_key, output);
     if !json {
         ui::header("keenable doctor");
     }
@@ -481,14 +512,15 @@ pub async fn doctor(json: bool, api_key: Option<&str>) {
     let from_env = env_set(API_URL_ENV);
     let api_url = api_url_check(resolved_base, from_env);
     let certificates = certificates_check(&net::unusable_cert_dirs(), net::trust_summary());
+    let proxy_target = resolved_base.unwrap_or(DEFAULT_API_BASE_URL);
     let proxy = proxy_check(
-        net::proxy_for_base(resolved_base.unwrap_or(DEFAULT_API_BASE_URL)).as_ref(),
-        &net::unusable_proxy_vars(|n| std::env::var(n).ok()),
+        net::proxy_for(proxy_target).as_ref(),
+        &net::unusable_proxy_vars(proxy_target, |n| std::env::var(n).ok()),
     );
 
     // The local checks block (a socket, file reads): run them on blocking
     // threads alongside the remote ones.
-    let newer = update::check_for_update();
+    let latest = update::latest_version_readonly();
     let mcp_clients = async {
         if !has_home {
             return Check::warn(CheckName::McpClients, no_home.clone(), None);
@@ -498,18 +530,17 @@ pub async fn doctor(json: bool, api_key: Option<&str>) {
         });
         mcp_clients_check(reports.await.expect("client config scan panicked"))
     };
-    let (newer, reachable, key, daemon, mcp_clients) = match resolved_base {
+    let (latest, reachable, key, daemon, mcp_clients) = match resolved_base {
         Ok(base) => {
-            let stored = match (&override_key, has_home) {
-                (Some(_), _) | (None, false) => StoredKey::None,
-                (None, true) => config::stored_key(),
-            };
-            let resolved = resolve(api_key.is_some(), override_key, stored);
+            let resolved = override_key
+                .and_then(|key| resolve_key(api_key.is_some(), key, base).map(|(r, _)| r));
             let key_check = async {
-                if !has_home && resolved == Resolved::Keyless {
-                    Check::warn(CheckName::ApiKey, no_home.clone(), None)
-                } else {
-                    api_key_check(base, resolved).await
+                match resolved {
+                    Ok(resolved) => api_key_check(base, resolved).await,
+                    Err(err) if err.error == config::NO_HOME => {
+                        Check::warn(CheckName::ApiKey, no_home.clone(), None)
+                    }
+                    Err(err) => api_key_check_unresolved(&err),
                 }
             };
             let reach = async {
@@ -526,13 +557,13 @@ pub async fn doctor(json: bool, api_key: Option<&str>) {
                     &DaemonIdentity::current(),
                 )
             };
-            tokio::join!(newer, reach, key_check, daemon, mcp_clients)
+            tokio::join!(latest, reach, key_check, daemon, mcp_clients)
         }
         Err(_) => {
             let why = format!("{API_URL_ENV} is invalid");
-            let (newer, mcp_clients) = tokio::join!(newer, mcp_clients);
+            let (latest, mcp_clients) = tokio::join!(latest, mcp_clients);
             (
-                newer,
+                latest,
                 skipped(CheckName::ApiReachable, &why),
                 skipped(CheckName::ApiKey, &why),
                 skipped(CheckName::Daemon, &why),
@@ -544,7 +575,7 @@ pub async fn doctor(json: bool, api_key: Option<&str>) {
     let checks = vec![
         cli_version_check(
             update::current_version(),
-            newer.as_deref(),
+            latest.as_deref().map_err(|e| &**e),
             &update::update_hint(),
         ),
         api_url,
@@ -574,7 +605,9 @@ fn print_human(checks: &[Check]) {
         }
         for client in check.clients.iter().flatten() {
             if !client.issues.is_empty() {
-                ui::sub_warning(&format!("{}: {}", client.name, client.issues.join("; ")));
+                // Issues quote entry names from the client's config file.
+                let issues = ui::one_line(&client.issues.join("; "));
+                ui::sub_warning(&format!("{}: {issues}", client.name));
             } else if client.configured {
                 ui::sub_success(client.name);
             } else {
@@ -672,12 +705,14 @@ mod tests {
                 flag: "cursor",
                 configured: true,
                 issues: vec![],
+                unreadable: None,
             },
             ClientReport {
                 name: "Codex",
                 flag: "codex",
                 configured: false,
                 issues: vec![],
+                unreadable: None,
             },
         ];
         let c = mcp_clients_check(clients);
@@ -707,12 +742,14 @@ mod tests {
                 flag: "claude-code",
                 configured: true,
                 issues: vec!["Different API key configured".into()],
+                unreadable: None,
             },
             ClientReport {
                 name: "Cursor",
                 flag: "cursor",
                 configured: false,
                 issues: vec![],
+                unreadable: None,
             },
         ]);
         assert_eq!(issues.status, Status::Warn);
@@ -730,8 +767,24 @@ mod tests {
             flag: "cursor",
             configured: true,
             issues: vec![],
+            unreadable: None,
         }]);
         assert_eq!((fine.status, fine.fix), (Status::Ok, None));
+
+        // configure-mcp won't rewrite a file it can't parse: fix it first.
+        let broken = mcp_clients_check(vec![ClientReport {
+            name: "Codex",
+            flag: "codex",
+            configured: false,
+            issues: vec!["Can't read /h/.codex/config.toml: invalid TOML at line 2: x".into()],
+            unreadable: Some("/h/.codex/config.toml".into()),
+        }]);
+        assert_eq!(
+            broken.fix.as_deref(),
+            Some("Fix or remove /h/.codex/config.toml, then run `keenable configure-mcp --codex`")
+        );
+        let v = serde_json::to_value(&broken).unwrap();
+        assert!(v["clients"][0].get("unreadable").is_none(), "{v}");
     }
 
     #[test]
@@ -742,15 +795,30 @@ mod tests {
 
     #[test]
     fn cli_version_warns_with_the_update_hint() {
-        let c = cli_version_check("1.0.0", None, "keenable update");
+        let c = cli_version_check("1.0.0", Ok("1.0.0"), "keenable update");
         assert_eq!(
             (c.status, c.message.as_str()),
-            (Status::Ok, "keenable 1.0.0")
+            (Status::Ok, "keenable 1.0.0, the latest version")
         );
-        let c = cli_version_check("1.0.0", Some("1.1.0"), "keenable update");
+        let c = cli_version_check("1.0.0", Ok("1.1.0"), "keenable update");
         assert_eq!(c.status, Status::Warn);
         assert!(c.message.contains("1.1.0"), "{}", c.message);
         assert_eq!(c.fix.as_deref(), Some("Run `keenable update`"));
+        // Unknown is not "up to date".
+        let blocked = ApiError {
+            error: "Couldn't get the latest version from GitHub".into(),
+            transport_hint: Some("Retry later.".into()),
+            transport: true,
+            ..Default::default()
+        };
+        let c = cli_version_check("1.0.0", Err(&blocked), "keenable update");
+        assert_eq!(c.status, Status::Warn);
+        assert!(
+            c.message
+                .starts_with("keenable 1.0.0; couldn't check for a newer version"),
+            "{}",
+            c.message
+        );
     }
 
     #[test]
@@ -824,6 +892,7 @@ mod tests {
 
     #[test]
     fn unusable_proxy_vars_lists_names_only() {
+        const B: &str = "https://api.keenable.ai";
         let env = |pairs: &'static [(&'static str, &'static str)]| {
             move |n: &str| {
                 pairs
@@ -832,9 +901,9 @@ mod tests {
                     .map(|(_, v)| v.to_string())
             }
         };
-        assert!(net::unusable_proxy_vars(env(&[("HTTPS_PROXY", "http://p:8080")])).is_empty());
+        assert!(net::unusable_proxy_vars(B, env(&[("HTTPS_PROXY", "http://p:8080")])).is_empty());
         assert_eq!(
-            net::unusable_proxy_vars(env(&[("HTTPS_PROXY", "http://a b"), ("all_proxy", "")])),
+            net::unusable_proxy_vars(B, env(&[("HTTPS_PROXY", "http://a b"), ("all_proxy", "")])),
             ["HTTPS_PROXY"]
         );
     }
@@ -905,12 +974,10 @@ mod tests {
             c.message,
             "Logged in to Example Inc as dev@example.com (key keen_…wxyz from KEENABLE_API_KEY)"
         );
-        let rejected = || {
-            Box::new(ApiError {
-                status: 401,
-                error: "Invalid API key".into(),
-                ..Default::default()
-            })
+        let rejected = || ApiError {
+            status: 401,
+            error: "Invalid API key".into(),
+            ..Default::default()
         };
         for source in [KeySource::Config, KeySource::Flag, KeySource::Env] {
             let c = api_key_check_of(key, source, Err(rejected()));
@@ -918,11 +985,11 @@ mod tests {
             assert!(c.fix.unwrap().contains("keenable login"));
             assert!(!c.message.contains("abcdefghijklmnop"));
         }
-        let down = Box::new(ApiError {
+        let down = ApiError {
             status: 503,
             error: "Unavailable".into(),
             ..Default::default()
-        });
+        };
         assert_eq!(
             api_key_check_of(key, KeySource::Flag, Err(down)).status,
             Status::Warn
@@ -931,17 +998,17 @@ mod tests {
 
     #[test]
     fn api_key_unsent_cases() {
-        let c = api_key_check_unsent("https://api.keenable.ai", None);
+        let c = api_key_check_unsent("https://api.keenable.ai", &[]);
         assert_eq!(c.status, Status::Warn);
         assert!(c.message.contains("free tier"));
         assert!(c.fix.unwrap().contains("keenable login"));
-        let c = api_key_check_unsent("https://api.keenable.ai", Some("http://127.0.0.1:9"));
+        let c = api_key_check_unsent("https://api.keenable.ai", &["http://127.0.0.1:9".into()]);
         assert_eq!(c.status, Status::Warn);
-        assert!(
-            c.message.contains("saved for http://127.0.0.1:9"),
-            "{}",
-            c.message
+        assert_eq!(
+            c.message,
+            "API keys are saved for http://127.0.0.1:9 only, and are not sent to https://api.keenable.ai"
         );
+        assert!(c.fix.unwrap().contains("keenable login"));
     }
 
     fn identity(version: &str, build: &str) -> DaemonIdentity {
@@ -1007,7 +1074,8 @@ mod tests {
         assert_eq!(c.status, Status::Warn);
         let c = daemon_check(DaemonProbe::Unresponsive { pid: Some(7) }, &me);
         assert_eq!(c.status, Status::Warn);
-        assert!(c.fix.unwrap().contains("kill 7"));
+        // The pid file can be stale: never a `kill <pid>` fix.
+        assert!(!c.fix.unwrap().contains("kill"));
     }
 
     #[test]

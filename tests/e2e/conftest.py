@@ -18,6 +18,7 @@ import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
@@ -29,8 +30,29 @@ API_KEY = os.environ.get("KEENABLE_API_KEY", "")
 # Seeds basic_search
 SEARCH_QUERY = "rust async patterns"
 
+# Body text of example.com. The page is not frozen: in Sep 2026 it dropped its
+# <h1> and reworded this paragraph (was "...for use in illustrative examples in
+# documents"). When it changes again, update this one line.
+EXAMPLE_BODY = "This domain is for use in documentation examples"
+
 # Every monitor or URL this suite makes up is named with this prefix.
 E2E_PREFIX = "keenable-cli-e2e-"
+
+
+# Proxy variables a test clears so a request goes direct.
+PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+              "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
+
+
+def seed_update_cache(home) -> None:
+    """Write a fresh update-check cache under `home`, so a human-facing
+    command (which starts a version check) makes no GitHub call."""
+    keen = Path(home) / ".keenable"
+    keen.mkdir(parents=True, exist_ok=True)
+    (keen / ".update_check").write_text(json.dumps({
+        "last_check": int(time.time()),
+        "latest_version": "0.0.0",  # never newer than the installed build → no notice, no fetch
+    }))
 
 
 def e2e_name() -> str:
@@ -89,7 +111,12 @@ class Runner:
         self.bin = bin
 
     def __call__(
-        self, *args: str, key: bool = True, timeout: int = 90, env: dict | None = None
+        self,
+        *args: str,
+        key: bool = True,
+        timeout: int = 90,
+        env: dict | None = None,
+        input: str | None = None,
     ) -> Result:
         cmd = [self.bin, *args]
         if key:
@@ -117,10 +144,11 @@ class Runner:
         # reader thread and leaving stdout as None.
         return Result(subprocess.run(
             cmd, capture_output=True, text=True, encoding="utf-8",
-            # No stdin: an interactive prompt reached by mistake (e.g. a
-            # configure/reset run that forgot --yes) must fail fast on a
-            # non-terminal rather than hang the suite.
-            stdin=subprocess.DEVNULL, env=env, timeout=timeout,
+            # No stdin unless `input` is given: an interactive prompt reached
+            # by mistake (e.g. a configure/reset run that forgot --yes) must
+            # fail fast on a non-terminal rather than hang the suite.
+            input=input, stdin=subprocess.DEVNULL if input is None else None,
+            env=env, timeout=timeout,
         ))
 
 
@@ -169,12 +197,7 @@ def kn_offline(tmp_path) -> Runner:
     Human-facing commands (config, configure-mcp, reset, login) start a version
     check; the seeded cache answers it, so they make no GitHub call.
     """
-    keen = tmp_path / ".keenable"
-    keen.mkdir(parents=True, exist_ok=True)
-    (keen / ".update_check").write_text(json.dumps({
-        "last_check": int(time.time()),
-        "latest_version": "0.0.0",  # never newer than the installed build → no notice, no fetch
-    }))
+    seed_update_cache(tmp_path)
     return Runner(str(tmp_path))
 
 

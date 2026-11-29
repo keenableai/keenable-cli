@@ -177,8 +177,9 @@ fn refuses_base(req_base: Option<&str>, daemon_base: &str) -> bool {
 }
 
 /// What `keenable doctor` sees of this API base's daemon. Probing starts,
-/// stops and cleans up nothing.
+/// stops and cleans up nothing. Windows only ever builds `Unsupported`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub enum DaemonProbe {
     /// No daemon is used here (Windows, or a socket path over the OS limit).
     Unsupported(&'static str),
@@ -199,10 +200,15 @@ pub enum DaemonProbe {
 
 impl DaemonProbe {
     /// Classify a handshake answer: `answer` is the daemon's reply line,
-    /// None when it never answered. Pure for unit tests.
+    /// None when it never answered. Only a daemon response (an object with
+    /// a boolean `ok`, tagged or, from an older daemon, not) counts as
+    /// running. Pure for unit tests.
     #[cfg_attr(not(unix), allow(dead_code))]
     fn from_answer(answer: Option<&str>, pid: Option<u32>) -> Self {
-        match answer.and_then(|line| serde_json::from_str::<Value>(line).ok()) {
+        let response = answer
+            .and_then(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|value| value["ok"].is_boolean());
+        match response {
             Some(value) => DaemonProbe::Running {
                 pid,
                 identity: DaemonIdentity::from_tagged(&value),
@@ -566,12 +572,15 @@ mod platform {
     /// plus `status` and whether this daemon sent the request with a key.
     /// Transport failures also carry `transport` / `timeout` (the client
     /// retries those directly) and their `hint`.
-    fn api_error_response(api_err: &ApiError, authenticated: bool) -> DaemonResponse {
+    pub(crate) fn api_error_response(api_err: &ApiError, authenticated: bool) -> DaemonResponse {
         let mut data = api_err.to_yaml_value();
         data["status"] = serde_json::json!(api_err.status);
         data["authenticated"] = serde_json::json!(authenticated);
         if let Some(hint) = &api_err.transport_hint {
             data["hint"] = serde_json::json!(hint);
+        }
+        if let Some(url) = &api_err.server_billing_url {
+            data["billing_url"] = serde_json::json!(url);
         }
         if api_err.transport {
             data["transport"] = serde_json::json!(true);
@@ -707,7 +716,6 @@ mod platform {
     /// A live daemon is asked for its identity (the handshake every
     /// request starts with), which counts as activity for its idle timer.
     pub fn probe_daemon() -> DaemonProbe {
-        use std::io::{BufRead, Write};
         if socket_path_too_long() {
             return DaemonProbe::Unsupported("its socket path is too long, so commands go direct");
         }
@@ -715,21 +723,41 @@ mod platform {
         if !sock.exists() {
             return DaemonProbe::NotRunning;
         }
-        let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&sock) else {
-            return DaemonProbe::StaleSocket;
-        };
         let pid = fs::read_to_string(pid_path())
             .ok()
             .and_then(|p| p.trim().parse().ok());
-        stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
-        stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        // One deadline for connect, write and read: a wedged daemon (a full
+        // listen queue blocks connect) is unresponsive, not a hang.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(handshake(&sock)).ok());
+        match rx.recv_timeout(PROBE_DEADLINE) {
+            Ok(Err(())) => DaemonProbe::StaleSocket,
+            Ok(Ok(answer)) => DaemonProbe::from_answer(answer.as_deref(), pid),
+            Err(_) => DaemonProbe::Unresponsive { pid },
+        }
+    }
+
+    /// How long `probe_daemon` waits for the whole handshake.
+    const PROBE_DEADLINE: Duration = Duration::from_secs(2);
+
+    /// The longest identity answer `probe_daemon` reads.
+    const MAX_PROBE_ANSWER: u64 = 64 * 1024;
+
+    /// Send the `identity` handshake on `sock`: Err when nothing accepts the
+    /// connection, else the answer line (None without one).
+    fn handshake(sock: &std::path::Path) -> Result<Option<String>, ()> {
+        use std::io::{BufRead, Read, Write};
+        let mut stream = std::os::unix::net::UnixStream::connect(sock).map_err(drop)?;
+        stream.set_write_timeout(Some(PROBE_DEADLINE)).ok();
+        stream.set_read_timeout(Some(PROBE_DEADLINE)).ok();
         let request = serde_json::json!({ "command": HANDSHAKE_COMMAND }).to_string() + "\n";
+        if stream.write_all(request.as_bytes()).is_err() {
+            return Ok(None);
+        }
         let mut line = String::new();
-        let answered = stream.write_all(request.as_bytes()).is_ok()
-            && std::io::BufReader::new(&stream)
-                .read_line(&mut line)
-                .is_ok_and(|n| n > 0);
-        DaemonProbe::from_answer(answered.then_some(line.as_str()), pid)
+        let read = std::io::BufReader::new((&stream).take(MAX_PROBE_ANSWER)).read_line(&mut line);
+        // A line cut off at the cap has no newline: not an answer.
+        Ok((read.is_ok_and(|n| n > 0) && line.ends_with('\n')).then_some(line))
     }
 
     pub fn start_daemon() -> Result<(), String> {
@@ -1132,9 +1160,13 @@ mod tests {
             DaemonProbe::from_answer(None, Some(7)),
             DaemonProbe::Unresponsive { pid: Some(7) }
         );
-        assert_eq!(
-            DaemonProbe::from_answer(Some("not json"), None),
-            DaemonProbe::Unresponsive { pid: None }
-        );
+        // Valid JSON that is not a daemon response doesn't count either.
+        for answer in ["not json", "null", "{}", "[]", r#"{"ok":"yes"}"#] {
+            assert_eq!(
+                DaemonProbe::from_answer(Some(answer), None),
+                DaemonProbe::Unresponsive { pid: None },
+                "{answer}"
+            );
+        }
     }
 }
