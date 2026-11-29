@@ -37,7 +37,7 @@ impl Output {
     pub fn render(self, data: &Value) -> String {
         match self {
             Self::Json => {
-                let mut text = serde_json::to_string(data).unwrap_or_default();
+                let mut text = one_line_json(&serde_json::to_string(data).unwrap_or_default());
                 text.push('\n');
                 text
             }
@@ -50,6 +50,19 @@ impl Output {
             },
         }
     }
+}
+
+/// `json` with U+0085, U+2028 and U+2029 escaped. serde_json writes them
+/// raw inside strings (from page text), and readers that split on Unicode
+/// line breaks (Python's `splitlines`) would see several lines. They can
+/// only occur inside JSON strings, so the escapes are exact.
+fn one_line_json(json: &str) -> String {
+    if !json.contains(['\u{85}', '\u{2028}', '\u{2029}']) {
+        return json.to_string();
+    }
+    json.replace('\u{85}', "\\u0085")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 /// Print `data` on stdout in the machine format of `output` (YAML or
@@ -101,6 +114,17 @@ mod tests {
             keys,
             ["query", "mode", "results", "usage", "warnings", "truncated"]
         );
+    }
+
+    #[test]
+    fn json_escapes_unicode_line_breaks() {
+        let data = json!({"content": "a\u{2028}b\u{2029}c\u{85}d\ne"});
+        let text = Output::Json.render(&data);
+        assert_eq!(text, "{\"content\":\"a\\u2028b\\u2029c\\u0085d\\ne\"}\n");
+        assert_eq!(text.lines().count(), 1);
+        assert!(!text.contains(['\u{85}', '\u{2028}', '\u{2029}']));
+        let back: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, data);
     }
 
     #[test]

@@ -201,27 +201,43 @@ fn stdout_styled() -> bool {
     })
 }
 
-/// `text` without ANSI escape sequences (CSI `ESC [ … letter`, and any
-/// other `ESC x` pair). Borrowed when there is no escape to strip.
+/// `text` without ANSI escape sequences: CSI (`ESC [`, up to its final byte
+/// in `@`..=`~`), OSC (`ESC ]`, up to BEL or `ESC \`), and any other `ESC x`
+/// pair. Borrowed when there is no escape to strip.
 fn strip_ansi(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains('\x1b') {
         return text.into();
     }
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
+    let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '\x1b' {
             out.push(c);
             continue;
         }
-        // `ESC [` starts a CSI sequence, which ends at its final letter;
-        // any other character after ESC is dropped with it.
-        if chars.next() == Some('[') {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
+        match chars.next() {
+            // CSI: parameters and intermediates, then one final byte.
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('\x40'..='\x7e').contains(&c) {
+                        break;
+                    }
                 }
             }
+            // OSC: up to BEL, or the string terminator `ESC \`.
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' {
+                        break;
+                    }
+                    if c == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            // Any other `ESC x` pair goes with its ESC.
+            _ => {}
         }
     }
     out.into()
@@ -250,8 +266,8 @@ pub fn out_indented(text: &str, indent: &str) {
         return;
     }
     let mut block = String::with_capacity(text.len() + indent.len() * 64);
-    for line in text.lines() {
-        if !block.is_empty() {
+    for (i, line) in text.lines().enumerate() {
+        if i > 0 {
             block.push('\n');
         }
         block.push_str(indent);
@@ -384,6 +400,15 @@ mod one_line_tests {
         let page = "Title\u{1b}]0;pwned\u{7}\n\tline \u{9b}2J\u{202e}txt.exe\u{2066}";
         assert_eq!(super::printable(page), "Title]0;pwned\n\tline 2Jtxt.exe");
         assert_eq!(super::printable("plain ünïcode 👀"), "plain ünïcode 👀");
+    }
+
+    #[test]
+    fn strip_ansi_ends_csi_at_any_final_byte_and_drops_osc() {
+        // `~` is a CSI final byte: the text after it stays.
+        assert_eq!(super::strip_ansi("\u{1b}[200~hello"), "hello");
+        assert_eq!(super::strip_ansi("a\u{1b}]0;title\u{7}b"), "ab");
+        assert_eq!(super::strip_ansi("a\u{1b}]8;;https://x\u{1b}\\b"), "ab");
+        assert_eq!(super::visible_len("\u{1b}[200~hello"), 5);
     }
 
     #[test]

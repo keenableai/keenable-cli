@@ -197,7 +197,12 @@ pub(crate) fn key_override_or_exit(flag: Option<&str>, output: Output) -> Option
         KeyOverride::Key(key) => Some(key),
         KeyOverride::Unset => None,
         KeyOverride::BlankEnv => {
-            ui::warning(BLANK_ENV_KEY_WARNING);
+            // YAML / JSON: the one-line `warning: …` scripts read on stderr.
+            if output.is_machine() {
+                ui::warning_line(BLANK_ENV_KEY_WARNING);
+            } else {
+                ui::warning(BLANK_ENV_KEY_WARNING);
+            }
             None
         }
         KeyOverride::BlankFlag => handle_api_error((blank_flag_key(), false), output),
