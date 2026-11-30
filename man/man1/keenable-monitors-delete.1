@@ -13,7 +13,7 @@ Delete a monitor and every result it found (cannot be undone)
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
 .TP
 \fB\-y\fR, \fB\-\-yes\fR
-Delete without asking (KEENABLE_YES=1 does the same)
+Delete without asking (only this flag: KEENABLE_YES does not apply here)
 .TP
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
@@ -37,11 +37,12 @@ Print help
 The monitor\*(Aqs id (mon_...)
 .SH EXTRA
 .nf
-Asks first; without a terminal it needs \-\-yes (or KEENABLE_YES=1 in the environment). To stop a
-monitor for a while, pause it instead.
+Asks first, naming the monitor. Without a terminal it refuses (exit 1, code: confirmation_required)
+unless \-\-yes is on the command line: KEENABLE_YES does not apply, since the delete cannot be undone.
+Agents: confirm with the user before passing \-\-yes. To stop a monitor for a while, pause it instead.
 
 Examples:
   keenable monitors delete mon_123
-  keenable monitors delete mon_123 \-\-yes
-  KEENABLE_YES=1 keenable monitors delete mon_123
+  keenable monitors delete mon_123 \-\-yes   After the user agreed
+  keenable monitors pause mon_123          Stop it without losing its results
 .fi

@@ -621,6 +621,11 @@ fn print_human(checks: &[Check]) {
                 // Issues quote entry names from the client's config file.
                 let issues = ui::one_line(&client.issues.join("; "));
                 ui::sub_warning(&format!("{}: {issues}", client.name));
+            } else if client.configured && client.builtin_tools_kept {
+                ui::sub_success(&format!(
+                    "{}: built-in search tools kept on (--keep-builtin-tools)",
+                    client.name
+                ));
             } else if client.configured {
                 ui::sub_success(client.name);
             } else {
@@ -718,14 +723,14 @@ mod tests {
                 flag: "cursor",
                 configured: true,
                 issues: vec![],
-                unreadable: None,
+                ..Default::default()
             },
             ClientReport {
                 name: "Codex",
                 flag: "codex",
                 configured: false,
                 issues: vec![],
-                unreadable: None,
+                ..Default::default()
             },
         ];
         let c = mcp_clients_check(clients);
@@ -755,14 +760,14 @@ mod tests {
                 flag: "claude-code",
                 configured: true,
                 issues: vec!["Different API key configured".into()],
-                unreadable: None,
+                ..Default::default()
             },
             ClientReport {
                 name: "Cursor",
                 flag: "cursor",
                 configured: false,
                 issues: vec![],
-                unreadable: None,
+                ..Default::default()
             },
         ]);
         assert_eq!(issues.status, Status::Warn);
@@ -780,7 +785,7 @@ mod tests {
             flag: "cursor",
             configured: true,
             issues: vec![],
-            unreadable: None,
+            ..Default::default()
         }]);
         assert_eq!((fine.status, fine.fix), (Status::Ok, None));
 
@@ -791,6 +796,7 @@ mod tests {
             configured: false,
             issues: vec!["Can't read /h/.codex/config.toml: invalid TOML at line 2: x".into()],
             unreadable: Some("/h/.codex/config.toml".into()),
+            ..Default::default()
         }]);
         assert_eq!(
             broken.fix.as_deref(),

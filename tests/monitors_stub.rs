@@ -480,60 +480,87 @@ async fn pause_resume_update_and_get_send_one_path_segment() {
 }
 
 #[tokio::test]
-async fn delete_without_a_terminal_refuses_and_sends_nothing() {
-    let stub = Stub::start(Routes::from([(
-        "DELETE /v1/monitors/mon_1",
-        (200, json!({"id": "mon_1", "deleted": true})),
-    )]))
+async fn delete_without_a_terminal_refuses_and_deletes_nothing() {
+    let stub = Stub::start(Routes::from([
+        (
+            "GET /v1/monitors/mon_1",
+            (200, json!({"id": "mon_1", "name": "EU AI Act enforcement"})),
+        ),
+        (
+            "DELETE /v1/monitors/mon_1",
+            (200, json!({"id": "mon_1", "deleted": true})),
+        ),
+    ]))
     .await;
-    let (out, stdout, _) = monitors(&stub, &["delete", "mon_1"]).await;
+    let (out, stdout, stderr) = monitors(&stub, &["delete", "mon_1"]).await;
     assert_eq!(out.status.code(), Some(1));
     assert!(stdout.contains("Confirmation required"), "{stdout}");
-    assert!(stub.seen().is_empty(), "{:?}", stub.seen());
+    assert!(stdout.contains("code: confirmation_required"), "{stdout}");
+    // The refusal names the monitor (from a read-only GET), and sends an
+    // agent back to the user instead of straight to --yes.
+    assert!(
+        stdout.contains("\"EU AI Act enforcement\" (mon_1)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Confirm with the user, then rerun with --yes"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("KEENABLE_YES"), "{stdout}");
+    assert!(stderr.contains("error: Confirmation required"), "{stderr}");
+    let seen = stub.seen();
+    assert!(seen.iter().all(|r| r.method == "GET"), "{seen:?}");
 
     let (out, _, stderr) = monitors(&stub, &["delete", "mon_1", "--yes"]).await;
     assert!(out.status.success(), "{stderr}");
     let seen = stub.seen();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].method, "DELETE");
+    let last = seen.last().unwrap();
+    assert_eq!(last.method, "DELETE");
+    // --yes asks nothing, so it reads nothing first.
+    assert_eq!(
+        seen.iter().filter(|r| r.method == "GET").count(),
+        1,
+        "{seen:?}"
+    );
 }
 
 #[tokio::test]
-async fn keenable_yes_deletes_a_monitor_without_asking() {
+async fn delete_refusal_names_the_id_when_the_monitor_cannot_be_read() {
+    let stub = Stub::start(Routes::new()).await;
+    let (out, stdout, _) = monitors(&stub, &["delete", "mon_9", "--json"]).await;
+    assert_eq!(out.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["code"], "confirmation_required");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Deleting mon_9 removes"),
+        "{v}"
+    );
+    assert!(stub.seen().iter().all(|r| r.method == "GET"));
+}
+
+#[tokio::test]
+async fn keenable_yes_does_not_approve_a_delete() {
     let stub = Stub::start(Routes::from([(
         "DELETE /v1/monitors/mon_1",
         (200, json!({"id": "mon_1", "deleted": true})),
     )]))
     .await;
-    let (out, stdout, stderr) =
-        monitors_with_env(&stub, &["delete", "mon_1"], &[("KEENABLE_YES", "yes")]).await;
-    assert_eq!(out.status.code(), Some(0), "{stderr}");
-    assert!(stdout.contains("deleted: true"), "{stdout}");
-    let seen = stub.seen();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].method, "DELETE");
-}
-
-#[tokio::test]
-async fn delete_without_a_terminal_still_refuses_when_keenable_yes_is_off() {
-    let stub = Stub::start(Routes::from([(
-        "DELETE /v1/monitors/mon_1",
-        (200, json!({"id": "mon_1", "deleted": true})),
-    )]))
-    .await;
-    for (value, warns) in [("0", false), ("", false), ("maybe", true)] {
+    for value in ["1", "yes", "0", "", "maybe"] {
         let (out, stdout, stderr) =
             monitors_with_env(&stub, &["delete", "mon_1"], &[("KEENABLE_YES", value)]).await;
         assert_eq!(out.status.code(), Some(1), "{value:?}: {stderr}");
         assert!(stdout.contains("Confirmation required"), "{stdout}");
-        assert!(stdout.contains("KEENABLE_YES=1"), "{stdout}");
-        assert_eq!(
-            stderr.contains("warning: ignoring KEENABLE_YES=\"maybe\""),
-            warns,
-            "{value:?}: {stderr}"
-        );
+        // The variable is never read here, so it never warns either.
+        assert!(!stderr.contains("KEENABLE_YES"), "{value:?}: {stderr}");
     }
-    assert!(stub.seen().is_empty(), "{:?}", stub.seen());
+    assert!(
+        stub.seen().iter().all(|r| r.method != "DELETE"),
+        "{:?}",
+        stub.seen()
+    );
 }
 
 #[tokio::test]

@@ -1,3 +1,4 @@
+pub mod change_log;
 pub mod completion;
 pub mod config_cmd;
 pub mod configure_mcp;
