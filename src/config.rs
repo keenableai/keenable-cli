@@ -680,6 +680,51 @@ pub fn remove_managed_allow_removal(path: &Path) {
     });
 }
 
+// Skill folders `keenable setup skills` wrote, with the files it wrote in
+// each (relative paths), so `--remove` deletes exactly those and an update
+// knows the folder is its own: `managed_skills: [{"dir": ..., "files": [...]}]`.
+
+/// Each skill folder `setup skills` installed, with the files it wrote.
+pub fn get_managed_skills() -> Vec<(PathBuf, Vec<String>)> {
+    managed_skills_of(get_config().get("managed_skills"))
+}
+
+fn managed_skills_of(record: Option<&Value>) -> Vec<(PathBuf, Vec<String>)> {
+    record
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| {
+                    let dir = PathBuf::from(e["dir"].as_str()?);
+                    let files = string_array(e.get("files"))?;
+                    Some((dir, files))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Record `files` as what `setup skills` wrote in `dir` (replacing any
+/// earlier record for it), or forget `dir` when `files` is None.
+pub fn set_managed_skill(dir: &Path, files: Option<&[String]>) {
+    update_config(|map| {
+        let mut all = managed_skills_of(map.get("managed_skills"));
+        all.retain(|(d, _)| d != dir);
+        if let Some(files) = files {
+            all.push((dir.to_path_buf(), files.to_vec()));
+        }
+        if all.is_empty() {
+            map.remove("managed_skills");
+            return;
+        }
+        let list: Vec<Value> = all
+            .iter()
+            .map(|(d, f)| serde_json::json!({"dir": d.display().to_string(), "files": f}))
+            .collect();
+        map.insert("managed_skills".into(), Value::from(list));
+    });
+}
+
 // Clients configured with `configure-mcp --keep-builtin-tools`, by flag:
 // their built-in search tools staying on is a choice, not an issue.
 

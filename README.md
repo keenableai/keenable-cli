@@ -94,6 +94,9 @@ keenable doctor
 
 # Configure MCP for your AI clients (Claude Code, Cursor, etc.)
 keenable configure-mcp --all
+
+# Or teach your coding agents to use the CLI: install the agent skills (next release)
+keenable setup skills
 ```
 
 What a search returns (YAML, the default):
@@ -410,6 +413,36 @@ $ keenable doctor
 ```
 
 The text goes to stderr. `--json` prints one line on stdout instead: `{"ok": bool, "checks": [{"name", "status", "message", "fix"?}, ...]}`, where `status` is `ok`, `warn` or `fail`, `fix` appears only on a warning or failure, and `mcp_clients` also has `clients: [{"name", "flag", "configured", "issues"}]`. The exit code is 1 when any check failed, else 0 (warnings don't count). `doctor` changes nothing: it writes no config (not even the update-check cache), and neither starts nor stops the daemon. It takes `--api-key` and `KEENABLE_API_KEY` like `status`, and never sends the saved key to another API address. An invalid `KEENABLE_API_URL` is a failed `api_url` check, and the checks that need the API are skipped.
+
+### Use with coding agents: agent skills *(next release)*
+
+The [`skills/`](skills/) folder holds [Agent Skills](https://agentskills.io) that teach coding agents to search and read the web with `keenable search` and `keenable fetch`:
+
+| Skill | What it does |
+|---|---|
+| `keenable` | Router for any live-web task: picks the skill below, and holds install, login, cost and error rules |
+| `keenable-search` | Web search (`keenable search`): current facts, news, versions, prices, error messages, sources, narrowed by site and date |
+| `keenable-fetch` | Page reading (`keenable fetch`): a URL the user gives or a search result, as markdown, with `--prompt`, live reads and several URLs per call |
+| `keenable-research` | Multi-source research with a cited report: splits the question, searches in parallel, reads and cross-checks sources |
+| `keenable-docs-lookup` | Reads current official docs, changelogs and release notes before writing code against a library or API |
+
+Install them with the CLI. The skills are built into the binary, so the installed skills always match the installed CLI:
+
+```bash
+keenable setup                                # Which agents have the skills, and whether they are up to date
+keenable setup skills                         # Every detected agent, user level (asks first)
+keenable setup skills --agent claude-code,codex   # Only these agents
+keenable setup skills --project               # Into this project (.claude/skills, .agents/skills, ...)
+keenable setup skills --dry-run               # Show what would change
+keenable setup skills --remove                # Remove what it installed
+keenable setup mcp --all                      # Same as keenable configure-mcp --all
+```
+
+Supported agents and where the skills go (`--agent`, user level, `--project`): Claude Code (`claude-code`, `~/.claude/skills`, `.claude/skills`), Codex (`codex`, `~/.agents/skills`, `.agents/skills`), Cursor (`cursor`, `~/.cursor/skills`, `.agents/skills`), Gemini CLI (`gemini`, `~/.gemini/skills`, `.agents/skills`), OpenCode (`opencode`, `~/.config/opencode/skills`, `.agents/skills`), Windsurf (`windsurf`, `~/.codeium/windsurf/skills`, `.windsurf/skills`), Devin (`devin`, `~/.config/devin/skills`, `.devin/skills`) and GitHub Copilot (`copilot`, `~/.copilot/skills`, `.agents/skills`). Without `--agent` it installs for every agent whose folder exists.
+
+`setup skills` lists every folder before it writes, and asks first. `--yes` or `KEENABLE_YES=1` skips the question; without a terminal and without either, it exits 1. The skills pre-approve `keenable` commands in Claude Code (`allowed-tools: Bash(keenable *)`), so run inside Claude Code (`CLAUDECODE=1`) only `--yes` on the command line installs them there. A skill folder that `setup skills` did not install (for example from `npx skills add`) is left alone unless you pass `--force`. Each folder it writes is recorded in `~/.keenable/config.json` and logged in `~/.keenable/changes.jsonl`, and `--remove` deletes exactly the files it wrote. Run it again after `keenable update` to update the skills.
+
+Without the CLI's installer, `npx skills add keenableai/keenable-cli` installs the same skills from this repository.
 
 ### MCP setup
 

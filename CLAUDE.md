@@ -76,11 +76,20 @@ src/
     status.rs          # status: key source, /v1/auth/user identity, /v1/billing balance (direct)
     stdin_args.rs      # `-` as the search query or among fetch URLs: read it from stdin
     doctor.rs          # doctor: local + remote health checks, read-only, {ok, checks} with --json
+    setup.rs           # setup: agent skills (embedded from skills/) install/remove/status; setup mcp = configure-mcp
     monitors.rs        # monitors subcommands (/v1/monitors), direct HTTP, never through the daemon
     update_cmd.rs      # Self-update via axoupdater (needs the installer's receipt); `update --check` dry run
     completion.rs      # completion <SHELL>: shell completion scripts via clap_complete
     man.rs             # hidden `man [--dir DIR]`: man pages via clap_mangen
     docs.rs            # `keenable docs [TOPIC] [CODE]`: topic -> docs URL, open or print
+skills/                # Agent skills (SKILL.md), the single source: embedded by setup.rs, read by `npx skills add`
+  keenable/            # router: which skill, keys, cost, errors (rules/, references/)
+  keenable-search/     # keenable search
+  keenable-fetch/      # keenable fetch
+  keenable-research/   # multi-source research
+  keenable-docs-lookup/ # current docs before writing code
+skills.sh.json         # skills.sh discovery (paths)
+.claude-plugin/plugin.json  # lets this repo be a Claude Code plugin source (skills only)
 assets/
   login_success.html   # Styled OAuth callback success page
   login_failure.html   # Styled OAuth callback failure page
@@ -147,6 +156,17 @@ Management commands (`login`, `logout`, `configure-mcp`, `config`) always output
 - **`update` with no flags** is a usage error (exit 2), not an empty PATCH.
 - `results` is the API's `/v1/monitors/{id}/results`: what a search monitor finds is a result. "Page" only means a watched URL (a page monitor, or a page attached to a search monitor).
 - Output passes the API's fields through as sent; the CLI never adds fields the v1 API dropped.
+
+### Agent Skills (`skills/`, `src/commands/setup.rs`)
+
+`skills/` is the one source of the CLI-backed skills (`keenable` router, `keenable-search`, `keenable-fetch`, `keenable-research`, `keenable-docs-lookup`). Other Keenable repos and app.keenable.ai/SKILL.md should copy or link it, never keep their own edited copy; MCP-backed skills keep other names, and no two Keenable skills share a name.
+
+- **Embedded.** `SKILL_FILES` in `setup.rs` `include_str!`s every file; `every_file_under_skills_is_embedded` fails when `skills/` and the list differ. Add a file in both places.
+- **Checked against this build.** `every_command_in_the_skills_parses` runs every `keenable …` line of every ```bash block through `Cli::try_parse_from`, so a renamed or removed flag fails `cargo test`. Put runnable commands in ```bash blocks and syntax summaries in ```text blocks. `skill_frontmatter_follows_the_spec_and_stays_factual`: `name` = folder, ≤ 64, lowercase-hyphen; `description` ≤ 1024, third person ("Searches …"), says "Use …", no priority words (`BANNED`: best, fastest, always, recommended, instead of …); `allowed-tools: Bash(keenable *)`; body under 500 lines. Descriptions state facts and triggers; they never name or put down other tools. Links must resolve inside the skill; skills named in the text must exist.
+- **No version pins** in skills: they say to run `keenable <command> --help` when a flag is rejected.
+- **`keenable setup skills`** (`--agent`, `--project`, `--dry-run`, `--yes`, `--remove`, `--force`): `SkillAgent` holds each agent's detect folder, user-level and project skills folder (the paths `npx skills add` uses; several agents share `.agents/skills`, one target). Without `--agent`, agents whose folder exists. It prints the plan, then asks (`confirm`: `--yes`, else `KEENABLE_YES`, else a prompt, else exit 1 with the "confirm with the user" hint). Installing into Claude Code from inside Claude Code (`mcp_common::inside_claude_code`) ignores `KEENABLE_YES`: the skills' `allowed-tools` pre-approves `keenable` commands, so it is a permission change. Each skill folder: `State` Missing / UpToDate / Outdated (recorded, differs or has stale files) / Foreign (not recorded; left alone unless `--force`, which replaces a symlink rather than writing through it). The record (`config::set_managed_skill`, `managed_skills: [{dir, files}]`) is written before the files, so an interrupted run can be undone; every folder gets a `changes.jsonl` line. `--remove` (all records, or those under the `--agent` / `--project` folders) deletes only recorded files, prunes empty folders, keeps files it didn't write, and keeps the record on a failure for a retry. Up-to-date skills are never rewritten.
+- **`keenable setup`** (no subcommand) is read-only status for detected agents at user level, plus project folders it installed into. **`setup mcp`** takes `ConfigureMcpArgs`, the same struct as `configure-mcp`, and runs the same code.
+- `tests/e2e/test_setup_skills.py` (offline) covers install, idempotence, dry run, refusal without a terminal, the Claude Code gate, project scope, foreign folders, `--force`, `--remove` and `setup mcp`.
 
 ### Fetch Command (`src/commands/search.rs`)
 
@@ -401,7 +421,7 @@ Before modifying configs, after the plan, asks "Make the changes above?" with th
 
 **Non-interactive use:** `configure-mcp` and `reset` accept `-y`/`--yes` to skip the confirmation prompt (CI, headless agents); a truthy `KEENABLE_YES` does the same (not for `monitors delete`, see Monitors Command). Without either (and, for `configure-mcp` only, without the saved `skip_setup_confirmation`), a non-TTY stdin exits 1 with a hint naming both instead of hanging on the prompt: deliberately not relaxed further, since these commands write users' client configs.
 
-**Environment switches** (`src/env.rs`): `env::switch_on(name)` is the one parser: `1`/`true`/`yes`/`on` (any case, trimmed) are on; unset, empty, `0`/`false`/`no`/`off` are off; anything else is off with a one-line `warning: ignoring NAME="value": …` on stderr. `KEENABLE_YES` is OR-ed with `--yes` by `env::yes_or(yes)` where the prompt would be shown (`confirm_configure`, after the saved `skip_setup_confirmation`; `confirm_reset`; never `monitors::delete`), so a status-only `configure-mcp` / `reset` never reads it or warns about its value, and it is read only when nothing before it already skips the prompt. It applies with a terminal too, like `--yes`. `KEENABLE_NON_INTERACTIVE` (`env::non_interactive()`) is read only for a plain `login` (no `--api-key`, no `--complete`), which `apply_non_interactive_env` turns into `login --non-interactive` before anything else runs. There is no global `--non-interactive` flag on purpose: most commands would ignore it; the env var is the global switch. Neither variable changes any default when unset. The e2e `Runner` and the Rust stub tests remove both from the inherited environment.
+**Environment switches** (`src/env.rs`): `env::switch_on(name)` is the one parser: `1`/`true`/`yes`/`on` (any case, trimmed) are on; unset, empty, `0`/`false`/`no`/`off` are off; anything else is off with a one-line `warning: ignoring NAME="value": …` on stderr. `KEENABLE_YES` is OR-ed with `--yes` by `env::yes_or(yes)` where the prompt would be shown (`confirm_configure`, after the saved `skip_setup_confirmation`; `confirm_reset`; `setup::confirm`; never `monitors::delete`), so a status-only `configure-mcp` / `reset` never reads it or warns about its value, and it is read only when nothing before it already skips the prompt. It applies with a terminal too, like `--yes`. `KEENABLE_NON_INTERACTIVE` (`env::non_interactive()`) is read only for a plain `login` (no `--api-key`, no `--complete`), which `apply_non_interactive_env` turns into `login --non-interactive` before anything else runs. There is no global `--non-interactive` flag on purpose: most commands would ignore it; the env var is the global switch. Neither variable changes any default when unset. The e2e `Runner` and the Rust stub tests remove both from the inherited environment.
 
 **Adding a new client:** Add an `IDEDef` entry to `all_ides()` in `ide.rs` with `flag`, config path, `servers_key`, and `entry_style`. Also add the corresponding `--flag` to both `ConfigureMcp` and `Reset` commands in `main.rs`. If the client needs recommendations, add them to `show_recommendations()` in `mcp_common.rs`.
 

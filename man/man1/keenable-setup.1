@@ -1,0 +1,46 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-setup 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-setup \- Install Keenable agent skills and MCP in your coding agents
+.SH SYNOPSIS
+\fBkeenable setup\fR [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIcommand\fR]
+.SH DESCRIPTION
+Install Keenable agent skills and MCP in your coding agents
+.SH OPTIONS
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+keenable\-setup\-skills(1)
+Install the Keenable agent skills (keenable, keenable\-search, keenable\-fetch, research, docs lookup)
+.TP
+keenable\-setup\-mcp(1)
+Configure Keenable MCP in your AI clients (same as `keenable configure\-mcp`)
+.SH EXTRA
+.nf
+Without a subcommand, shows which agents have the Keenable skills and whether they are
+up to date, and points at the next step.
+
+Skills teach coding agents (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Windsurf,
+Devin, GitHub Copilot) to search and read the web with `keenable search` and `keenable fetch`.
+They are built into this binary, so the installed skills always match the installed CLI.
+MCP is the other way in: the agent calls Keenable\*(Aqs hosted MCP server instead of the CLI.
+
+Examples:
+  keenable setup                          Show skills status for detected agents
+  keenable setup skills                   Install the skills for every detected agent (asks first)
+  keenable setup skills \-\-agent claude\-code,codex   Only these agents
+  keenable setup skills \-\-project         Into this project (.claude/skills, .agents/skills, ...)
+  keenable setup skills \-\-dry\-run         List what would change, change nothing
+  keenable setup skills \-\-yes             Without confirmation (CI; agents: ask the user first)
+  keenable setup skills \-\-remove          Remove the skills this command installed
+  keenable setup mcp \-\-all                Same as keenable configure\-mcp \-\-all
+
+Also available without the CLI: npx skills add keenableai/keenable\-cli
+Docs: https://docs.keenable.ai/cli#agent\-skills
+.fi

@@ -126,6 +126,7 @@ class Runner:
         timeout: int = 90,
         env: dict | None = None,
         input: str | None = None,
+        cwd: str | None = None,
     ) -> Result:
         cmd = [self.bin, *args]
         if key:
@@ -165,7 +166,7 @@ class Runner:
             # by mistake (e.g. a configure/reset run that forgot --yes) must
             # fail fast on a non-terminal rather than hang the suite.
             input=input, stdin=subprocess.DEVNULL if input is None else None,
-            env=env, timeout=timeout,
+            env=env, timeout=timeout, cwd=cwd,
         ))
 
 
