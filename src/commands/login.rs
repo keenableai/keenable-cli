@@ -22,11 +22,25 @@ const LEGACY_AGENT_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:agent_co
 const SLOW_DOWN_STEP_SECS: u64 = 5;
 const MAX_SERVER_ERROR_RETRIES: u32 = 3;
 const EXPIRED_MESSAGE: &str = "Code expired. Please run `keenable login` again.";
+/// `login --complete` without `--expires-at` (a device code from an older
+/// `--non-interactive`) doesn't know when its code was issued, so it waits
+/// at most the default code lifetime.
+const COMPLETE_MAX_WAIT_SECS: u64 = DEFAULT_EXPIRES_IN;
+/// `login --complete` gives up after this many polls in a row that got no
+/// HTTP answer: an agent waits on the command, so a dead network must fail
+/// (exit 7) instead of holding it for the code's whole lifetime.
+const MAX_TRANSPORT_ERRORS: u32 = 3;
+const DEFAULT_EXPIRES_IN: u64 = 600;
+/// The longest any login waits for approval, whatever lifetime it is given.
+const MAX_WAIT_SECS: u64 = 24 * 60 * 60;
+const DEFAULT_INTERVAL: u64 = 5;
 
 struct DeviceCode {
     device_code: String,
     user_code: String,
     verification_uri: String,
+    /// The link with the code already in it (RFC 8628), when the server sends one.
+    verification_uri_complete: Option<String>,
     expires_in: u64,
     interval: u64,
 }
@@ -44,8 +58,19 @@ fn error_detail(body: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// The reason in a refusal sent as plain text rather than JSON: its first
+/// non-empty line, at most 200 characters. An HTML page (a proxy's error
+/// page) gives none.
+fn plain_text_reason(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    if line.starts_with('<') {
+        return None;
+    }
+    Some(line.chars().take(200).collect())
+}
+
 /// The first non-empty line of `input`, trimmed: the API key for
-/// `login --api-key -`.
+/// `login --api-key -`, or the device code for `login --complete -`.
 fn read_key(input: impl std::io::BufRead) -> Result<String, &'static str> {
     for line in input.lines() {
         let line = line.map_err(|_| "Could not read the API key from stdin")?;
@@ -85,6 +110,62 @@ fn is_web_link(link: &str) -> bool {
     }
 }
 
+/// The sign-in link to show: `verification_uri_complete` when it is a web
+/// link (it already carries the code), else `verification_uri`. None when
+/// neither is a web link: a link from the server is never handed on unless
+/// it is a web page.
+fn browser_url(code: &DeviceCode) -> Option<String> {
+    code.verification_uri_complete
+        .iter()
+        .chain(std::iter::once(&code.verification_uri))
+        .map(|link| crate::ui::one_line(link))
+        .find(|link| is_web_link(link))
+}
+
+/// The command that finishes a `--non-interactive` login, as argv: the
+/// device code, the poll interval the server asked for, and when the code
+/// expires (Unix seconds), since `--complete` runs in another process.
+fn next_step(code: &DeviceCode, now: u64) -> Vec<String> {
+    vec![
+        "keenable".into(),
+        "login".into(),
+        "--complete".into(),
+        code.device_code.clone(),
+        "--interval".into(),
+        code.interval.to_string(),
+        "--expires-at".into(),
+        now.saturating_add(code.expires_in).to_string(),
+    ]
+}
+
+/// What `login --non-interactive` prints: everything an agent needs to show
+/// the person the link (`browser_url`, a web link) and code, and the command
+/// that collects the key. `now` is the time in Unix seconds.
+fn handshake_json(code: &DeviceCode, browser_url: &str, now: u64) -> serde_json::Value {
+    serde_json::json!({
+        "browser_url": browser_url,
+        "verification_code": code.user_code,
+        "expires_in": code.expires_in,
+        "interval": code.interval,
+        "next_step": next_step(code, now),
+    })
+}
+
+const NOT_A_WEB_LINK: &str = "The server sent a sign-in link that is not a web page; not using it";
+const USE_A_KEY_HINT: &str =
+    "Save a key from https://keenable.ai/console instead: keenable login --api-key -";
+
+const LOGIN_FAILED: &str = "Login failed";
+
+/// A failed login as an error with a message: `Login failed: <why>`.
+fn login_failed(why: impl Into<String>) -> ApiError {
+    ApiError {
+        error: LOGIN_FAILED.into(),
+        message: Some(why.into()),
+        ..Default::default()
+    }
+}
+
 fn login_error(msg: impl Into<String>) -> ApiError {
     ApiError {
         error: msg.into(),
@@ -105,18 +186,34 @@ async fn request_code(client: &Client, label: &str) -> Result<DeviceCode, Box<Ap
         .map_err(|e| ApiError::from_transport(&e))?;
 
     if !resp.status().is_success() {
+        // The same error search and fetch get (the body's `error`, v1 fields,
+        // retry time, request id), so `--non-interactive` exits and reports
+        // like them; an OAuth `error_description` fills in the message. The
+        // body's `fix` stays in `fix` only, not repeated in `message`.
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        let detail = serde_json::from_str::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|v| error_detail(&v))
-            .unwrap_or(body);
-        return Err(Box::new(ApiError {
-            status: status.as_u16(),
-            error: format!("HTTP {}", status),
-            message: Some(detail),
-            ..Default::default()
-        }));
+        let (mut err, body, text) = crate::api::error_response(resp).await;
+        if !body.as_ref().is_some_and(|b| b["error"].is_string()) {
+            err.error = format!("HTTP {status}");
+        }
+        // The reason: an OAuth `error_description`, else the body's `message`
+        // (already set), else a `detail` (FastAPI, RFC 7807), else the first
+        // line of a body that isn't JSON.
+        let field = |key: &str| {
+            body.as_ref()
+                .and_then(|b| b[key].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        if let Some(desc) = field("error_description") {
+            err.message = Some(desc);
+        } else if err.message.as_deref().is_none_or(|m| m.trim().is_empty()) {
+            err.message = match body {
+                Some(_) => field("detail"),
+                None => plain_text_reason(&text),
+            };
+        }
+        return Err(Box::new(err));
     }
 
     let data: serde_json::Value = resp
@@ -138,16 +235,24 @@ async fn request_code(client: &Client, label: &str) -> Result<DeviceCode, Box<Ap
             .as_str()
             .ok_or_else(|| login_error("Missing verification_uri"))?
             .to_string(),
-        expires_in: data["expires_in"].as_u64().unwrap_or(600),
-        interval: data["interval"].as_u64().unwrap_or(5),
+        verification_uri_complete: data["verification_uri_complete"]
+            .as_str()
+            .map(str::to_string),
+        expires_in: data["expires_in"].as_u64().unwrap_or(DEFAULT_EXPIRES_IN),
+        interval: data["interval"].as_u64().unwrap_or(DEFAULT_INTERVAL),
     })
 }
 
 #[derive(Debug, PartialEq)]
 enum PollStep {
     Done(String),
-    Wait { interval: u64, next_wait: u64 },
+    Wait {
+        interval: u64,
+        next_wait: u64,
+    },
     UseLegacyGrant,
+    /// The code expired (or the server never issued it).
+    Expired,
     Fail(String),
 }
 
@@ -216,7 +321,7 @@ fn classify_poll(
     let retry_after = retry_after.or_else(|| body.and_then(body_retry_after));
 
     if status == 429 {
-        let backed_off = interval + SLOW_DOWN_STEP_SECS;
+        let backed_off = interval.saturating_add(SLOW_DOWN_STEP_SECS);
         return PollStep::Wait {
             interval: backed_off,
             next_wait: retry_after.unwrap_or(backed_off).max(backed_off),
@@ -261,30 +366,165 @@ fn classify_poll(
             }
         }
         Some("slow_down") => {
-            let interval = (interval + SLOW_DOWN_STEP_SECS).max(server_interval);
+            let interval = interval
+                .saturating_add(SLOW_DOWN_STEP_SECS)
+                .max(server_interval);
             PollStep::Wait {
                 interval,
                 next_wait: interval,
             }
         }
         Some("access_denied") => PollStep::Fail("Authorization was denied.".to_string()),
-        Some("expired_token") => PollStep::Fail(EXPIRED_MESSAGE.to_string()),
+        Some("expired_token") => PollStep::Expired,
         Some(e) => PollStep::Fail(unknown_error_message(e, body)),
         None => keep,
     }
 }
 
+/// How `poll_for_token` runs: for the interactive `keenable login`, or for
+/// `keenable login --complete`, which an agent runs after the person
+/// approved (or while they do).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PollMode {
+    /// With the poll interval and code lifetime the server sent.
+    Interactive { interval: u64, expires_in: u64 },
+    /// With the interval and expiry (Unix seconds) that `--non-interactive`
+    /// put in `next_step`, when given.
+    Complete {
+        interval: Option<u64>,
+        expires_at: Option<u64>,
+    },
+}
+
+impl PollMode {
+    /// The poll interval and how long to wait at most, in seconds, at `now`
+    /// (Unix seconds). `--complete` without its `next_step` values uses the
+    /// defaults.
+    fn timing(self, now: u64) -> (u64, u64) {
+        match self {
+            PollMode::Interactive {
+                interval,
+                expires_in,
+            } => (interval, expires_in),
+            PollMode::Complete {
+                interval,
+                expires_at,
+            } => (
+                interval.unwrap_or(DEFAULT_INTERVAL),
+                expires_at.map_or(COMPLETE_MAX_WAIT_SECS, |at| at.saturating_sub(now)),
+            ),
+        }
+    }
+
+    /// The first poll: the interactive flow just showed the code, so it
+    /// waits one interval; `--complete` runs later and asks at once.
+    fn first_wait(self, interval: u64) -> u64 {
+        match self {
+            PollMode::Interactive { .. } => interval,
+            PollMode::Complete { .. } => 0,
+        }
+    }
+
+    /// Polls in a row without an HTTP answer before giving up. The
+    /// interactive flow keeps polling: the person is mid-authorization in
+    /// the browser, and a dropped poll must not abort the whole flow.
+    fn max_transport_errors(self) -> Option<u32> {
+        match self {
+            PollMode::Interactive { .. } => None,
+            PollMode::Complete { .. } => Some(MAX_TRANSPORT_ERRORS),
+        }
+    }
+
+    /// Whether a 5xx without a JSON `error` (a gateway's page) counts toward
+    /// `MAX_SERVER_ERROR_RETRIES`: for `--complete`, so a valid code exits 9
+    /// rather than waiting out its lifetime and reading as expired.
+    fn counts_every_server_error(self) -> bool {
+        matches!(self, PollMode::Complete { .. })
+    }
+
+    /// The message when the server says the code expired.
+    fn expired_message(self) -> &'static str {
+        match self {
+            PollMode::Interactive { .. } => EXPIRED_MESSAGE,
+            PollMode::Complete { .. } => "The device code expired, or Keenable never issued it.",
+        }
+    }
+
+    /// The message when the wait ran out before the server answered.
+    fn timeout_message(self) -> &'static str {
+        match self {
+            PollMode::Interactive { .. } => EXPIRED_MESSAGE,
+            PollMode::Complete { .. } => "No approval before the device code expired.",
+        }
+    }
+}
+
+/// The fields of the token response that say which key was issued, for
+/// `--complete`'s success JSON: never `api_key` or `access_token`.
+const IDENTITY_FIELDS: [&str; 3] = ["org_id", "key_id", "label"];
+
+/// What the token endpoint returned on approval: the key, plus the
+/// non-secret `IDENTITY_FIELDS` it sent.
+struct Token {
+    api_key: String,
+    identity: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The `IDENTITY_FIELDS` the token response holds as non-blank strings,
+/// with any copy of the issued `key` masked (a full key is never printed).
+/// Anything else (absent, null, another type) is left out, never invented.
+fn token_identity(
+    body: Option<&serde_json::Value>,
+    key: &str,
+) -> serde_json::Map<String, serde_json::Value> {
+    let scrubber = crate::commands::status::Scrubber::new(key);
+    IDENTITY_FIELDS
+        .iter()
+        .filter_map(|field| {
+            let mut value = body?.get(*field)?.as_str()?.to_string();
+            scrubber.text(&mut value);
+            (!value.trim().is_empty()).then(|| (field.to_string(), value.into()))
+        })
+        .collect()
+}
+
+/// What `login --complete` prints on success: `ok` plus the identity the
+/// token response carried.
+fn complete_json(identity: serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    out.insert("ok".into(), true.into());
+    out.extend(identity);
+    serde_json::Value::Object(out)
+}
+
+/// Poll until the person approves and the server returns the key. A failure
+/// is a `Login failed` error with the reason (plus the server's `type`,
+/// `code`, `fix` and `docs_url` when it sent them), or, for `--complete`, a
+/// transport error when the network stays down.
 async fn poll_for_token(
     client: &Client,
     device_code: &str,
-    interval: u64,
-    expires_in: u64,
-) -> Result<String, String> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(expires_in);
+    mode: PollMode,
+) -> Result<Token, Box<ApiError>> {
+    let (interval, expires_in) = mode.timing(crate::update::now_epoch());
+    // Capped, so an absurd lifetime (a typo'd --expires-at) can't overflow
+    // the deadline.
+    let deadline = std::time::Instant::now() + Duration::from_secs(expires_in.min(MAX_WAIT_SECS));
     let mut interval = interval.max(1); // a server-sent 0 must not busy-poll
-    let mut next_wait = interval;
+    let mut next_wait = mode.first_wait(interval);
     let mut legacy = false;
     let mut server_errors = 0;
+    let mut transport_errors = 0;
+
+    let failed = |why: &str, status: u16, body: Option<&serde_json::Value>| {
+        Box::new(
+            ApiError {
+                status,
+                ..login_failed(why)
+            }
+            .with_v1_fields_opt(body),
+        )
+    };
 
     loop {
         // A server-sent Retry-After must not keep login waiting past the code's lifetime.
@@ -293,7 +533,7 @@ async fn poll_for_token(
             Some(wait) => tokio::time::sleep(wait).await,
             None => {
                 tokio::time::sleep(remaining).await;
-                return Err(EXPIRED_MESSAGE.to_string());
+                return Err(failed(mode.timeout_message(), 0, None));
             }
         }
         next_wait = interval;
@@ -312,36 +552,75 @@ async fn poll_for_token(
             })
         };
 
-        // The user is mid-authorization in the browser; a dropped poll must
-        // not abort the whole flow — keep polling until the code expires.
-        let resp = match client
+        // A poll that stalls must not run past the deadline: its timeout
+        // (body included) is the time left, at most 10s.
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(failed(mode.timeout_message(), 0, None));
+        }
+        let sent = client
             .post(api_url("/v1/auth/agent/token"))
             .json(&payload)
-            .timeout(Duration::from_secs(10))
+            .timeout(remaining.min(Duration::from_secs(10)))
             .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(_) => continue,
+            .await;
+        // A response whose body never arrives is as much a dropped poll as
+        // one that never connects.
+        let answer = match sent {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse::<u64>().ok());
+                resp.bytes().await.map(|raw| (status, retry_after, raw))
+            }
+            Err(e) => Err(e),
         };
+        // A dropped poll keeps polling (see `PollMode::max_transport_errors`),
+        // unless the deadline cut it short: then the code has expired.
+        let (status, retry_after, raw) = match answer {
+            Ok(answer) => {
+                transport_errors = 0;
+                answer
+            }
+            Err(_) if std::time::Instant::now() >= deadline => {
+                return Err(failed(mode.timeout_message(), 0, None));
+            }
+            Err(e) => {
+                transport_errors += 1;
+                match mode.max_transport_errors() {
+                    Some(max) if transport_errors >= max => {
+                        return Err(Box::new(ApiError::from_transport(&e)));
+                    }
+                    _ => continue,
+                }
+            }
+        };
+        let body: Option<serde_json::Value> = serde_json::from_slice(&raw).ok();
 
-        let status = resp.status().as_u16();
-        let retry_after = resp
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok());
-        let body: Option<serde_json::Value> = resp.json().await.ok();
-
-        // A backend that keeps failing must not hang login until the code expires.
-        match server_error_failure(status, body.as_ref()) {
-            Some(message) if server_errors >= MAX_SERVER_ERROR_RETRIES => return Err(message),
+        // A backend that keeps failing must not hang login until the code
+        // expires (see `PollMode::counts_every_server_error`).
+        let server_error = server_error_failure(status, body.as_ref()).or_else(|| {
+            (mode.counts_every_server_error() && status >= 500)
+                .then(|| format!("Authorization error: HTTP {status}"))
+        });
+        match server_error {
+            Some(message) if server_errors >= MAX_SERVER_ERROR_RETRIES => {
+                return Err(failed(&message, status, body.as_ref()));
+            }
             Some(_) => server_errors += 1,
             None => server_errors = 0,
         }
 
         match classify_poll(status, retry_after, body.as_ref(), interval) {
-            PollStep::Done(key) => return Ok(key),
+            PollStep::Done(key) => {
+                return Ok(Token {
+                    identity: token_identity(body.as_ref(), &key),
+                    api_key: key,
+                });
+            }
             PollStep::Wait {
                 interval: new_interval,
                 next_wait: wait,
@@ -354,8 +633,14 @@ async fn poll_for_token(
                 legacy = true;
                 next_wait = 0;
             }
-            PollStep::UseLegacyGrant => return Err(grant_rejected_message(body.as_ref())),
-            PollStep::Fail(message) => return Err(message),
+            PollStep::UseLegacyGrant => {
+                let message = grant_rejected_message(body.as_ref());
+                return Err(failed(&message, status, body.as_ref()));
+            }
+            PollStep::Expired => {
+                return Err(failed(mode.expired_message(), status, body.as_ref()));
+            }
+            PollStep::Fail(message) => return Err(failed(&message, status, body.as_ref())),
         }
     }
 }
@@ -441,6 +726,9 @@ pub async fn login(api_key: Option<&str>) {
 
     let fail = |e: ApiError| -> ! {
         ui::error(&format!("Failed to start login: {}", e.display()));
+        if let Some(fix) = &e.fix {
+            ui::hint(&ui::printable(fix));
+        }
         e.print_details();
         eprintln!();
         std::process::exit(1);
@@ -460,8 +748,8 @@ pub async fn login(api_key: Option<&str>) {
     // or an app URL scheme.
     let link = ui::one_line(&code.verification_uri);
     if !is_web_link(&link) {
-        ui::error("The server sent a sign-in link that is not a web page; not using it");
-        ui::hint("Save a key from https://keenable.ai/console instead: keenable login --api-key -");
+        ui::error(NOT_A_WEB_LINK);
+        ui::hint(USE_A_KEY_HINT);
         eprintln!();
         std::process::exit(1);
     }
@@ -472,15 +760,22 @@ pub async fn login(api_key: Option<&str>) {
         link.cyan(),
         ui::one_line(&code.user_code).yellow().bold()
     ));
+    // Not switched on by itself: agents that run `keenable login` today and
+    // wait for it must keep getting the blocking flow.
+    if !std::io::stdin().is_terminal() {
+        ui::sub_hint(AGENT_FLOW_HINT);
+    }
 
     // Step 3: Poll for approval
     let step_lines = ui::step("Waiting for approval...");
-    let api_key = match poll_for_token(&client, &code.device_code, code.interval, code.expires_in)
-        .await
-    {
-        Ok(key) => key,
+    let mode = PollMode::Interactive {
+        interval: code.interval,
+        expires_in: code.expires_in,
+    };
+    let api_key = match poll_for_token(&client, &code.device_code, mode).await {
+        Ok(token) => token.api_key,
         Err(e) => {
-            ui::error(&ui::printable(&e));
+            ui::error(&ui::printable(e.message.as_deref().unwrap_or(&e.error)));
             ui::hint(
                 "Run keenable login again, or save a key from https://keenable.ai/console with: keenable login --api-key -",
             );
@@ -496,6 +791,176 @@ pub async fn login(api_key: Option<&str>) {
     ui::success("Logged in");
 
     ui::hint(&format!("Next: {}", "keenable configure-mcp".cyan()));
+    eprintln!();
+}
+
+const AGENT_FLOW_HINT: &str = "Agents: keenable login --non-interactive prints the code as JSON and exits; then run the next_step command it prints";
+const NEW_CODE_HINT: &str = "Run keenable login --non-interactive for a new code, or save a key from https://keenable.ai/console with: keenable login --api-key -";
+const KEY_NOT_SAVED_HINT: &str = "The key was issued but could not be saved. Fix the problem, then run keenable login --non-interactive again";
+const RETRY_COMPLETE_HINT: &str = "Keenable's login service is failing; the device code is still valid until it expires. Run the same keenable login --complete again later";
+
+/// How a failed `--complete` exits, and the hint it prints. A network error
+/// or a server error that persists says nothing about the code, so it keeps
+/// the CLI's exit code (7, 9) and a hint to run the same command again;
+/// anything else (expired, denied, already used, invalid) needs a new code
+/// and exits 1.
+fn complete_failure(err: &ApiError) -> (i32, String) {
+    if err.transport {
+        let hint = err.transport_hint.clone().unwrap_or_else(|| {
+            "Check the network, then run the same keenable login --complete again".into()
+        });
+        return (err.exit_code(), hint);
+    }
+    // By status, not `exit_code()`: a 5xx whose body carries another type
+    // is still the login service failing, and the code still valid.
+    if err.status >= 500 {
+        return (crate::api::exit_code::SERVER, RETRY_COMPLETE_HINT.into());
+    }
+    (1, NEW_CODE_HINT.into())
+}
+
+/// Print one line of JSON on stdout.
+fn print_json_line(value: &serde_json::Value) {
+    crate::output::print_machine(value, crate::output::Output::Json);
+}
+
+/// Fail an agent-mode login: the JSON error on stdout (the keys of search's
+/// YAML errors plus `hint`), a one-line `error:` summary on stderr, and exit
+/// with `exit`.
+fn exit_agent_error(err: &ApiError, hint: &str, exit: i32) -> ! {
+    // Sent without a key, so a keyless 429 carries `billing_url` like
+    // search's.
+    print_json_line(&err.to_machine_value_with_hint(false, Some(hint.to_string())));
+    crate::ui::error_line(&err.summary_line());
+    std::process::exit(exit);
+}
+
+/// A local setup error of an agent-mode login (bad SSL_CERT_FILE, client
+/// build): its transport hint, if any, and exit 1.
+fn exit_agent_local_error(err: impl Into<ApiError>) -> ! {
+    let err = err.into();
+    let hint = err.transport_hint.clone().unwrap_or_default();
+    exit_agent_error(&err, &hint, 1)
+}
+
+const CONFIG_WRITE_HINT: &str =
+    "Make sure the directory of the config file is writable, then run the command again";
+
+/// Fail an agent-mode login on a config.json that can't be changed.
+fn exit_agent_config_error(err: &config::ConfigError, hint: &str) -> ! {
+    exit_agent_error(&login_failed(err.message()), hint, 1)
+}
+
+/// The local checks both agent steps run before any request, reported as
+/// JSON: a home directory to keep the config in, a bad SSL_CERT_FILE (not a
+/// network blip), a config.json that can't be written (so no key is
+/// provisioned that can't be saved). Returns the HTTP client.
+fn agent_preflight() -> Client {
+    if config::home_dir().is_none() {
+        exit_agent_error(&login_failed(config::NO_HOME), config::NO_HOME_HINT, 1);
+    }
+    if let Err(e) = crate::net::check_cert_file() {
+        exit_agent_local_error(e);
+    }
+    if let Err(e) = config::check_config_writable() {
+        let hint = match e {
+            config::ConfigError::Refused(..) => config::CONFIG_ERROR_HINT,
+            config::ConfigError::Write(..) => CONFIG_WRITE_HINT,
+        };
+        exit_agent_config_error(&e, hint);
+    }
+    crate::api::bare_client().unwrap_or_else(|e| exit_agent_local_error(e))
+}
+
+/// `keenable login --non-interactive`: step 1 of the agent login. Requests
+/// a device code, prints the link, the code and the command that finishes
+/// the login as one line of JSON, and exits without waiting or opening a
+/// browser.
+pub async fn login_start() {
+    use crate::ui;
+
+    ui::header("keenable login");
+    let client = agent_preflight();
+
+    let label = format!("{}-cli", machine_name());
+    let code = match request_code(&client, &label).await {
+        Ok(c) => c,
+        Err(e) => {
+            let hint = e
+                .transport_hint
+                .clone()
+                .unwrap_or_else(|| format!("Try again later. {USE_A_KEY_HINT}"));
+            exit_agent_error(&e, &hint, e.exit_code());
+        }
+    };
+    let Some(link) = browser_url(&code) else {
+        exit_agent_error(&login_failed(NOT_A_WEB_LINK), USE_A_KEY_HINT, 1);
+    };
+    print_json_line(&handshake_json(&code, &link, crate::update::now_epoch()));
+
+    ui::step_done("Requested device code");
+    // Never the device code: it redeems the key once approved, and stderr
+    // often lands in shared logs. It is only in `next_step`, on stdout.
+    ui::hint(&format!(
+        "Open {} and enter code {}, then run the next_step command from the JSON on stdout",
+        link,
+        ui::one_line(&code.user_code),
+    ));
+    eprintln!();
+}
+
+/// `keenable login --complete <DEVICE_CODE>`: step 2 of the agent login.
+/// Polls until the person approves (every `interval` seconds, until
+/// `expires_at`, both from `next_step`; else every 5 seconds for at most 10
+/// minutes), saves the key like the interactive flow, and prints
+/// `{"ok":true}` plus the `org_id`, `key_id` and `label` the token response
+/// carried.
+pub async fn login_complete(device_code: &str, interval: Option<u64>, expires_at: Option<u64>) {
+    use crate::ui;
+
+    ui::header("keenable login");
+    const CODE_HINT: &str = "Pass the device code from the next_step that keenable login --non-interactive printed, or pipe it in with --complete -";
+    // `-` reads the code from stdin, out of the process list (like
+    // `--api-key -`). It never waits for typing.
+    let from_stdin = (device_code == "-").then(|| {
+        let code = (!std::io::stdin().is_terminal())
+            .then(|| read_key(std::io::stdin().lock()).ok())
+            .flatten();
+        code.unwrap_or_else(|| {
+            exit_agent_error(&login_failed("No device code on stdin"), CODE_HINT, 1)
+        })
+    });
+    let device_code = from_stdin.as_deref().unwrap_or(device_code).trim();
+    if device_code.is_empty() {
+        exit_agent_error(&login_failed("The device code is empty"), CODE_HINT, 1);
+    }
+    let client = agent_preflight();
+
+    let step_lines = ui::step("Waiting for approval...");
+    let mode = PollMode::Complete {
+        interval,
+        expires_at,
+    };
+    let token = match poll_for_token(&client, device_code, mode).await {
+        Ok(token) => token,
+        Err(e) => {
+            let (exit, hint) = complete_failure(&e);
+            exit_agent_error(&e, &hint, exit);
+        }
+    };
+    ui::step_done_replace("Approved", step_lines);
+
+    // Saved and the daemon restarted as the interactive flow does, but a
+    // failure is reported as JSON too. The code is spent by now.
+    match config::try_set_api_key(&token.api_key) {
+        Ok(true) => {}
+        Ok(false) => exit_agent_error(&login_failed(BLANK_KEY), NEW_CODE_HINT, 1),
+        Err(e) => exit_agent_config_error(&e, KEY_NOT_SAVED_HINT),
+    }
+    daemon::kill_daemon();
+    print_json_line(&complete_json(token.identity));
+    ui::success("Logged in");
+    ui::hint(&format!("Next: {}", "keenable configure-mcp --all".cyan()));
     eprintln!();
 }
 
@@ -542,6 +1007,20 @@ pub fn logout() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plain_text_reason_takes_the_first_line_and_skips_html() {
+        assert_eq!(
+            plain_text_reason("\n  Blocked here. \nmore").as_deref(),
+            Some("Blocked here.")
+        );
+        assert_eq!(plain_text_reason("<html><body>502</body></html>"), None);
+        assert_eq!(plain_text_reason("  \n"), None);
+        assert_eq!(
+            plain_text_reason(&"x".repeat(500)).map(|s| s.len()),
+            Some(200)
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -577,6 +1056,251 @@ mod tests {
         }
     }
     use serde_json::json;
+
+    fn device_code(uri: &str, complete: Option<&str>) -> DeviceCode {
+        DeviceCode {
+            device_code: "dev_123".into(),
+            user_code: "ABCD-EFGH".into(),
+            verification_uri: uri.into(),
+            verification_uri_complete: complete.map(String::from),
+            expires_in: 600,
+            interval: 5,
+        }
+    }
+
+    #[test]
+    fn next_step_carries_the_device_code_interval_and_expiry() {
+        let mut code = device_code("https://app.keenable.ai/link", None);
+        code.interval = 30;
+        assert_eq!(
+            next_step(&code, 1_000),
+            [
+                "keenable",
+                "login",
+                "--complete",
+                "dev_123",
+                "--interval",
+                "30",
+                "--expires-at",
+                "1600"
+            ]
+        );
+    }
+
+    #[test]
+    fn next_step_parses_as_the_complete_command() {
+        use clap::Parser;
+        // A device code may start with a hyphen; next_step must still parse.
+        let mut code = device_code("https://app.keenable.ai/link", None);
+        code.device_code = "-abc123".into();
+        let cli = crate::Cli::try_parse_from(next_step(&code, 1_000)).unwrap();
+        match cli.command {
+            crate::Commands::Login {
+                complete,
+                interval,
+                expires_at,
+                ..
+            } => {
+                assert_eq!(complete.as_deref(), Some("-abc123"));
+                assert_eq!(interval, Some(5));
+                assert_eq!(expires_at, Some(1600));
+            }
+            _ => panic!("not login"),
+        }
+    }
+
+    #[test]
+    fn handshake_has_the_link_code_timing_and_next_step() {
+        let code = device_code(
+            "https://app.keenable.ai/link",
+            Some("https://app.keenable.ai/link?code=ABCD-EFGH"),
+        );
+        let v = handshake_json(&code, &browser_url(&code).unwrap(), 1_000);
+        assert_eq!(
+            v.to_string(),
+            r#"{"browser_url":"https://app.keenable.ai/link?code=ABCD-EFGH","verification_code":"ABCD-EFGH","expires_in":600,"interval":5,"next_step":["keenable","login","--complete","dev_123","--interval","5","--expires-at","1600"]}"#
+        );
+    }
+
+    #[test]
+    fn handshake_falls_back_to_verification_uri() {
+        let link = "https://app.keenable.ai/link";
+        for complete in [
+            None,
+            Some("file:///etc/passwd"),
+            Some("http://keenable.ai/x"),
+        ] {
+            assert_eq!(
+                browser_url(&device_code(link, complete)).as_deref(),
+                Some(link),
+                "{complete:?}"
+            );
+        }
+        let local = "http://127.0.0.1:3000/link";
+        assert_eq!(
+            browser_url(&device_code(local, None)).as_deref(),
+            Some(local)
+        );
+    }
+
+    #[test]
+    fn handshake_refuses_a_link_that_is_not_a_web_page() {
+        for (uri, complete) in [
+            ("http://app.keenable.ai/link", None),
+            ("file:///etc/passwd", None),
+            ("javascript:alert(1)", Some("ms-msdt:/id")),
+            (
+                "http://app.keenable.ai/link",
+                Some("http://app.keenable.ai/link?code=X"),
+            ),
+        ] {
+            assert_eq!(browser_url(&device_code(uri, complete)), None, "{uri}");
+        }
+    }
+
+    #[test]
+    fn browser_url_drops_control_characters() {
+        let code = device_code("https://app.keenable.ai/link\u{1b}]0;x\u{7}", None);
+        let link = browser_url(&code).unwrap();
+        assert!(!link.chars().any(char::is_control), "{link:?}");
+    }
+
+    #[test]
+    fn agent_errors_use_the_yaml_error_keys_plus_hint() {
+        let err = login_failed("Authorization was denied.").with_v1_fields(&json!({
+            "code": "device_code_denied",
+            "type": "invalid_request_error",
+        }));
+        assert_eq!(
+            err.to_machine_value_with_hint(false, Some("Run it again".into()))
+                .to_string(),
+            r#"{"error":"Login failed","type":"invalid_request_error","code":"device_code_denied","message":"Authorization was denied.","hint":"Run it again"}"#
+        );
+        // A keyless 429 adds billing_url after hint, as search's errors do.
+        let limited = ApiError {
+            status: 429,
+            error: "Too many requests".into(),
+            ..Default::default()
+        }
+        .with_v1_fields(
+            &json!({"type": "rate_limit_error", "billing_url": "https://keenable.ai/b"}),
+        );
+        let v = limited.to_machine_value_with_hint(false, Some("Later".into()));
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys.last().map(|k| k.as_str()), Some("billing_url"), "{v}");
+        assert_eq!(v["hint"], "Later");
+    }
+
+    #[test]
+    fn backoff_never_overflows() {
+        let max = u64::MAX;
+        assert_eq!(classify_poll(429, None, None, max), wait(max, max));
+        assert_eq!(
+            classify_poll(400, None, Some(&json!({"error": "slow_down"})), max),
+            wait(max, max)
+        );
+    }
+
+    #[test]
+    fn complete_prints_the_identity_but_never_the_key() {
+        let body = json!({
+            "api_key": "keen_secret",
+            "access_token": "keen_secret",
+            "token_type": "Bearer",
+            "key_id": "key_1",
+            "org_id": "org_1",
+            "label": "agent on build-01",
+        });
+        assert_eq!(
+            complete_json(token_identity(Some(&body), "keen_secret")).to_string(),
+            r#"{"ok":true,"org_id":"org_1","key_id":"key_1","label":"agent on build-01"}"#
+        );
+        // Unknown, null, blank or non-string fields are left out.
+        let sparse = json!({"api_key": "keen_x", "org_id": null, "key_id": 7, "label": " "});
+        assert_eq!(
+            complete_json(token_identity(Some(&sparse), "keen_x")),
+            json!({"ok": true})
+        );
+        assert_eq!(
+            complete_json(token_identity(None, "keen_x")),
+            json!({"ok": true})
+        );
+        // A server that echoes the key in an identity field: masked.
+        let key = "keen_abcdefghijklmnopwxyz";
+        let echo = json!({"api_key": key, "key_id": key, "label": format!("cli {key}")});
+        let out = complete_json(token_identity(Some(&echo), key)).to_string();
+        assert!(!out.contains(key), "{out}");
+        assert!(out.contains("keen_…wxyz"), "{out}");
+    }
+
+    #[test]
+    fn complete_keeps_a_valid_code_on_network_and_server_errors() {
+        // A server error that persists: exit 9, run the same command again.
+        let unavailable = ApiError {
+            status: 503,
+            ..login_failed("Authorization error: Service unavailable")
+        }
+        .with_v1_fields(&json!({"type": "api_error", "code": "device_login_unavailable"}));
+        let (exit, hint) = complete_failure(&unavailable);
+        assert_eq!(exit, 9);
+        assert!(hint.contains("same keenable login --complete"), "{hint}");
+        assert!(!hint.contains("--non-interactive"), "{hint}");
+        // An older server without a v1 type: still 9 from the status.
+        let untyped = ApiError {
+            status: 500,
+            ..login_failed("Authorization error: Internal server error")
+        };
+        assert_eq!(complete_failure(&untyped).0, 9);
+        // A 5xx whose body carries a type that maps elsewhere: still 9.
+        for kind in ["rate_limit_error", "authentication_error"] {
+            let odd = ApiError {
+                status: 503,
+                ..login_failed("Authorization error: HTTP 503")
+            }
+            .with_v1_fields(&json!({"type": kind}));
+            assert_eq!(complete_failure(&odd).0, 9, "{kind}");
+        }
+        // An expired, denied or used code needs a new one.
+        let expired = ApiError {
+            status: 400,
+            ..login_failed("The device code expired, or Keenable never issued it.")
+        };
+        assert_eq!(complete_failure(&expired), (1, NEW_CODE_HINT.to_string()));
+        // The wait ran out: no status, not a transport error.
+        assert_eq!(complete_failure(&login_failed("timeout")).0, 1);
+    }
+
+    #[test]
+    fn complete_asks_at_once_and_stops_on_a_dead_network() {
+        let interactive = PollMode::Interactive {
+            interval: 5,
+            expires_in: 600,
+        };
+        let complete = PollMode::Complete {
+            interval: None,
+            expires_at: None,
+        };
+        assert_eq!(interactive.timing(1_000), (5, 600));
+        // Without next_step's values: the defaults.
+        assert_eq!(
+            complete.timing(1_000),
+            (DEFAULT_INTERVAL, DEFAULT_EXPIRES_IN)
+        );
+        // With them: the server's interval, and the time the code has left.
+        let carried = PollMode::Complete {
+            interval: Some(30),
+            expires_at: Some(2_800),
+        };
+        assert_eq!(carried.timing(1_000), (30, 1_800));
+        assert_eq!(carried.timing(3_000), (30, 0));
+        assert_eq!(interactive.first_wait(5), 5);
+        assert_eq!(complete.first_wait(5), 0);
+        assert_eq!(interactive.max_transport_errors(), None);
+        assert_eq!(complete.max_transport_errors(), Some(MAX_TRANSPORT_ERRORS));
+        // The interactive flow keeps its messages.
+        assert_eq!(interactive.expired_message(), EXPIRED_MESSAGE);
+        assert_eq!(interactive.timeout_message(), EXPIRED_MESSAGE);
+    }
 
     fn wait(interval: u64, next_wait: u64) -> PollStep {
         PollStep::Wait {
@@ -643,7 +1367,7 @@ mod tests {
         for status in [200, 400] {
             assert_eq!(
                 classify_poll(status, None, Some(&json!({"error": "expired_token"})), 5),
-                PollStep::Fail(EXPIRED_MESSAGE.into())
+                PollStep::Expired
             );
             assert_eq!(
                 classify_poll(status, None, Some(&json!({"error": "access_denied"})), 5),

@@ -35,7 +35,8 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
-fn now_epoch() -> u64 {
+/// Now, in Unix seconds.
+pub fn now_epoch() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

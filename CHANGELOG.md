@@ -10,6 +10,25 @@ that heading into the version number.
 
 ## Unreleased
 
+- `-p` prints the organization's balance in dollars, exactly as the API
+  sends it: `Balance left: $399.996 (https://keenable.ai/console)`, from the
+  response's `usage.balance`. Servers that send no balance still get
+  `Credits left: N`. Ready for the API's new usage object (one `usage` per
+  fetch call, string amounts, no `credits_remaining`): a single-URL `fetch`
+  then adds the call's `usage` to the page it prints (YAML, `--json` and
+  `-p`), and a fetch of several URLs shows the call's balance.
+- `keenable login --non-interactive` and `keenable login --complete
+  <DEVICE_CODE>` log an agent in in two steps: the first prints the sign-in
+  link, the code and the next command (`next_step`, with the poll interval
+  and the code's expiry) as one line of JSON and exits; the second waits for
+  the approval, saves the key and prints `{"ok":true}` with the new key's
+  `org_id`, `key_id` and `label`. The device code is only in `next_step`,
+  never on stderr; `--complete -` reads it from stdin, out of the process
+  list. Failures are a JSON error on
+  stdout, with the same exit codes as search and fetch; a code that is still
+  valid (network error, login service failing) exits 7 or 9, not 1. Plain
+  `keenable login` is unchanged, and points at the two-step flow on stderr
+  when stdin isn't a terminal.
 - New `keenable doctor`: checks the setup in one run and reports each check
   as ok, warn or fail, with the fix: the CLI version (and whether a newer one
   is out), `KEENABLE_API_URL`, `SSL_CERT_FILE` / `SSL_CERT_DIR`, the proxy in
