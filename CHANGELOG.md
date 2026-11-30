@@ -32,10 +32,11 @@ that heading into the version number.
   install alone unless `--force`, never writes or deletes through a link at
   or inside a skill folder (a linked skills folder, such as
   `~/.claude/skills`, is followed, and the plan shows where it leads),
-  records each file it writes in `~/.keenable/config.json` and logs it in
-  `changes.jsonl`, and
-  `--remove` deletes exactly those files. Run it again after `keenable
-  update` to update the skills. `keenable setup` shows whether each agent
+  records each skill file it owns (writes, or takes over with `--force`) in
+  `~/.keenable/config.json` and logs it in `changes.jsonl`, and
+  `--remove` deletes exactly those files. After `keenable update`, run the
+  same install command again (same `--agent` / `--project`) to update the
+  skills. `keenable setup` shows whether each agent
   (and each project it installed into) has the skills and whether they are
   up to date. `keenable setup mcp` is `keenable configure-mcp`. `keenable
   docs skills` opens the docs.

@@ -74,7 +74,8 @@ OpenCode\*(Aqs and Devin\*(Aqs (~/.config), unless KEENABLE_HOME is set; \-\-pro
 
 Before changing anything it lists every folder it writes. A skill folder that exists but was
 not installed by this command (for example by `npx skills add`) is left alone unless \-\-force.
-Run it again after `keenable update` to update the skills; up\-to\-date skills are not rewritten.
+After `keenable update`, run the same command again (same \-\-agent / \-\-project) to update the
+skills; up\-to\-date skills are not rewritten.
 
 Without a terminal on stdin it needs \-\-yes or KEENABLE_YES=1. Run inside Claude Code
 (CLAUDECODE=1), installing into Claude Code needs \-\-yes on the command line: the skills
@@ -82,8 +83,8 @@ pre\-approve `keenable search` and `keenable fetch` (allowed\-tools), so KEENABL
 
 It never writes or deletes through a link: a link inside a skill folder, or a folder that
 now resolves elsewhere than where it was installed, is left alone (\-\-force replaces links
-in a folder it replaces). Every file it writes is recorded in ~/.keenable/config.json and
-logged in ~/.keenable/changes.jsonl. \-\-remove deletes exactly the files it wrote.
+in a folder it replaces). Every skill file it owns (writes, or takes over with \-\-force) is recorded in
+~/.keenable/config.json and logged in ~/.keenable/changes.jsonl; \-\-remove deletes those files.
 
 Examples:
   keenable setup skills                         Every detected agent, user level
