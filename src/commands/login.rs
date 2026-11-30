@@ -58,6 +58,17 @@ fn error_detail(body: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// The reason in a refusal sent as plain text rather than JSON: its first
+/// non-empty line, at most 200 characters. An HTML page (a proxy's error
+/// page) gives none.
+fn plain_text_reason(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    if line.starts_with('<') {
+        return None;
+    }
+    Some(line.chars().take(200).collect())
+}
+
 /// The first non-empty line of `input`, trimmed: the API key for
 /// `login --api-key -`, or the device code for `login --complete -`.
 fn read_key(input: impl std::io::BufRead) -> Result<String, &'static str> {
@@ -180,12 +191,14 @@ async fn request_code(client: &Client, label: &str) -> Result<DeviceCode, Box<Ap
         // like them; an OAuth `error_description` fills in the message. The
         // body's `fix` stays in `fix` only, not repeated in `message`.
         let status = resp.status();
-        let (mut err, body) = crate::api::error_response(resp).await;
+        let (mut err, body, text) = crate::api::error_response(resp).await;
         if !body.as_ref().is_some_and(|b| b["error"].is_string()) {
             err.error = format!("HTTP {status}");
         }
         if let Some(desc) = body.as_ref().and_then(|b| b["error_description"].as_str()) {
             err.message = Some(desc.to_string());
+        } else if body.is_none() {
+            err.message = plain_text_reason(&text);
         }
         return Err(Box::new(err));
     }
@@ -981,6 +994,20 @@ pub fn logout() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plain_text_reason_takes_the_first_line_and_skips_html() {
+        assert_eq!(
+            plain_text_reason("\n  Blocked here. \nmore").as_deref(),
+            Some("Blocked here.")
+        );
+        assert_eq!(plain_text_reason("<html><body>502</body></html>"), None);
+        assert_eq!(plain_text_reason("  \n"), None);
+        assert_eq!(
+            plain_text_reason(&"x".repeat(500)).map(|s| s.len()),
+            Some(200)
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -108,9 +108,14 @@ async fn serve(
         route,
         body: serde_json::from_slice(&raw).ok(),
     });
-    let payload = payload.to_string();
+    // A JSON string is sent as a plain-text body, to stand for a server that
+    // answers without JSON.
+    let (payload, kind) = match payload.as_str() {
+        Some(text) => (text.to_string(), "text/plain"),
+        None => (payload.to_string(), "application/json"),
+    };
     let response = format!(
-        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
+        "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
         payload.len()
     );
     stream.get_mut().write_all(response.as_bytes()).await?;
@@ -627,6 +632,29 @@ async fn non_interactive_keeps_the_fix_out_of_the_message() {
     let v = json_line(&out);
     assert_eq!(v["message"], "Login is paused.", "{v}");
     assert_eq!(v["fix"], "Try again later.", "{v}");
+}
+
+#[tokio::test]
+async fn a_plain_text_refusal_keeps_its_reason() {
+    let stub = Stub::start(vec![(
+        CODE,
+        vec![(403, json!("Logins from this network are blocked.\n"))],
+    )])
+    .await;
+    let home = Home::new("agent-plain-text");
+    let out = keenable(&home, &stub.base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert_eq!(v["error"], "HTTP 403 Forbidden", "{v}");
+    assert_eq!(v["message"], "Logins from this network are blocked.", "{v}");
+
+    let home = Home::new("plain-text");
+    let out = keenable(&home, &stub.base, &["login"], "").await;
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("Logins from this network are blocked."),
+        "{stderr}"
+    );
 }
 
 #[tokio::test]

@@ -798,7 +798,7 @@ fn request_id(resp: &reqwest::Response) -> Option<String> {
 /// v1 fields and retry time, plus `X-Request-Id` (`request_id`) and, on a
 /// 429, `X-RateLimit-Reset`. Also returns the body when it was JSON, for
 /// callers that read more of it.
-pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>) {
+pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>, String) {
     let status = resp.status();
     let request_id = request_id(&resp);
     // The API sends X-RateLimit-* on other statuses too (e.g. 400s); it is
@@ -853,7 +853,11 @@ pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>
         request_id,
         ..Default::default()
     };
-    (err.with_v1_fields_opt(body_json.as_ref()), body_json)
+    (
+        err.with_v1_fields_opt(body_json.as_ref()),
+        body_json,
+        body_text,
+    )
 }
 
 #[cfg(test)]
