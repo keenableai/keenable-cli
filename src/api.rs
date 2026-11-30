@@ -732,12 +732,17 @@ pub fn api_base() -> &'static str {
     }
 }
 
+/// The fix for an invalid `KEENABLE_API_URL`.
+pub fn invalid_api_base_hint() -> String {
+    format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}.")
+}
+
 /// Report an invalid `KEENABLE_API_URL` with the fix and exit 1: as a
 /// structured YAML or JSON error on stdout for machine output (agent-facing
 /// commands without `-p`), otherwise as human text on stderr.
 /// `output` is the tool command's mode; None prints human text.
 pub fn exit_invalid_api_base(msg: &str, output: Option<crate::output::Output>) -> ! {
-    let hint = format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}.");
+    let hint = invalid_api_base_hint();
     if let Some(output) = output.filter(|o| o.is_machine()) {
         let out = serde_json::json!({
             "error": format!("Invalid {API_URL_ENV}"),

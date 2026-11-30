@@ -52,9 +52,10 @@ pub struct ProductStatus {
     /// configure would strip it.
     pub entry_key_without_login: bool,
     pub uses_legacy_npx: bool,
-    /// A keyless entry whose URL differs from the one configure would write
-    /// now (keyless Codex moved from /mcp to /mcp-public).
-    pub outdated_keyless_url: bool,
+    /// An entry whose URL differs from the one configure would write now
+    /// for its key (keyless Codex moved from /mcp to /mcp-public), or that
+    /// has none.
+    pub outdated_url: bool,
     pub standard_tools_disabled: bool,
     /// Denies exist in ~/.claude.json but not in ~/.claude/settings.json.
     pub has_legacy_deny_only: bool,
@@ -63,7 +64,11 @@ pub struct ProductStatus {
 }
 
 pub fn get_product_status(ide: &IDEDef, api_key: Option<&str>) -> ProductStatus {
-    let config = read_config_lenient(&ide.config_path);
+    product_status_of(ide, &read_config_lenient(&ide.config_path), api_key)
+}
+
+/// `get_product_status` of an already parsed `config`.
+fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> ProductStatus {
     let existing = config
         .pointer(&format!("/{}/{}", ide.servers_key, ENTRY_NAME))
         .cloned();
@@ -84,12 +89,10 @@ pub fn get_product_status(ide: &IDEDef, api_key: Option<&str>) -> ProductStatus 
 
     let uses_legacy_npx = existing.as_ref().and_then(|e| e["command"].as_str()) == Some("npx");
 
-    let outdated_keyless_url = !uses_legacy_npx
-        && existing_key.is_none()
-        && desired_key.is_none()
-        && existing
-            .as_ref()
-            .is_some_and(|e| extract_url(e) != extract_url(&build_keenable_entry(ide, None)));
+    let outdated_url = !uses_legacy_npx
+        && existing.as_ref().is_some_and(|e| {
+            extract_url(e) != extract_url(&build_keenable_entry(ide, existing_key.as_deref()))
+        });
 
     let (standard_tools_disabled, has_legacy_deny_only) = if ide.has_standard_tools {
         if ide.flag == "opencode" {
@@ -207,7 +210,7 @@ pub fn get_product_status(ide: &IDEDef, api_key: Option<&str>) -> ProductStatus 
         missing_api_key,
         entry_key_without_login,
         uses_legacy_npx,
-        outdated_keyless_url,
+        outdated_url,
         standard_tools_disabled,
         has_legacy_deny_only,
         duplicate_entries,
@@ -217,7 +220,7 @@ pub fn get_product_status(ide: &IDEDef, api_key: Option<&str>) -> ProductStatus 
 
 // ── Configure flow ──────────────────────────────────────────────────
 
-pub async fn configure(selected_flags: Vec<String>, yes: bool) {
+pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool) {
     ui::header(&format!("keenable {}", CONFIGURE_CMD));
 
     // Pre-flight: validate API key (optional — unauth flow works without one)
@@ -231,7 +234,7 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool) {
     if stored.is_some() {
         crate::api::exit_on_bad_cert_file();
     }
-    let api_key: Option<String> = match stored {
+    let api_key: Option<String> = match stored.clone() {
         Some(key) => match validate_api_key_at(DEFAULT_API_BASE_URL, &key).await {
             KeyCheck::Valid => {
                 ui::success("API key is valid");
@@ -271,6 +274,20 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool) {
 
     if selected_flags.is_empty() {
         show_configure_status(&detected, &not_detected, api_key.as_deref());
+        if verify {
+            eprintln!();
+            // Nothing was rewritten: verify with the keys the configured
+            // clients hold, even one the pre-flight found rejected (it then
+            // fails with the `keenable login` hint instead of passing
+            // keylessly). No client configured: the stored production key,
+            // the one configure-mcp would give them.
+            let keys = keys_held_by_clients(&detected);
+            if keys.held.is_empty() && keys.unverifiable.is_empty() {
+                exit_unless_verified(&[(stored, Vec::new())], &[]).await;
+            } else {
+                exit_unless_verified(&keys.held, &keys.unverifiable).await;
+            }
+        }
     } else {
         let is_all = selected_flags.contains(&"all".to_string());
 
@@ -323,9 +340,158 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool) {
             eprintln!();
             std::process::exit(1);
         }
+        if verify {
+            exit_unless_verified(&[(api_key, Vec::new())], &[]).await;
+        }
     }
 
     eprintln!();
+}
+
+// ── --verify ────────────────────────────────────────────────────────
+
+/// The query `--verify` searches for.
+const VERIFY_QUERY: &str = "keenable";
+
+/// Timeout of the verify search: longer than a key check, since a search
+/// does real work, but short enough not to hang a setup script.
+const VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The body of the verify search: one result is enough to show it works.
+fn verify_body() -> Value {
+    json!({"query": VERIFY_QUERY, "max_results": 1})
+}
+
+/// The verify search's endpoint on production: the keyed search with a key,
+/// the keyless one without (what the configured clients will use).
+fn verify_url(authenticated: bool) -> String {
+    let path = if authenticated {
+        "/v1/search"
+    } else {
+        "/v1/search/public"
+    };
+    crate::api::api_url_at(DEFAULT_API_BASE_URL, path)
+}
+
+/// One search against production, direct (never through the daemon or a
+/// `KEENABLE_API_URL` override: client configs always point at production),
+/// with `api_key` (the production key configure-mcp writes into client
+/// configs) or keyless without one.
+async fn verify_search(api_key: Option<&str>) -> Result<(), Box<crate::api::ApiError>> {
+    use crate::api::{ApiError, api_key_client, bare_client, handle_response};
+    let client = match api_key {
+        Some(key) => api_key_client(key),
+        None => bare_client(),
+    }
+    .map_err(|e| Box::new(ApiError::from(e)))?;
+    let resp = client
+        .post(verify_url(api_key.is_some()))
+        .json(&verify_body())
+        .timeout(VERIFY_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| Box::new(ApiError::from_transport(&e)))?;
+    let data = handle_response(resp).await?;
+    if data["results"].is_array() {
+        Ok(())
+    } else {
+        Err(Box::new(ApiError {
+            error: "Unexpected search answer".into(),
+            message: Some("it has no results list".into()),
+            ..Default::default()
+        }))
+    }
+}
+
+/// What standalone `--verify` checks: each distinct key (None: keyless)
+/// the configured clients send, with the names of the clients that send
+/// it, and the clients it can't check, with why.
+#[derive(Default)]
+struct ClientKeys {
+    held: Vec<(Option<String>, Vec<&'static str>)>,
+    unverifiable: Vec<String>,
+}
+
+/// The keys the configured clients among `detected` send. A key is only
+/// collected from an entry that points at the production MCP endpoint, so
+/// a key for another server is never sent to production; such an entry,
+/// or a config that can't be read, is unverifiable.
+fn keys_held_by_clients(detected: &[&IDEDef]) -> ClientKeys {
+    let production = [Some(mcp_url()), Some(mcp_public_url())];
+    let mut keys = ClientKeys::default();
+    for ide in detected {
+        let config = match read_config(&ide.config_path) {
+            Ok(config) => config,
+            Err(e) => {
+                keys.unverifiable.push(format!(
+                    "{}: can't read {}: {e}",
+                    ide.name,
+                    ide.config_path.display()
+                ));
+                continue;
+            }
+        };
+        let Some(entry) = config.pointer(&format!("/{}/{}", ide.servers_key, ENTRY_NAME)) else {
+            continue;
+        };
+        if !production.contains(&extract_url(entry)) {
+            keys.unverifiable.push(format!(
+                "{}: its entry doesn't point at {}, so its key isn't sent there",
+                ide.name,
+                mcp_url()
+            ));
+            continue;
+        }
+        let key = extract_entry_api_key(entry);
+        match keys.held.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, names)) => names.push(ide.name),
+            None => keys.held.push((key, vec![ide.name])),
+        }
+    }
+    keys
+}
+
+/// `configure-mcp --verify`: one verify search per key (after configuring,
+/// the key the clients were just given; in status mode, each key the
+/// clients hold, labeled with their names; keys are never shown). Prints
+/// `Verify: search ok (87 ms)` or the failure with its fix; exits 1 when
+/// any search failed or a client couldn't be checked (`unverifiable`).
+async fn exit_unless_verified(
+    keys: &[(Option<String>, Vec<&'static str>)],
+    unverifiable: &[String],
+) {
+    let mut failed = !unverifiable.is_empty();
+    for why in unverifiable {
+        ui::error(&format!("Verify: not checked: {}", ui::one_line(why)));
+    }
+    for (api_key, clients) in keys {
+        let label = if clients.is_empty() {
+            "Verify".to_string()
+        } else {
+            format!("Verify ({})", clients.join(", "))
+        };
+        let started = std::time::Instant::now();
+        match verify_search(api_key.as_deref()).await {
+            Ok(()) => ui::success(&format!(
+                "{label}: search ok ({} ms)",
+                started.elapsed().as_millis()
+            )),
+            Err(err) => {
+                // Server text may echo the key: mask it before showing any.
+                let err = match api_key {
+                    Some(key) => crate::commands::status::redact(*err, key),
+                    None => *err,
+                };
+                ui::error(&format!("{label}: search failed: {}", err.display()));
+                crate::commands::search::print_error_hints(&err, api_key.is_some());
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        eprintln!();
+        std::process::exit(1);
+    }
 }
 
 fn configure_ide(ide: &IDEDef, api_key: Option<&str>) -> bool {
@@ -645,7 +811,7 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
             || status.missing_api_key
             || status.entry_key_without_login
             || status.uses_legacy_npx
-            || status.outdated_keyless_url
+            || status.outdated_url
             || !status.duplicate_entries.is_empty()
             || !status.conflicting_mcps.is_empty()
             || (ide.has_standard_tools && !status.standard_tools_disabled)
@@ -688,38 +854,47 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
 }
 
 fn show_status_issues(ide: &IDEDef, status: &ProductStatus) {
+    for issue in status_issues(ide, status) {
+        ui::sub_warning(&issue);
+    }
+}
+
+/// What is wrong with a configured client's Keenable setup, one message per
+/// issue: shown by `configure-mcp` (status mode) and `keenable doctor`.
+fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
+    let mut issues = Vec::new();
     if status.uses_legacy_npx {
-        ui::sub_warning(&format!(
+        issues.push(format!(
             "Uses npx mcp-remote (requires Node.js). Re-run {} to switch to a direct HTTP entry",
             CONFIGURE_CMD
         ));
     }
-    if status.outdated_keyless_url {
-        ui::sub_warning(&format!(
+    if status.outdated_url {
+        issues.push(format!(
             "Points at an older endpoint. Re-run {} to update it",
             CONFIGURE_CMD
         ));
     }
     if status.wrong_api_key {
-        ui::sub_warning("Different API key configured");
+        issues.push("Different API key configured".to_string());
     }
     if status.missing_api_key {
-        ui::sub_warning("Missing API key (configured for free tier)");
+        issues.push("Missing API key (configured for free tier)".to_string());
     }
     if status.entry_key_without_login {
-        ui::sub_warning(&format!(
+        issues.push(format!(
             "Configured with an API key, but none is stored locally — re-running {} would remove it",
             CONFIGURE_CMD
         ));
     }
     if !status.duplicate_entries.is_empty() {
-        ui::sub_warning(&format!(
+        issues.push(format!(
             "Duplicate entries: {}",
             status.duplicate_entries.join(", ")
         ));
     }
     if !status.conflicting_mcps.is_empty() {
-        ui::sub_warning(&format!(
+        issues.push(format!(
             "Other search MCPs found: {}",
             status.conflicting_mcps.join(", ")
         ));
@@ -730,14 +905,69 @@ fn show_status_issues(ide: &IDEDef, status: &ProductStatus) {
         } else {
             CLAUDE_CODE_STANDARD_TOOLS.join(", ")
         };
-        ui::sub_warning(&format!("Standard tools ({}) not disabled", tools));
+        issues.push(format!("Standard tools ({}) not disabled", tools));
     }
     if status.has_legacy_deny_only {
-        ui::sub_warning(&format!(
+        issues.push(format!(
             "Legacy deny found in .claude.json (ignored by Claude Code). Re-run {} to migrate",
             CONFIGURE_CMD
         ));
     }
+    issues
+}
+
+/// One detected client, as `keenable doctor` reports it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ClientReport {
+    /// Display name, e.g. "Claude Code".
+    pub name: &'static str,
+    /// The `configure-mcp` flag without dashes, e.g. "claude-code".
+    pub flag: &'static str,
+    /// Whether its config has a `keenable` entry.
+    pub configured: bool,
+    /// The same issues `configure-mcp` lists in status mode, plus a config
+    /// file that can't be read.
+    pub issues: Vec<String>,
+    /// The config file, when it can't be read or parsed: `configure-mcp`
+    /// refuses to rewrite it, so it has to be fixed first.
+    #[serde(skip)]
+    pub unreadable: Option<std::path::PathBuf>,
+}
+
+/// Every detected client with its Keenable status, read-only: the same
+/// detection and checks as `configure-mcp` without flags. `api_key` is the
+/// key client configs should carry (the production key).
+pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
+    all_ides()
+        .iter()
+        .filter(|ide| is_detected(ide))
+        .map(|ide| {
+            let mut issues = Vec::new();
+            let mut unreadable = None;
+            // An unreadable file reads as empty, as for configure-mcp's
+            // status; say why it looks unconfigured. (`read_config`'s error
+            // never quotes the file, which may hold a key.)
+            let config = read_config(&ide.config_path).unwrap_or_else(|e| {
+                issues.push(ui::one_line(&format!(
+                    "Can't read {}: {e}",
+                    ide.config_path.display()
+                )));
+                unreadable = Some(ide.config_path.clone());
+                json!({})
+            });
+            let status = product_status_of(ide, &config, api_key);
+            if status.has_entry {
+                issues.extend(status_issues(ide, &status));
+            }
+            ClientReport {
+                name: ide.name,
+                flag: ide.flag,
+                configured: status.has_entry,
+                issues,
+                unreadable,
+            }
+        })
+        .collect()
 }
 
 fn show_reset_status(configured: &[&IDEDef]) {
@@ -1798,6 +2028,19 @@ mod tests {
         assert_eq!(
             config,
             json!({ "a": { "keep": 1 }, "b": {}, "c": {}, "d": {} })
+        );
+    }
+
+    #[test]
+    fn verify_searches_production_with_one_result() {
+        assert_eq!(
+            verify_body(),
+            json!({"query": "keenable", "max_results": 1})
+        );
+        assert_eq!(verify_url(true), "https://api.keenable.ai/v1/search");
+        assert_eq!(
+            verify_url(false),
+            "https://api.keenable.ai/v1/search/public"
         );
     }
 }

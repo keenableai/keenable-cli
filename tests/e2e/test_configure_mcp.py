@@ -242,6 +242,87 @@ def test_configure_embeds_stored_api_key(mcp):
     assert entry["headers"]["X-API-Key"] == API_KEY
 
 
+# ── --verify (one live search against production) ───────────────────
+
+
+def assert_keyless_verify_ok(res):
+    """A keyless verify search passes, or hits the shared-IP rate limit of
+    the public endpoint (exit 1 with the keyless 429 hint): the CI runner's
+    IP can be out of quota. Success is covered deterministically in
+    tests/tls_proxy.rs."""
+    if res.code == 1 and "for a higher limit" in res.err:
+        assert "Verify: search failed" in res.err, res.err
+        return
+    assert res.code == 0, res.err
+    assert "Verify: search ok (" in res.err
+    assert " ms)" in res.err
+
+
+def test_configure_verify_runs_a_search_after_configuring(mcp):
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+
+    res = mcp("configure-mcp", "--cursor", "--yes", "--verify", key=False)
+    assert "keenable" in read_json(cursor_cfg(home))["mcpServers"]
+    assert_keyless_verify_ok(res)
+
+
+def test_configure_verify_alone_configures_nothing(mcp):
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+
+    res = mcp("configure-mcp", "--verify", key=False)
+    assert not cursor_cfg(home).exists()
+    assert_keyless_verify_ok(res)
+
+
+@pytest.mark.skipif(not API_KEY, reason="needs KEENABLE_API_KEY for the authenticated path")
+def test_configure_verify_uses_the_stored_key(mcp):
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    assert mcp("login", "--api-key", API_KEY, key=False).code == 0
+
+    res = mcp("configure-mcp", "--cursor", "--yes", "--verify", key=False)
+    assert res.code == 0, res.err
+    assert "API key is valid" in res.err
+    assert "Verify: search ok" in res.err
+
+
+def test_configure_verify_alone_fails_on_a_rejected_stored_key(mcp):
+    """Alone, --verify rewrites nothing, so clients configured earlier still
+    send the stored key: a key the API rejects fails verify (exit 1, with the
+    `keenable login` fix) instead of passing with a keyless search."""
+    home = Path(mcp.home)
+    keen = home / ".keenable"
+    keen.mkdir(exist_ok=True)
+    (keen / "config.json").write_text(json.dumps({"api_key": "keen_e2e_revoked_key"}))
+
+    res = mcp("configure-mcp", "--verify", key=False)
+    assert res.code == 1, res.err
+    assert "Stored API key is invalid" in res.err
+    assert "Verify: search failed" in res.err
+    assert "Verify: search ok" not in res.err
+    assert "keenable login" in res.err
+
+
+@pytest.mark.offline
+def test_configure_verify_failure_exits_1(mcp, tmp_path):
+    """A verify search that can't be sent (here: an unusable SSL_CERT_FILE)
+    fails configure-mcp after the clients were configured."""
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    bad = tmp_path / "bad.pem"
+    bad.write_text("not a certificate\n")
+
+    res = mcp("configure-mcp", "--cursor", "--yes", "--verify", key=False,
+              env={"SSL_CERT_FILE": str(bad)})
+    assert res.code == 1, res.err
+    assert "Configuration complete" in res.err
+    assert "Verify: search failed" in res.err
+    assert "Invalid SSL_CERT_FILE" in res.err
+    assert cursor_cfg(home).exists()
+
+
 # ── Error / guard paths ─────────────────────────────────────────────
 
 

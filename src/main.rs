@@ -51,7 +51,7 @@ use output::Output;
     name = "keenable",
     about = "Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP",
     version,
-    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  keenable status                          Show the account, key and balance in use\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n  keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish\n  keenable docs [topic]                    Open the docs (e.g. keenable docs errors invalid_api_key)\n\nEnvironment (headless agents, CI):\n  KEENABLE_API_KEY              API key for search, fetch and monitors (overrides the saved key)\n  KEENABLE_YES=1                Act as --yes for configure-mcp, reset and monitors delete\n  KEENABLE_NON_INTERACTIVE=1    Make `keenable login` run as `keenable login --non-interactive`\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli (or run `keenable docs`)\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
+    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  keenable status                          Show the account, key and balance in use\n  keenable doctor                          Check the setup: network, key, daemon, MCP clients\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n  keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish\n  keenable docs [topic]                    Open the docs (e.g. keenable docs errors invalid_api_key)\n\nEnvironment (headless agents, CI):\n  KEENABLE_API_KEY              API key for search, fetch and monitors (overrides the saved key)\n  KEENABLE_YES=1                Act as --yes for configure-mcp, reset and monitors delete\n  KEENABLE_NON_INTERACTIVE=1    Make `keenable login` run as `keenable login --non-interactive`\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli (or run `keenable docs`)\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
 )]
 struct Cli {
     /// Show network details: proxy in use, trusted CA sources, and the full
@@ -129,6 +129,20 @@ enum Commands {
         api_key: Option<String>,
     },
 
+    /// Check the CLI's setup: version, network, API key, daemon and MCP clients
+    #[command(
+        after_help = "Runs local and remote health checks and reports each as ok, warn or fail, with the fix:\n  cli_version    this version, and whether a newer release is out\n  api_url        KEENABLE_API_URL, when set, is a valid API address\n  certificates   SSL_CERT_FILE / SSL_CERT_DIR are usable; which CAs are trusted\n  proxy          the proxy requests go through (passwords are never shown)\n  api_reachable  the API answers (keyless GET /v1/billing, free)\n  api_key        where the key comes from and whether the API accepts it (GET /v1/auth/user, free)\n  daemon         whether the background daemon runs, and is this binary's version and build\n  mcp_clients    each detected AI client: configured or not, and any issues\nChanges nothing: no config is written, and the daemon is neither started nor stopped.\nThe stored key is sent only to the API address it was saved for.\n\nExamples:\n  keenable doctor                          Checks at a glance (for humans)\n  keenable doctor --json                   {\"ok\": bool, \"checks\": [...]} on stdout (for scripts)\n  KEENABLE_API_KEY=\"$KEY\" keenable doctor   Check a specific key (or --api-key)\n  keenable doctor -v                       Also show the proxy, trusted CAs and full errors\n\nThen fix what it reports, e.g.: keenable login, keenable configure-mcp --all\n\nExit codes:\n  0 no check failed (warnings allowed)   1 at least one check failed   2 invalid arguments"
+    )]
+    Doctor {
+        /// Print compact JSON on stdout instead of text
+        #[arg(long)]
+        json: bool,
+
+        /// API key to check (overrides the stored key)
+        #[arg(long = "api-key")]
+        api_key: Option<String>,
+    },
+
     /// Remove stored credentials and API key
     #[command(
         after_help = "Removes the API key saved for the current API address from ~/.keenable/ and stops the\nbackground daemon. Client MCP configs keep their copy of the key: remove it with\n`keenable reset --all`.\n\nExamples:\n  keenable logout                 Remove the saved key\n  keenable reset --all            Also remove Keenable (and its key) from your AI clients"
@@ -138,7 +152,7 @@ enum Commands {
     /// Configure Keenable MCP in your AI clients
     #[command(
         name = "configure-mcp",
-        after_help = "Without flags, shows which clients are detected and configured.\nWith client flags, configures the selected clients.\n\nSupported clients:\n  --claude-code, --cursor, --devin (Devin Desktop),\n  --windsurf (legacy Windsurf path), --codex, --opencode\n\nExamples:\n  keenable configure-mcp                  Show status of all detected clients\n  keenable configure-mcp --cursor         Configure Cursor only\n  keenable configure-mcp --all            Configure all detected clients\n  keenable configure-mcp --claude-code --cursor   Configure specific clients\n  keenable configure-mcp --all --yes      Configure without confirmation (CI, agents)\n  KEENABLE_YES=1 keenable configure-mcp --all   Same, set once in the environment\n\nWithout a terminal on stdin it needs --yes or KEENABLE_YES=1 (it writes your clients' configs),\nunless you chose \"Proceed and don't ask again\" at an earlier prompt."
+        after_help = "Without flags, shows which clients are detected and configured.\nWith client flags, configures the selected clients.\n\nSupported clients:\n  --claude-code, --cursor, --devin (Devin Desktop),\n  --windsurf (legacy Windsurf path), --codex, --opencode\n\nExamples:\n  keenable configure-mcp                  Show status of all detected clients\n  keenable configure-mcp --cursor         Configure Cursor only\n  keenable configure-mcp --all            Configure all detected clients\n  keenable configure-mcp --claude-code --cursor   Configure specific clients\n  keenable configure-mcp --all --yes      Configure without confirmation (CI, agents)\n  KEENABLE_YES=1 keenable configure-mcp --all   Same, set once in the environment\n  keenable configure-mcp --all --yes --verify   Configure, then check that a search works\n  keenable configure-mcp --verify         Check without configuring anything\n\nWithout a terminal on stdin it needs --yes or KEENABLE_YES=1 (it writes your clients' configs),\nunless you chose \"Proceed and don't ask again\" at an earlier prompt.\n\n--verify runs one search (\"keenable\", 1 result) against https://api.keenable.ai, the API\nclient configs point at, with the key they get (keyless without one), and prints\n`Verify: search ok (87 ms)`. Alone, it searches once with each key the configured clients\nhold (`Verify (Cursor): …`). If a search fails, or a client can't be checked (its entry points\nat another server, or its config can't be read), configure-mcp exits 1.\n\nTo check the whole setup (network, key, daemon, clients), run: keenable doctor"
     )]
     ConfigureMcp {
         /// Configure all detected clients
@@ -148,6 +162,10 @@ enum Commands {
         /// Skip the confirmation prompt (for CI and non-interactive use; KEENABLE_YES=1 does the same)
         #[arg(short, long)]
         yes: bool,
+
+        /// After configuring, run one search against the production API to check it works
+        #[arg(long)]
+        verify: bool,
 
         /// Configure Claude Code
         #[arg(long)]
@@ -1009,7 +1027,8 @@ fn apply_non_interactive_env(command: &mut Commands) {
 /// Fail fast on an invalid `KEENABLE_API_URL` before any command talks to
 /// the API. Agent-facing output (search/fetch/monitors without `-p`) also
 /// gets the error as YAML or JSON on stdout, like API errors; `output` is
-/// None for the management commands, which print human text.
+/// None for the management commands, which print human text. Doctor never
+/// exits here: it reports an invalid KEENABLE_API_URL as one of its checks.
 fn check_api_base(command: &Commands, output: Option<Output>) {
     let needs_api = output.is_some()
         || matches!(
@@ -1072,7 +1091,11 @@ async fn run(mut cli: Cli) {
     // (`completion` returns in `main` before this: it runs from shell startup
     // files, where the check would delay every new shell.)
     let wants_update_check = match &cli.command {
-        Commands::Daemon | Commands::Update { .. } | Commands::Docs { .. } => false,
+        // doctor checks for updates itself (its cli_version check).
+        Commands::Daemon
+        | Commands::Update { .. }
+        | Commands::Docs { .. }
+        | Commands::Doctor { .. } => false,
         _ => mode.is_none_or(Output::is_human),
     };
     let update_handle =
@@ -1103,9 +1126,13 @@ async fn run(mut cli: Cli) {
             let output = tool_output(&cli.command).unwrap_or(Output::Pretty);
             commands::status::status(output, api_key.as_deref()).await;
         }
+        Commands::Doctor { json, api_key } => {
+            commands::doctor::doctor(json, api_key.as_deref()).await;
+        }
         Commands::ConfigureMcp {
             all,
             yes,
+            verify,
             claude_code,
             cursor,
             devin,
@@ -1115,7 +1142,7 @@ async fn run(mut cli: Cli) {
         } => {
             let flags =
                 collect_client_flags(all, claude_code, cursor, devin, windsurf, codex, opencode);
-            commands::configure_mcp::configure_mcp(flags, yes).await;
+            commands::configure_mcp::configure_mcp(flags, yes, verify).await;
         }
         Commands::Reset {
             all,
@@ -1859,6 +1886,51 @@ mod tests {
             output_of(&["status", "--json"]).unwrap(),
             Some(Output::Json)
         );
+    }
+
+    #[test]
+    fn doctor_takes_json_and_an_api_key() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once(&"keenable").chain(args)).map(|cli| cli.command)
+        };
+        let Ok(Commands::Doctor { json, api_key }) = parse(&["doctor"]) else {
+            panic!("expected doctor");
+        };
+        assert!(!json && api_key.is_none());
+        let Ok(Commands::Doctor { json, api_key }) =
+            parse(&["doctor", "--json", "--api-key", "keen_x"])
+        else {
+            panic!("expected doctor");
+        };
+        assert!(json);
+        assert_eq!(api_key.as_deref(), Some("keen_x"));
+        assert!(parse(&["doctor", "-p"]).is_err());
+        assert_eq!(output_of(&["doctor", "--json"]).unwrap(), None);
+    }
+
+    #[test]
+    fn configure_mcp_takes_verify_alone_or_with_clients() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once(&"keenable").chain(args)).map(|cli| cli.command)
+        };
+        let Ok(Commands::ConfigureMcp { verify, cursor, .. }) =
+            parse(&["configure-mcp", "--verify"])
+        else {
+            panic!("expected configure-mcp");
+        };
+        assert!(verify && !cursor);
+        let Ok(Commands::ConfigureMcp {
+            verify, all, yes, ..
+        }) = parse(&["configure-mcp", "--all", "--yes", "--verify"])
+        else {
+            panic!("expected configure-mcp");
+        };
+        assert!(verify && all && yes);
+        let Ok(Commands::ConfigureMcp { verify, .. }) = parse(&["configure-mcp", "--cursor"])
+        else {
+            panic!("expected configure-mcp");
+        };
+        assert!(!verify);
     }
 
     #[test]

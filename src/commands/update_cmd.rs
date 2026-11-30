@@ -23,7 +23,7 @@ fn installer_receipt() -> Option<AxoUpdater> {
 
 /// How this binary was installed. Homebrew comes first, as in `update`,
 /// which refuses Homebrew installs whatever receipt is around.
-fn install_method() -> InstallMethod {
+pub(crate) fn install_method() -> InstallMethod {
     if update::is_homebrew_install() {
         InstallMethod::Homebrew
     } else if installer_receipt().is_some() {

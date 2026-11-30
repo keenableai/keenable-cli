@@ -206,10 +206,18 @@ const BLANK_ENV_KEY_WARNING: &str = "KEENABLE_API_KEY is set but empty; ignoring
 /// The key override for this command. A blank --api-key exits 1 in the
 /// command's own output format; a blank KEENABLE_API_KEY warns on stderr.
 pub(crate) fn key_override_or_exit(flag: Option<&str>, output: Output) -> Option<String> {
+    key_override_checked(flag, output).unwrap_or_else(|e| handle_api_error((*e, false), output))
+}
+
+/// `key_override_or_exit` without the exit: a blank --api-key is the error.
+pub(crate) fn key_override_checked(
+    flag: Option<&str>,
+    output: Output,
+) -> Result<Option<String>, Box<ApiError>> {
     let env = std::env::var("KEENABLE_API_KEY").ok();
     match key_override(flag, env.as_deref()) {
-        KeyOverride::Key(key) => Some(key),
-        KeyOverride::Unset => None,
+        KeyOverride::Key(key) => Ok(Some(key)),
+        KeyOverride::Unset => Ok(None),
         KeyOverride::BlankEnv => {
             // YAML / JSON: the one-line `warning: …` scripts read on stderr.
             if output.is_machine() {
@@ -217,9 +225,9 @@ pub(crate) fn key_override_or_exit(flag: Option<&str>, output: Output) -> Option
             } else {
                 ui::warning(BLANK_ENV_KEY_WARNING);
             }
-            None
+            Ok(None)
         }
-        KeyOverride::BlankFlag => handle_api_error((blank_flag_key(), false), output),
+        KeyOverride::BlankFlag => Err(Box::new(blank_flag_key())),
     }
 }
 
@@ -701,25 +709,7 @@ pub(crate) fn handle_api_error((err, authenticated): (ApiError, bool), output: O
 fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
     if output.is_human() {
         ui::error(&err.display());
-        err.print_cause();
-        if let Some(hint) = err.hint(authenticated) {
-            let hint = ui::printable(&hint);
-            ui::hint(&hint.replace("`keenable login`", &format!("{}", "keenable login".cyan())));
-        }
-        // Out of credits: where to add them, on its own line. (A keyless
-        // 429's way to a higher limit is the login in its hint.)
-        if let Some(url) = err.credits_url() {
-            ui::hint(&format!("Add credits: {}", ui::one_line(&url)));
-        }
-        if let Some(url) = &err.docs_url {
-            ui::hint(&format!("Docs: {}", ui::one_line(url)));
-        }
-        if let Some(id) = &err.request_id {
-            ui::hint(&format!(
-                "Request ID: {} (quote it when contacting support)",
-                ui::one_line(id)
-            ));
-        }
+        print_error_hints(err, authenticated);
         eprintln!();
     } else {
         // YAML or JSON error output for agents (retry_after, request_id,
@@ -738,6 +728,31 @@ fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
         // only checks it) sees the failure (and, on a 429, when to retry);
         // the exit code says which kind.
         ui::error_line(&err.summary_line());
+    }
+}
+
+/// The lines under a human error headline: the cause, the hint (with
+/// `keenable login` colored), where to add credits, the docs link and the
+/// request id.
+pub(crate) fn print_error_hints(err: &ApiError, authenticated: bool) {
+    err.print_cause();
+    if let Some(hint) = err.hint(authenticated) {
+        let hint = ui::printable(&hint);
+        ui::hint(&hint.replace("`keenable login`", &format!("{}", "keenable login".cyan())));
+    }
+    // Out of credits: where to add them, on its own line. (A keyless
+    // 429's way to a higher limit is the login in its hint.)
+    if let Some(url) = err.credits_url() {
+        ui::hint(&format!("Add credits: {}", ui::one_line(&url)));
+    }
+    if let Some(url) = &err.docs_url {
+        ui::hint(&format!("Docs: {}", ui::one_line(url)));
+    }
+    if let Some(id) = &err.request_id {
+        ui::hint(&format!(
+            "Request ID: {} (quote it when contacting support)",
+            ui::one_line(id)
+        ));
     }
 }
 
