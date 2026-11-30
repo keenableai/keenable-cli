@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.11.0 - 2026-11-30
+
 - `keenable completion <bash|zsh|fish|powershell|elvish>` prints a shell
   completion script, so Tab completes subcommands and flags. `keenable
   completion --help` shows how to install it for each shell.
