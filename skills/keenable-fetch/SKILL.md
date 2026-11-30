@@ -19,8 +19,9 @@ keenable fetch <URL>... [--prompt <PROMPT>] [--max-chars <N>] [--max-age-hours <
 ## One URL or several
 
 - One URL prints the page: `url`, `title`, `content` (markdown) and more.
-- Several URLs (up to 20, each once) print `results`: one page or one `{url, error}` per
-  URL, in order. The command fails only when the call fails or every URL failed. More
+- Several URLs (up to 20) print `results`: one page or one `{url, error}` per URL, in
+  order. The CLI sends the list as given, so drop repeated URLs yourself: each one counts
+  toward the 20 and, with a key, is billed. The command fails only when the call fails or every URL failed. More
   than one URL needs an API key; without one, fetch the URLs one at a time.
 - `-` reads URLs from stdin, one per line. Blank lines and lines starting with `#` are
   skipped.

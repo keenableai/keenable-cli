@@ -274,3 +274,31 @@ def test_skills_allow_only_read_only_commands():
         assert "Bash(keenable *)" not in line
         for word in ("configure-mcp", "reset", "monitors", "logout", "login", "setup"):
             assert word not in line
+
+
+def test_a_record_outside_an_agents_skills_folder_is_never_used(mcp, tmp_path):
+    home = Path(mcp.home)
+    checkout = tmp_path / "work" / "keenable-cli"
+    checkout.mkdir(parents=True)
+    (checkout / "README.md").write_text("keep me")
+    keenable = home / ".keenable"
+    keenable.mkdir(exist_ok=True)
+    (keenable / "config.json").write_text(json.dumps({"managed_skills": [
+        {"dir": str(checkout), "real": str(checkout), "files": ["README.md"]},
+    ]}))
+    res = mcp("setup", "skills", "--remove", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert "Ignoring a managed_skills entry" in res.err
+    assert (checkout / "README.md").read_text() == "keep me"
+
+
+def test_status_reports_drift_in_a_project(mcp, tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    assert mcp("setup", "skills", "--project", "--agent", "codex", "--yes",
+               key=False, cwd=str(project)).code == 0
+    (project / ".agents" / "skills" / "keenable-search" / "SKILL.md").write_text("edited")
+    res = mcp("setup", key=False)
+    assert res.code == 0, res.err
+    assert "Project" in res.err and "From another CLI version: keenable-search" in res.err
+    assert "--project" in res.err

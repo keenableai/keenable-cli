@@ -233,14 +233,41 @@ fn is_safe_rel(rel: &str) -> bool {
             .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
-/// A recorded skill folder is used only when it is absolute and named like
-/// a Keenable skill (`keenable` or `keenable-…`), for the same reason.
+/// The skills-folder layouts `setup skills` writes into, relative to the
+/// home directory or a project root (`.claude/skills`, `.agents/skills`, …).
+fn skill_root_layouts() -> Vec<PathBuf> {
+    let home = Path::new("/");
+    let mut layouts: Vec<PathBuf> = Vec::new();
+    for agent in SkillAgent::ALL {
+        for dir in [
+            agent
+                .global_dir(home)
+                .strip_prefix(home)
+                .unwrap()
+                .to_path_buf(),
+            PathBuf::from(agent.project_dir()),
+        ] {
+            if !layouts.contains(&dir) {
+                layouts.push(dir);
+            }
+        }
+    }
+    layouts
+}
+
+/// A recorded skill folder is used only when it is absolute, named after a
+/// skill this CLI ships, and inside a skills folder of a supported layout
+/// (`…/.claude/skills/keenable-search`), for the same reason: a record that
+/// names any other folder (say a `keenable-cli` checkout) is never acted on.
 fn is_skill_dir(dir: &Path) -> bool {
-    dir.is_absolute()
-        && dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n == "keenable" || n.starts_with("keenable-"))
+    let named = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| skill_names().contains(&n));
+    let in_root = dir
+        .parent()
+        .is_some_and(|parent| skill_root_layouts().iter().any(|l| parent.ends_with(l)));
+    dir.is_absolute() && named && in_root
 }
 
 /// Why a record can't be used, if it can't. A record is used whole or not
@@ -248,7 +275,7 @@ fn is_skill_dir(dir: &Path) -> bool {
 fn record_problem(r: &config::SkillRecord) -> Option<String> {
     if !is_skill_dir(&r.dir) {
         return Some(format!(
-            "folder {:?} is not an absolute keenable skill folder",
+            "folder {:?} is not a keenable skill folder in an agent's skills folder",
             r.dir.display().to_string()
         ));
     }
@@ -574,7 +601,7 @@ fn print_install_plan(targets: &[Target], plan: &[Planned]) {
                 Action::Install => format!("{}: install", p.skill),
                 Action::Update => format!("{}: update to this CLI's version", p.skill),
                 Action::Replace => format!(
-                    "{}: replace (not installed by keenable; --force); links in it are replaced, not followed",
+                    "{}: replace (not installed by keenable; --force): its files are overwritten, links in it replaced, other files kept",
                     p.skill
                 ),
                 Action::UpToDate => format!("{}: up to date", p.skill),
@@ -1059,21 +1086,39 @@ pub fn status() {
     if targets.is_empty() {
         ui::info("No coding agents detected.");
     }
-    let mut needs_install = false;
-    for target in &targets {
+    // Each detected agent's user folder, then each other folder skills were
+    // installed into (project folders), so drift there is reported too.
+    let mut folders: Vec<(String, PathBuf, String)> = targets
+        .iter()
+        .map(|t| {
+            (
+                t.agent_names(),
+                t.dir.clone(),
+                "keenable setup skills".to_string(),
+            )
+        })
+        .collect();
+    for parent in managed.iter().filter_map(|r| r.dir.parent()) {
+        if !folders.iter().any(|(_, d, _)| d == parent) {
+            folders.push((
+                "Project".to_string(),
+                parent.to_path_buf(),
+                "keenable setup skills --project (in that project)".to_string(),
+            ));
+        }
+    }
+    let mut next: Vec<String> = Vec::new();
+    for (label, folder, fix) in &folders {
+        let mut needs_install = false;
         let states: Vec<(&str, State)> = names
             .iter()
             .map(|&skill| {
-                let dir = target.dir.join(skill);
+                let dir = folder.join(skill);
                 let record = managed.iter().find(|r| r.dir == dir);
                 (skill, state_of(skill, &dir, record))
             })
             .collect();
-        let shown = format!(
-            "{} ({})",
-            target.agent_names(),
-            ui::one_line(&display_path(&target.dir))
-        );
+        let shown = format!("{label} ({})", ui::one_line(&display_path(folder)));
         let missing: Vec<&str> = states
             .iter()
             .filter(|(_, s)| *s == State::Missing)
@@ -1091,7 +1136,9 @@ pub fn status() {
             .collect();
         if missing.len() == names.len() {
             ui::error(&format!("{shown}: not installed"));
-            needs_install = true;
+            if !next.contains(fix) {
+                next.push(fix.clone());
+            }
             continue;
         }
         let has_conflict = states.iter().any(|(_, s)| matches!(s, State::Conflict(_)));
@@ -1127,20 +1174,9 @@ pub fn status() {
                 foreign.join(", ")
             ));
         }
-    }
-    // Skills folders it installed into that aren't a detected agent's user
-    // folder (project folders), each once.
-    let mut elsewhere: Vec<&Path> = Vec::new();
-    for parent in managed.iter().filter_map(|r| r.dir.parent()) {
-        if !targets.iter().any(|t| t.dir == parent) && !elsewhere.contains(&parent) {
-            elsewhere.push(parent);
+        if needs_install && !next.contains(fix) {
+            next.push(fix.clone());
         }
-    }
-    for parent in elsewhere {
-        ui::info(&format!(
-            "Also installed in {}",
-            ui::one_line(&display_path(parent))
-        ));
     }
 
     ui::label("MCP");
@@ -1150,8 +1186,10 @@ pub fn status() {
         "keenable configure-mcp".cyan()
     ));
     eprintln!();
-    if needs_install {
-        ui::hint(&format!("Next: {}", "keenable setup skills".cyan()));
+    for fix in &next {
+        ui::hint(&format!("Next: {}", fix.cyan()));
+    }
+    if !next.is_empty() {
         eprintln!();
     }
 }
@@ -1483,10 +1521,18 @@ mod tests {
         for bad in ["", "../x", "rules/../../x", "/etc/passwd", "./SKILL.md"] {
             assert!(!is_safe_rel(bad), "{bad}");
         }
-        assert!(is_skill_dir(Path::new("/h/.claude/skills/keenable-search")));
-        assert!(!is_skill_dir(Path::new("/h/.claude/skills/other")));
-        assert!(!is_skill_dir(Path::new("/h")));
-        assert!(!is_skill_dir(Path::new("relative/keenable")));
+        let base = std::env::temp_dir();
+        assert!(is_skill_dir(&base.join(".claude/skills/keenable-search")));
+        assert!(is_skill_dir(&base.join("proj/.agents/skills/keenable")));
+        assert!(is_skill_dir(
+            &base.join(".config/opencode/skills/keenable-fetch")
+        ));
+        assert!(!is_skill_dir(&base.join(".claude/skills/other")));
+        assert!(!is_skill_dir(&base.join(".claude/skills/keenable-unknown")));
+        // A folder named like a skill outside any skills folder (KR-16).
+        assert!(!is_skill_dir(&base.join("work/keenable-cli")));
+        assert!(!is_skill_dir(&base.join("work/keenable")));
+        assert!(!is_skill_dir(Path::new("relative/.claude/skills/keenable")));
     }
 
     #[test]
@@ -1620,8 +1666,8 @@ mod tests {
     #[test]
     fn invalid_records_are_refused_whole() {
         let ok = config::SkillRecord {
-            dir: std::env::temp_dir().join("keenable"),
-            real: Some(std::env::temp_dir().join("keenable")),
+            dir: std::env::temp_dir().join(".claude/skills/keenable"),
+            real: Some(std::env::temp_dir().join(".claude/skills/keenable")),
             files: vec!["SKILL.md".into()],
         };
         assert_eq!(record_problem(&ok), None);
@@ -1636,7 +1682,7 @@ mod tests {
         };
         assert!(record_problem(&no_real).is_some());
         let bad_dir = config::SkillRecord {
-            dir: std::env::temp_dir().join("other"),
+            dir: std::env::temp_dir().join("work/keenable-cli"),
             ..ok
         };
         assert!(record_problem(&bad_dir).is_some());

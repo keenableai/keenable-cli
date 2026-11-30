@@ -43,7 +43,10 @@ The output has `results`, each with `title`, `url`, `snippet`, and `published_at
 
 ## Rank
 
-- `--mode pro` (the default) retrieves more deeply. `--mode realtime` answers fastest.
+- `--mode pro` retrieves more deeply; `--mode realtime` answers fastest. Without `--mode`,
+  the user's `keenable config` default applies, then their organization's mode, then
+  `pro`. A `forced_search_mode` in `keenable config` overrides `--mode` (a warning on
+  stderr says so). The `mode` key of the output shows which mode ran.
 - `--objective` says what the search is for, in one to three sentences (at most 1,000
   characters): what the query leaves out (who, where, when, which sources count) and
   what earlier searches found. Use it for multi-step or ambiguous searches only. It is
