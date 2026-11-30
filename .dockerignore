@@ -1,0 +1,13 @@
+# Only what `cargo build` needs goes into the build context.
+target/
+.git/
+.github/
+tests/
+tools/
+man/
+.venv/
+**/__pycache__/
+.pytest_cache/
+.claude/
+Dockerfile
+.dockerignore

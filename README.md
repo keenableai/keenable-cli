@@ -35,11 +35,49 @@ curl --proto '=https' --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli
 irm https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.ps1 | iex
 ```
 
+The PowerShell installer covers Windows on x86_64 and, *(next release)*, on Arm (`aarch64-pc-windows-msvc`).
+
+**npx, no install (Node.js)** *(next release)*: every release carries an npm package that downloads that release's binary for your platform on first run:
+
+```bash
+npx --yes --package https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-npm-package.tar.gz keenable search "rust async runtime"
+```
+
+**GitHub Actions:**
+
+```yaml
+- uses: keenableai/keenable-cli@main    # or a release tag (vX.Y.Z) from the next release on
+  with:
+    version: latest                     # or a release such as 0.12.0
+    api-key: ${{ secrets.KEENABLE_API_KEY }}   # optional: runs keenable login --api-key - with it
+- run: keenable search "rust async runtime" --json
+```
+
+The action runs the release's own installer script (Linux, macOS, Windows), adds the binary to `PATH`, and passes the key to `keenable login --api-key -` on stdin. Its outputs are `version` (`keenable --version`) and `path` (the folder that holds the binary). It installs outside `$CARGO_HOME`, so pin `version` rather than running `keenable update`.
+
+**Docker** (built from this repository; no image is published):
+
+```bash
+docker build -t keenable https://github.com/keenableai/keenable-cli.git
+docker run --rm keenable search "rust async runtime"
+docker run --rm -e KEENABLE_API_KEY keenable fetch https://example.com
+```
+
 **From source:**
 
 ```bash
 cargo install --git https://github.com/keenableai/keenable-cli
 ```
+
+### Verify a download
+
+*(next release)* Release archives carry GitHub build provenance: check that one was built by this repository's release workflow with the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify keenable-cli-x86_64-unknown-linux-gnu.tar.gz --repo keenableai/keenable-cli
+```
+
+Each archive also has a `.sha256` file next to it on the releases page.
 
 ### Shell completions
 

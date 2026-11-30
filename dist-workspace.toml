@@ -7,10 +7,16 @@ members = ["cargo:."]
 cargo-dist-version = "0.31.0"
 # CI backends to support
 ci = "github"
-# The installers to generate for each app
-installers = ["shell", "powershell", "homebrew"]
+# The installers to generate for each app. "npm" builds
+# keenable-cli-npm-package.tar.gz (a release asset; its run.js downloads this
+# release's archive for the platform). It is not published to the npm registry
+# until "npm" is added to publish-jobs, which needs an NPM_TOKEN secret: a
+# publish job without it fails, and a failed publish job skips `announce`.
+installers = ["shell", "powershell", "homebrew", "npm"]
+# npm package name (`npx keenable-cli`); "keenable" is the TypeScript SDK
+npm-package = "keenable-cli"
 # Target platforms to build apps for (Rust target-triple syntax)
-targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"]
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
 # Unix archives are .tar.gz: the installer script needs no xz on minimal images
 unix-archive = ".tar.gz"
 # Extra files for every archive: the man pages (man/man1/*.1, generated from the
@@ -26,6 +32,10 @@ install-updater = false
 tap = "keenableai/homebrew-tap"
 # Publish Homebrew formula on release
 publish-jobs = ["homebrew"]
+# GitHub build provenance for every archive (actions/attest-build-provenance in
+# build-local-artifacts, which gets id-token: write and attestations: write).
+# Check one with: gh attestation verify <archive> --repo keenableai/keenable-cli
+github-attestations = true
 # release.yml carries a hand-added workflow_dispatch trigger (see its `on:`)
 allow-dirty = ["ci"]
 
@@ -34,3 +44,7 @@ allow-dirty = ["ci"]
 # retired ("The configuration 'macos-14-arm64-us-default' is not supported"),
 # so the v0.3.0 release job was cancelled before it started.
 aarch64-apple-darwin = "macos-15"
+# Windows on Arm: built on an x64 Windows runner with the MSVC ARM64 tools
+# (dist 0.31 can cross-compile Windows to Windows; its default is cargo-xwin on
+# Linux). ci.yml builds this target on every PR, so a break shows there first.
+aarch64-pc-windows-msvc = "windows-2025"

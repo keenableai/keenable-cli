@@ -1,0 +1,113 @@
+name: Set up Keenable CLI
+description: Installs the Keenable CLI (web search and page fetch for AI agents) with its official installer, adds it to PATH, and optionally saves an API key.
+author: Keenable
+branding:
+  icon: search
+  color: blue
+
+# Usage:
+#   - uses: keenableai/keenable-cli@main   # or a release tag, vX.Y.Z
+#     with:
+#       version: latest                       # or 0.12.0 / v0.12.0
+#       api-key: ${{ secrets.KEENABLE_API_KEY }}  # optional
+#   - run: keenable search "rust async runtime" --json
+#
+# The installer is the release's own keenable-cli-installer.sh (Linux, macOS)
+# or keenable-cli-installer.ps1 (Windows), as in the README. It installs into
+# $RUNNER_TEMP/keenable-cli (an unmanaged install: no shell profile or registry
+# change, no install receipt, so `keenable update` does not apply; pin
+# `version` instead). The key goes to `keenable login --api-key -` on stdin,
+# never on the command line, and is saved in ~/.keenable for later steps.
+
+inputs:
+  version:
+    description: "Release to install: latest, or a version such as 0.12.0 or v0.12.0."
+    required: false
+    default: latest
+  api-key:
+    description: "Optional Keenable API key. When set, `keenable login --api-key -` saves it (the key is checked against the API; a network error saves it anyway). Without it, commands use the free tier."
+    required: false
+    default: ""
+
+outputs:
+  version:
+    description: "The installed version, as `keenable --version` prints it."
+    value: ${{ steps.check.outputs.version }}
+  path:
+    description: "The folder that holds the keenable binary (added to PATH)."
+    value: ${{ steps.check.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Keenable CLI (Linux, macOS)
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        KEENABLE_ACTION_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        version="${KEENABLE_ACTION_VERSION:-latest}"
+        if [ "$version" = "latest" ]; then
+          base="https://github.com/keenableai/keenable-cli/releases/latest/download"
+        elif printf '%s' "$version" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+          base="https://github.com/keenableai/keenable-cli/releases/download/v${version#v}"
+        else
+          echo "::error::version must be 'latest' or a version such as 0.12.0, got '$version'"
+          exit 1
+        fi
+        dir="$RUNNER_TEMP/keenable-cli"
+        mkdir -p "$dir"
+        curl --proto '=https' --tlsv1.2 -LsSf --retry 3 "$base/keenable-cli-installer.sh" -o "$RUNNER_TEMP/keenable-cli-installer.sh"
+        KEENABLE_CLI_UNMANAGED_INSTALL="$dir" sh "$RUNNER_TEMP/keenable-cli-installer.sh"
+        echo "$dir" >> "$GITHUB_PATH"
+
+    - name: Install Keenable CLI (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        KEENABLE_ACTION_VERSION: ${{ inputs.version }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $version = if ($env:KEENABLE_ACTION_VERSION) { $env:KEENABLE_ACTION_VERSION } else { 'latest' }
+        if ($version -eq 'latest') {
+          $base = 'https://github.com/keenableai/keenable-cli/releases/latest/download'
+        } elseif ($version -match '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+          $base = "https://github.com/keenableai/keenable-cli/releases/download/v$($version.TrimStart('v'))"
+        } else {
+          Write-Output "::error::version must be 'latest' or a version such as 0.12.0, got '$version'"
+          exit 1
+        }
+        $dir = Join-Path $env:RUNNER_TEMP 'keenable-cli'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $installer = Join-Path $env:RUNNER_TEMP 'keenable-cli-installer.ps1'
+        Invoke-WebRequest -Uri "$base/keenable-cli-installer.ps1" -OutFile $installer -MaximumRetryCount 3
+        $env:KEENABLE_CLI_UNMANAGED_INSTALL = $dir
+        & $installer
+        Add-Content -Path $env:GITHUB_PATH -Value $dir
+
+    - name: Check the install
+      id: check
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/keenable-cli"
+        bin="$dir/keenable"
+        [ -x "$bin" ] || bin="$dir/keenable.exe"
+        version="$("$bin" --version)"
+        echo "Installed $version into $dir"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "path=$dir" >> "$GITHUB_OUTPUT"
+
+    - name: Save the API key
+      if: inputs.api-key != ''
+      shell: bash
+      env:
+        KEENABLE_ACTION_API_KEY: ${{ inputs.api-key }}
+      run: |
+        set -euo pipefail
+        echo "::add-mask::$KEENABLE_ACTION_API_KEY"
+        dir="$RUNNER_TEMP/keenable-cli"
+        bin="$dir/keenable"
+        [ -x "$bin" ] || bin="$dir/keenable.exe"
+        printf '%s\n' "$KEENABLE_ACTION_API_KEY" | "$bin" login --api-key -
