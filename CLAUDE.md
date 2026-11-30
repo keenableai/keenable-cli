@@ -78,10 +78,13 @@ src/
     monitors.rs        # monitors subcommands (/v1/monitors), direct HTTP, never through the daemon
     update_cmd.rs      # Self-update via axoupdater (needs the installer's receipt); `update --check` dry run
     completion.rs      # completion <SHELL>: shell completion scripts via clap_complete
+    man.rs             # hidden `man [--dir DIR]`: man pages via clap_mangen
     docs.rs            # `keenable docs [TOPIC] [CODE]`: topic -> docs URL, open or print
 assets/
   login_success.html   # Styled OAuth callback success page
   login_failure.html   # Styled OAuth callback failure page
+man/
+  man1/*.1             # Generated man pages (keenable man --dir man/man1), shipped in every release archive
 ```
 
 ## Conventions
@@ -173,6 +176,17 @@ Management commands (`login`, `logout`, `configure-mcp`, `config`) always output
 - Most clap_complete generators list hidden subcommands and flags, and clap can't remove either, so `visible_only` rebuilds the whole tree without them (the internal `daemon` and the deprecated `fetch --live` must never be completed); `nothing_hidden_survives_at_any_level` checks it. Building a `Command` from runtime names needs clap's `string` feature.
 - clap_complete's PowerShell and elvish scripts (4.6.9) treat every word before the first flag as a subcommand, so `keenable search rust --pre<Tab>` completed nothing. `script` patches their command-path loop to descend only through known subcommands (`patch` matches the generator's exact text and panics on a mismatch, so a clap_complete upgrade that changes it fails the unit tests); `test_completion.py` drives PowerShell's `TabExpansion2` where `pwsh` is installed (the script saved as `.ps1`, the binary on PATH: PowerShell runs a native completer only for a command it resolves). The PowerShell loop stops at the word under the cursor by source offset. Like clap_complete's own bash and zsh scripts, it still takes an option value that equals a subcommand name (`monitors --fields list …`) for that subcommand.
 - A new command or flag needs no completion work: the scripts come from the clap definition. `tests/e2e/test_completion.py` checks each script with its shell (`bash -n` plus a real completion, `zsh -n`, `fish --no-execute`, `pwsh`) when that shell is installed, and skips otherwise.
+
+### Man Pages (`src/commands/man.rs`, `man/man1/`)
+
+The hidden `keenable man` prints the top-level page (`keenable.1`, roff from `clap_mangen`, built from `Cli::command()`) on stdout through `ui::stdout`; `keenable man --dir DIR` writes `keenable.1` plus one page per visible subcommand, nested ones included (`keenable-search.1`, `keenable-monitors-create.1`, `keenable-config-set.1`), into DIR. Hidden subcommands (`daemon`, `man`) and clap's generated `help` subcommands get no page. No API call, no config; like `completion`, it runs in `main` before the tokio runtime is built, so no update check.
+
+- **The pages are committed under `man/man1/` and must match the clap definition.** After changing any help text, flag or subcommand, run `cargo run -- man --dir man/man1` and commit the result (delete a page whose subcommand is gone); `committed_man_pages_are_up_to_date` fails with that command otherwise.
+- **No version and no date in the pages** (the `.TH` line is ours, the VERSION section is dropped), so the release flow's version bump (`cut-release.yml` only touches `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`) never makes them stale and the workflow needs no regenerate step. Keep it that way: anything per-build in a page would fail the drift test after a bump.
+- `dist-workspace.toml` ships them in every release archive (`include = ["man/"]`, so the archive has `man/man1/*.1` next to the binary and `man -M "$PWD/man" keenable` works). The installer scripts install only the binary; dist's Homebrew formula puts leftover archive files, `man/` included, in `pkgshare`. `.gitattributes` keeps the pages LF on Windows runners.
+- `after_help` text is laid out for the terminal, so the EXTRA section is emitted in no-fill mode (`.nf`) to keep its columns.
+- The SYNOPSIS line is ours (`man::synopsis`): clap_mangen 0.3.1 leaves out option values and repetition (`[--max-chars]`, `<URL>`), so it writes `[--max-chars <MAX_CHARS>]`, `<URL>...` (several words at once) and `[--exclude-domain <DOMAIN>]...` (the option repeated, one value each).
+- `clap_mangen` is pinned to `=0.3.1`, the newest release that works with the locked clap 4.6.1 (0.3.2+ needs clap 4.6.6).
 
 ### Docs Command (`src/commands/docs.rs`)
 
@@ -321,7 +335,7 @@ Every command and subcommand **must** have an `after_help` with:
 - Hints about related commands or next steps (e.g., "After login, run: keenable configure-mcp --all")
 - For tool commands, show both default (YAML) and `-p` examples
 
-When adding or modifying a command, always update its help text to stay current.
+When adding or modifying a command, always update its help text to stay current, then regenerate the man pages: `cargo run -- man --dir man/man1` (see Man Pages).
 
 ### Configure MCP Command (`src/commands/configure_mcp.rs`)
 

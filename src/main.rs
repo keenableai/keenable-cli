@@ -299,6 +299,17 @@ enum Commands {
         shell: clap_complete::Shell,
     },
 
+    /// Print the keenable man page (internal: generates the pages in release archives)
+    #[command(
+        hide = true,
+        after_help = "Without --dir, prints the top-level page (keenable.1, roff) to stdout. With --dir, writes\nkeenable.1 plus one page per subcommand (keenable-search.1, keenable-monitors-create.1, ...)\ninto DIR, creating it if needed. Needs no login and no network.\n\nThe repository commits these pages under man/man1; regenerate them after changing any help text.\n\nExamples:\n  keenable man > keenable.1 && man ./keenable.1   Read the page\n  keenable man --dir man/man1                     Regenerate the committed pages"
+    )]
+    Man {
+        /// Write every page into this directory instead of printing keenable.1
+        #[arg(long, value_name = "DIR")]
+        dir: Option<std::path::PathBuf>,
+    },
+
     /// Run the background daemon (internal, auto-started)
     #[command(hide = true)]
     Daemon,
@@ -1054,10 +1065,12 @@ fn main() {
         unsafe { std::env::remove_var(name) };
     }
     let cli = Cli::parse();
-    // Synchronous and run from shell startup files: skip building the runtime.
-    if let Commands::Completion { shell } = cli.command {
-        commands::completion::completion(shell);
-        return;
+    // Local generators: synchronous, no API, no update check (completion runs
+    // from shell startup files), so skip building the runtime.
+    match &cli.command {
+        Commands::Completion { shell } => return commands::completion::completion(*shell),
+        Commands::Man { dir } => return commands::man::man(dir.as_deref()),
+        _ => {}
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -1088,8 +1101,8 @@ async fn run(mut cli: Cli) {
     // Update check only for human-facing output: awaiting it would add up to
     // ~5s (on cache miss) to agent-facing YAML/JSON commands and the daemon.
     // `update` is excluded because it performs its own explicit check.
-    // (`completion` returns in `main` before this: it runs from shell startup
-    // files, where the check would delay every new shell.)
+    // (`completion` and `man` return in `main` before this: completion runs
+    // from shell startup files, where the check would delay every new shell.)
     let wants_update_check = match &cli.command {
         // doctor checks for updates itself (its cli_version check).
         Commands::Daemon
@@ -1239,7 +1252,9 @@ async fn run(mut cli: Cli) {
                 commands::update_cmd::update().await;
             }
         }
-        Commands::Completion { .. } => unreachable!("handled in main before the runtime"),
+        Commands::Completion { .. } | Commands::Man { .. } => {
+            unreachable!("handled in main before the runtime")
+        }
         Commands::Daemon => {
             daemon::run_daemon().await;
         }

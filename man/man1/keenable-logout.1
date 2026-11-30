@@ -1,0 +1,26 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-logout 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-logout \- Remove stored credentials and API key
+.SH SYNOPSIS
+\fBkeenable logout\fR [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+.SH DESCRIPTION
+Remove stored credentials and API key
+.SH OPTIONS
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH EXTRA
+.nf
+Removes the API key saved for the current API address from ~/.keenable/ and stops the
+background daemon. Client MCP configs keep their copy of the key: remove it with
+`keenable reset \-\-all`.
+
+Examples:
+  keenable logout                 Remove the saved key
+  keenable reset \-\-all            Also remove Keenable (and its key) from your AI clients
+.fi

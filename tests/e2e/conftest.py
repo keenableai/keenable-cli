@@ -69,6 +69,14 @@ requires_posix = pytest.mark.skipif(
 )
 
 
+def needs(tool: str) -> str:
+    """The path of `tool` on PATH, or skip the test when it is not installed."""
+    path = shutil.which(tool)
+    if not path:
+        pytest.skip(f"{tool} is not installed")
+    return path
+
+
 class Result:
     def __init__(self, proc: subprocess.CompletedProcess):
         self.code = proc.returncode

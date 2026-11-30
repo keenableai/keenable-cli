@@ -42,6 +42,9 @@ that heading into the version number.
 - A Codex `config.toml` that doesn't parse is reported with the line and
   the parser's message, without quoting the line itself (it may hold the
   API key).
+- Release archives include man pages (`man/man1/keenable.1` and one page per
+  subcommand, such as `keenable-search.1`), generated from the same
+  definitions as `--help`: `man -M "$PWD/man" keenable` in an unpacked archive.
 
 ## 0.10.0 - 2026-11-30
 

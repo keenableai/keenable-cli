@@ -58,6 +58,9 @@ uv run --project tests/e2e pytest tests/e2e -v -m "not latency and not semantic 
   code) also updates its `--help` text, the README and `CHANGELOG.md` (under
   "Unreleased"). Maintainers handle the matching change on
   [docs.keenable.ai](https://docs.keenable.ai) if you don't.
+- The man pages in `man/man1/` are generated from the `--help` text: after
+  changing a command, flag or help text, run `cargo run -- man --dir man/man1`
+  and commit the result. `cargo test` fails until you do.
 - Don't remove or rename a command, flag or output field without saying so in
   the description: scripts and agents depend on them, so maintainers decide.
 - Add a test for a bug fix or new behavior: a unit test next to the code, or a

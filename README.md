@@ -65,6 +65,18 @@ keenable completion powershell | Out-String | Invoke-Expression   # PowerShell: 
 
 A saved script lists the commands and flags of the version that wrote it: save it again after updating.
 
+### Man pages
+
+*(next release)* Every archive on the [releases page](https://github.com/keenableai/keenable-cli/releases/latest) includes man pages in `man/man1`: `keenable.1` and one page per subcommand (`keenable-search.1`, `keenable-monitors-create.1`, ...), generated from the same definitions as `--help`. After unpacking an archive:
+
+```bash
+man -M "$PWD/man" keenable                    # read them from the unpacked archive
+export MANPATH="$PWD/man:$(manpath)"          # or add the folder to MANPATH, then: man keenable-search
+sudo cp man/man1/*.1 /usr/local/share/man/man1/   # or install them system-wide
+```
+
+Homebrew keeps the archive's man pages in `$(brew --prefix)/share/keenable-cli/man` (read them with `man -M "$(brew --prefix)/share/keenable-cli/man" keenable`). The installer scripts install only the binary.
+
 ## Quick start
 
 ```bash
