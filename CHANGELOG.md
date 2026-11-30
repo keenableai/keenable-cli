@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.12.0 - 2026-11-30
+
 - **Agent skills**, built on the skills @elliottwaves-20 proposed in #147
   (thank you!). The new `skills/` folder holds five skills that teach coding
   agents to use the CLI: `keenable` (a router for any live-web task),
