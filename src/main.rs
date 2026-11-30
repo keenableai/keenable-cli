@@ -51,7 +51,7 @@ use output::Output;
     name = "keenable",
     about = "Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP",
     version,
-    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  keenable status                          Show the account, key and balance in use\n  keenable doctor                          Check the setup: network, key, daemon, MCP clients\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n  keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish\n\nEnvironment (headless agents, CI):\n  KEENABLE_API_KEY              API key for search, fetch and monitors (overrides the saved key)\n  KEENABLE_YES=1                Act as --yes for configure-mcp, reset and monitors delete\n  KEENABLE_NON_INTERACTIVE=1    Make `keenable login` run as `keenable login --non-interactive`\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
+    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  keenable status                          Show the account, key and balance in use\n  keenable doctor                          Check the setup: network, key, daemon, MCP clients\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n  keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish\n  keenable docs [topic]                    Open the docs (e.g. keenable docs errors invalid_api_key)\n\nEnvironment (headless agents, CI):\n  KEENABLE_API_KEY              API key for search, fetch and monitors (overrides the saved key)\n  KEENABLE_YES=1                Act as --yes for configure-mcp, reset and monitors delete\n  KEENABLE_NON_INTERACTIVE=1    Make `keenable login` run as `keenable login --non-interactive`\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli (or run `keenable docs`)\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
 )]
 struct Cli {
     /// Show network details: proxy in use, trusted CA sources, and the full
@@ -256,6 +256,24 @@ enum Commands {
         after_help = "A monitor is a standing query: every newly crawled page that is news about its topic is kept as a\nresult of that monitor, and sent to your webhook or returned in scheduled runs. Needs an API key\n(run `keenable login`). Monitors are free for now; an organization holds up to 100 active monitors.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --every 1d     Daily runs\n  keenable monitors create \"EU AI Act enforcement\" --webhook https://example.com/hook\n                                                                          Each result to a webhook as it is found\n  keenable monitors list -p                                               Your organization's monitors\n  keenable monitors list --json                                           The same as compact JSON (for scripts)\n  keenable monitors list --fields id,name,status                          Only these keys of each monitor (JSON)\n  keenable monitors results mon_123 --jq '.data[].url'                    jq filter: one URL per line\n  keenable monitors results mon_123 --min-importance 4 -p                 The important results it found\n  keenable monitors pause mon_123                                         Stop it for a while\n  keenable monitors delete mon_123 --yes                                  Delete it and its results\n\nOutput: YAML on stdout by default; --json prints compact one-line JSON; -p prints a readable\nview on stdout, with the header, hints and errors on stderr. --fields a,b keeps only those keys in\neach item of a list (`data`: monitors, results, runs, deliveries) or of the one object (a monitor,\na run); --jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings\nwithout quotes. Both imply --json; errors print the JSON error, unfiltered.\n\nDocs: https://docs.keenable.ai/products/monitors\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   7 network   8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
     Monitors(Box<MonitorsArgs>),
+
+    /// Open the docs page for a topic, or print its URL
+    #[command(
+        after_help = "Opens the page in your browser when stdout is a terminal. With --print, or when stdout is\npiped, prints only the URL on stdout, so scripts and agents can use it. No API call.\nAn error code that isn't in this CLI's catalog still gets a link, with a warning on stderr.\n\nExamples:\n  keenable docs                                   The CLI reference\n  keenable docs search                            The search section\n  keenable docs errors                            All API errors\n  keenable docs errors invalid_api_key            One error code's section\n  keenable docs errors invalid_api_key --print    Print the URL instead of opening it\n  keenable docs exit-codes --print | pbcopy       Copy a link\n\nAn unknown topic exits 2 and lists the topics. For a command's flags, run `keenable <command> --help`."
+    )]
+    Docs {
+        /// What to read about (case-insensitive; default: the CLI reference)
+        #[arg(value_enum, ignore_case = true)]
+        topic: Option<commands::docs::Topic>,
+
+        /// An error code, after the `errors` topic (e.g. invalid_api_key)
+        #[arg(value_name = "CODE")]
+        code: Option<String>,
+
+        /// Print the URL on stdout instead of opening a browser
+        #[arg(long)]
+        print: bool,
+    },
 
     /// Update keenable to the latest version
     #[command(
@@ -1074,7 +1092,10 @@ async fn run(mut cli: Cli) {
     // files, where the check would delay every new shell.)
     let wants_update_check = match &cli.command {
         // doctor checks for updates itself (its cli_version check).
-        Commands::Daemon | Commands::Update { .. } | Commands::Doctor { .. } => false,
+        Commands::Daemon
+        | Commands::Update { .. }
+        | Commands::Docs { .. }
+        | Commands::Doctor { .. } => false,
         _ => mode.is_none_or(Output::is_human),
     };
     let update_handle =
@@ -1204,6 +1225,12 @@ async fn run(mut cli: Cli) {
                 api_key.as_deref(),
             )
             .await;
+        }
+        Commands::Docs { topic, code, print } => {
+            match commands::docs::resolve(topic, code.as_deref()) {
+                Ok(target) => commands::docs::docs(target, print),
+                Err(msg) => exit_usage_error(&["docs"], clap::error::ErrorKind::InvalidValue, &msg),
+            }
         }
         Commands::Update { check, json } => {
             if check {

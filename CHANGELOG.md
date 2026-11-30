@@ -13,6 +13,10 @@ that heading into the version number.
 - `keenable completion <bash|zsh|fish|powershell|elvish>` prints a shell
   completion script, so Tab completes subcommands and flags. `keenable
   completion --help` shows how to install it for each shell.
+- `keenable docs [TOPIC] [CODE]` opens the docs page for a topic, such as
+  `keenable docs fetch` or `keenable docs errors invalid_api_key`. With
+  `--print`, or when stdout is piped, it prints only the URL. An unknown topic
+  exits 2 and lists the topics.
 - New `keenable doctor`: checks the setup in one run and reports each check
   as ok, warn or fail, with the fix: the CLI version (and whether a newer one
   is out), `KEENABLE_API_URL`, `SSL_CERT_FILE` / `SSL_CERT_DIR`, the proxy in
