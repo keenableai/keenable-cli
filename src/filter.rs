@@ -411,10 +411,24 @@ pub fn run_jq(
 /// error prints the lines produced before it, then `error: jq: …` on
 /// stderr, and exits 1.
 pub fn print(data: &Value, shape: Shape, selection: &Selection) {
-    let (selected, missing) = select_fields(data, shape, &selection.fields);
+    warn_missing(data, shape, selection);
+    print_selected(data, shape, selection);
+}
+
+/// One `warning: field "x" is not in any result` line on stderr for each
+/// `--fields` entry that no item of `data` has (none when it has no items).
+pub fn warn_missing(data: &Value, shape: Shape, selection: &Selection) {
+    let (_, missing) = select_fields(data, shape, &selection.fields);
     for field in missing {
         ui::warning_line(&format!("field \"{field}\" is not in any result"));
     }
+}
+
+/// `print` without the missing-field warnings: for output printed a line
+/// at a time (`--jsonl`, `search --batch`), whose caller warns once for the
+/// whole run with `warn_missing`.
+pub fn print_selected(data: &Value, shape: Shape, selection: &Selection) {
+    let (selected, _) = select_fields(data, shape, &selection.fields);
     match &selection.jq {
         None => print_machine(&selected, Output::Json),
         Some(jq) => {

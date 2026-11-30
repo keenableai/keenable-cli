@@ -10,6 +10,24 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Batch search**: `keenable search --batch "q1" "q2"` runs one search per
+  query (up to 100, at most 4 in flight, retries applying to each), and
+  `--batch -` reads one query per line from stdin (blank lines and `#` lines
+  skipped). Output is JSON Lines, one object per query in input order:
+  `{"query": ..., plus the response}` or `{"query": ..., "error": {...}}`;
+  `--fields` / `--jq` apply per line, and `-p` prints each query's results
+  under its own label. The run fails only when every query failed. `--jsonl`
+  prints a single search as such a line. `keenable search a b` without
+  `--batch` is still refused, now with a tip naming `--batch`.
+- `keenable search -` with several lines on stdin still joins them into one
+  query, and now says so on stderr: `warning: N lines on stdin were joined
+  into one query; use --batch to run one search per line`.
+- `keenable fetch --jsonl`: with several URLs, one JSON line per page or
+  `{url, error}` instead of the `results` object.
+- Keyless `fetch` takes up to 10 URLs in one call (`POST /v1/fetch/public`
+  accepts 1 to 10), printed like a keyed multi-URL fetch; each URL counts as
+  one request toward the keyless rate limit. More than 10 URLs still need an
+  API key (`API key required`, exit 2).
 - **Retries and timeouts** for `search` and `fetch`. A rate limit (429), a
   server error (5xx) or a network error is now retried twice by default, with
   backoff (1s, 2s, 4s, up to 8s); a 429 waits for its `Retry-After` when that

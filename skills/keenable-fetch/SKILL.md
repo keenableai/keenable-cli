@@ -22,7 +22,8 @@ keenable fetch <URL>... [--prompt <PROMPT>] [--max-chars <N>] [--max-age-hours <
 - Several URLs (up to 20) print `results`: one page or one `{url, error}` per URL, in
   order. The CLI sends the list as given, so drop repeated URLs yourself: each one counts
   toward the 20 and, with a key, is billed. The command fails only when the call fails or every URL failed. More
-  than one URL needs an API key; without one, fetch the URLs one at a time.
+  than 10 URLs need an API key; without one, fetch at most 10 per call. `--jsonl` prints
+  one JSON line per URL instead of the `results` object.
 - `-` reads URLs from stdin, one per line. Blank lines and lines starting with `#` are
   skipped.
 
@@ -72,7 +73,8 @@ keenable fetch https://example.com/docs --links 50 --fields url,links
 
 ## Cost and errors
 
-- Without a key, fetch takes one URL with `--max-chars`, `--prompt` and `--max-age-hours`.
+- Without a key, fetch takes up to 10 URLs with `--max-chars`, `--prompt` and `--max-age-hours`;
+  each URL counts as one request toward the keyless rate limit.
 - With a key, each URL is billed as one fetch, and the call counts as one request toward
   the rate limit. A failed keyed fetch is not resent automatically, because it may already
   have been billed. Before you fetch a large batch, tell the user how many pages you plan.

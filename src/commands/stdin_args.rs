@@ -34,6 +34,15 @@ pub enum StdinArgError {
     /// More than `MAX_FETCH_URLS` once stdin's are added (reading stops at
     /// the first URL over the limit, so the total is not known).
     TooManyWithStdin,
+    /// `search --batch -` with no query left after skipping blank and `#`
+    /// lines.
+    NoQueries,
+    /// `-` more than once among the `search --batch` queries.
+    StdinTwiceQueries,
+    /// More than `MAX_BATCH_QUERIES` queries in argv.
+    TooManyQueries(usize),
+    /// More than `MAX_BATCH_QUERIES` once stdin's are added.
+    TooManyQueriesWithStdin,
 }
 
 impl std::fmt::Display for StdinArgError {
@@ -66,6 +75,21 @@ impl std::fmt::Display for StdinArgError {
             Self::TooManyUrls(n) => {
                 write!(f, "too many URLs: {n}, at most {MAX_FETCH_URLS} per call")
             }
+            Self::NoQueries => f.write_str(
+                "no queries to search: stdin held none \
+                 (blank lines and lines starting with # are skipped)",
+            ),
+            Self::StdinTwiceQueries => {
+                f.write_str("\"-\" (read queries from stdin) can be given only once")
+            }
+            Self::TooManyQueries(n) => write!(
+                f,
+                "too many queries: {n}, at most {MAX_BATCH_QUERIES} per --batch run"
+            ),
+            Self::TooManyQueriesWithStdin => write!(
+                f,
+                "too many queries: more than {MAX_BATCH_QUERIES} with the ones read from stdin, at most {MAX_BATCH_QUERIES} per --batch run"
+            ),
         }
     }
 }
@@ -81,6 +105,15 @@ pub const FETCH_TERMINAL: StdinArgError = StdinArgError::Terminal {
     what: "URLs",
     tip: "pipe the URLs in, one per line: cat urls.txt | keenable fetch -",
 };
+
+/// `search --batch -` on a terminal: what it reads, and how to pipe it in.
+pub const SEARCH_BATCH_TERMINAL: StdinArgError = StdinArgError::Terminal {
+    what: "queries",
+    tip: "pipe the queries in, one per line: cat queries.txt | keenable search --batch -",
+};
+
+/// Most queries one `search --batch` run takes (argv and stdin together).
+pub const MAX_BATCH_QUERIES: usize = 100;
 
 /// Most stdin read for `-`: far above a query or 20 URLs, and a bound on
 /// memory when the writer never stops.
@@ -138,8 +171,31 @@ fn query_from_text(text: &str) -> Option<String> {
 /// starting with `#` (and a leading byte-order mark) are skipped. Read a
 /// line at a time: past `room` URLs, or `MAX_STDIN_BYTES`, it stops at
 /// once instead of waiting for the writer to finish.
-fn urls_from_reader(mut input: impl BufRead, room: usize) -> Result<Vec<String>, StdinArgError> {
-    let mut urls = Vec::new();
+fn urls_from_reader(input: impl BufRead, room: usize) -> Result<Vec<String>, StdinArgError> {
+    lines_from_reader(input, room, StdinArgError::TooManyWithStdin, |url| {
+        super::search::check_fetch_url(url).map_err(StdinArgError::BadUrl)
+    })
+}
+
+/// `keenable search --batch -`: one query per line, read like
+/// `urls_from_reader` (trimmed; blank and `#` lines skipped; at most `room`).
+fn queries_from_reader(input: impl BufRead, room: usize) -> Result<Vec<String>, StdinArgError> {
+    lines_from_reader(input, room, StdinArgError::TooManyQueriesWithStdin, |_| {
+        Ok(())
+    })
+}
+
+/// The meaningful lines of `input`, one at a time: each trimmed; blank
+/// lines, lines starting with `#` and a leading byte-order mark skipped;
+/// each checked with `check`. More than `room` lines is `too_many`, and
+/// reading stops there, as it does past `MAX_STDIN_BYTES`.
+fn lines_from_reader(
+    mut input: impl BufRead,
+    room: usize,
+    too_many: StdinArgError,
+    check: impl Fn(&str) -> Result<(), StdinArgError>,
+) -> Result<Vec<String>, StdinArgError> {
+    let mut items = Vec::new();
     let mut line = Vec::new();
     let mut total: u64 = 0;
     loop {
@@ -149,7 +205,7 @@ fn urls_from_reader(mut input: impl BufRead, room: usize) -> Result<Vec<String>,
             .read_until(b'\n', &mut line)
             .map_err(|e| StdinArgError::Unreadable(e.to_string()))?;
         if n == 0 {
-            return Ok(urls);
+            return Ok(items);
         }
         let first = total == 0;
         total += n as u64;
@@ -164,28 +220,64 @@ fn urls_from_reader(mut input: impl BufRead, room: usize) -> Result<Vec<String>,
         } else {
             text
         };
-        let url = text.trim();
-        if url.is_empty() || url.starts_with('#') {
+        let item = text.trim();
+        if item.is_empty() || item.starts_with('#') {
             continue;
         }
-        if urls.len() == room {
-            return Err(StdinArgError::TooManyWithStdin);
+        if items.len() == room {
+            return Err(too_many);
         }
-        super::search::check_fetch_url(url).map_err(StdinArgError::BadUrl)?;
-        urls.push(url.to_string());
+        check(item)?;
+        items.push(item.to_string());
     }
 }
 
 /// Replace a `-` query with the query read from stdin. Any other query
-/// stays as given and stdin is not read.
+/// stays as given and stdin is not read. Returns how many non-blank lines
+/// were joined into the query (0 when stdin was not read), so the caller
+/// can point at `--batch` when there were several.
 pub fn resolve_query(
     query: &mut String,
     read: impl FnOnce() -> Result<String, StdinArgError>,
-) -> Result<(), StdinArgError> {
+) -> Result<usize, StdinArgError> {
     if query != STDIN_ARG {
-        return Ok(());
+        return Ok(0);
     }
-    *query = query_from_text(&read()?).ok_or(StdinArgError::EmptyQuery)?;
+    let text = read()?;
+    *query = query_from_text(&text).ok_or(StdinArgError::EmptyQuery)?;
+    Ok(nonblank_lines(&text).count())
+}
+
+/// What argv alone shows about the `search --batch` queries: `-` at most
+/// once, and no more than `MAX_BATCH_QUERIES` besides it.
+pub fn check_queries(queries: &[String]) -> Result<(), StdinArgError> {
+    let dashes = queries.iter().filter(|a| *a == STDIN_ARG).count();
+    if dashes > 1 {
+        return Err(StdinArgError::StdinTwiceQueries);
+    }
+    match queries.len() - dashes {
+        n if n > MAX_BATCH_QUERIES => Err(StdinArgError::TooManyQueries(n)),
+        _ => Ok(()),
+    }
+}
+
+/// `search --batch`: replace a single `-` among the queries, in its
+/// position, with the queries read from stdin, one per line. Without a `-`
+/// the queries stay as given and stdin is not read. The count (1 to
+/// `MAX_BATCH_QUERIES`) is checked after the expansion.
+pub fn resolve_queries<R: BufRead>(
+    queries: &mut Vec<String>,
+    open: impl FnOnce() -> Result<R, StdinArgError>,
+) -> Result<(), StdinArgError> {
+    check_queries(queries)?;
+    if let Some(pos) = queries.iter().position(|a| a == STDIN_ARG) {
+        let room = MAX_BATCH_QUERIES - (queries.len() - 1);
+        let read = queries_from_reader(open()?, room)?;
+        queries.splice(pos..=pos, read);
+    }
+    if queries.is_empty() {
+        return Err(StdinArgError::NoQueries);
+    }
     Ok(())
 }
 
@@ -241,7 +333,7 @@ mod tests {
         read: impl FnOnce() -> Result<String, StdinArgError>,
     ) -> Result<String, StdinArgError> {
         let mut q = q.to_string();
-        resolve_query(&mut q, read).map(|()| q)
+        resolve_query(&mut q, read).map(|_| q)
     }
 
     /// `resolve_urls` on a copy of `list`, returning the URLs it leaves.
@@ -501,5 +593,79 @@ mod tests {
             "\"-\" reads the query from stdin, but stdin is a terminal\n\n  \
              tip: pipe the query in: echo \"rust async\" | keenable search -"
         );
+    }
+
+    /// `resolve_queries` on a copy of `list`, returning the queries it leaves.
+    fn queries(
+        list: &[&str],
+        read: impl FnOnce() -> Result<String, StdinArgError>,
+    ) -> Result<Vec<String>, StdinArgError> {
+        let mut queries = args(list);
+        resolve_queries(&mut queries, || read().map(std::io::Cursor::new)).map(|()| queries)
+    }
+
+    #[test]
+    fn batch_reads_one_query_per_line_in_the_dash_position() {
+        assert_eq!(
+            queries(
+                &["first", "-", "last"],
+                stdin("\u{feff} a \n\n# note\nb c\n")
+            )
+            .unwrap(),
+            ["first", "a", "b c", "last"]
+        );
+        assert_eq!(
+            queries(&["only"], never_read).unwrap(),
+            ["only"],
+            "no dash: stdin is not read"
+        );
+        assert_eq!(
+            queries(&["-"], stdin("\n# x\n")),
+            Err(StdinArgError::NoQueries)
+        );
+        assert_eq!(
+            queries(&["-", "-"], never_read),
+            Err(StdinArgError::StdinTwiceQueries)
+        );
+    }
+
+    #[test]
+    fn batch_takes_at_most_100_queries_with_stdin_counted() {
+        let hundred: Vec<String> = (0..MAX_BATCH_QUERIES).map(|i| format!("q{i}")).collect();
+        let refs: Vec<&str> = hundred.iter().map(String::as_str).collect();
+        assert_eq!(queries(&refs, never_read).unwrap().len(), MAX_BATCH_QUERIES);
+        let mut over = refs.clone();
+        over.push("one more");
+        assert_eq!(
+            queries(&over, never_read),
+            Err(StdinArgError::TooManyQueries(101))
+        );
+        let text = (0..MAX_BATCH_QUERIES)
+            .map(|i| format!("s{i}\n"))
+            .collect::<String>();
+        assert_eq!(
+            queries(&["-"], stdin(&text)).unwrap().len(),
+            MAX_BATCH_QUERIES
+        );
+        assert_eq!(
+            queries(&["argv", "-"], stdin(&text)),
+            Err(StdinArgError::TooManyQueriesWithStdin)
+        );
+        assert!(
+            StdinArgError::TooManyQueries(101)
+                .to_string()
+                .contains("at most 100 per --batch run")
+        );
+    }
+
+    #[test]
+    fn a_joined_query_reports_how_many_lines_it_joined() {
+        let mut q = "-".to_string();
+        assert_eq!(resolve_query(&mut q, stdin("a\n\n b \nc")), Ok(3));
+        assert_eq!(q, "a b c");
+        let mut q = "-".to_string();
+        assert_eq!(resolve_query(&mut q, stdin("one\n")), Ok(1));
+        let mut q = "plain".to_string();
+        assert_eq!(resolve_query(&mut q, never_read), Ok(0));
     }
 }

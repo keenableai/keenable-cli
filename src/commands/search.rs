@@ -55,7 +55,7 @@ pub fn trim_domain_entries(raw: Vec<String>) -> Vec<String> {
     raw.iter().map(|v| v.trim().to_string()).collect()
 }
 
-fn response_warning(data: &Value) -> Option<&str> {
+pub(super) fn response_warning(data: &Value) -> Option<&str> {
     data["warning"]
         .as_str()
         .map(str::trim)
@@ -110,7 +110,7 @@ pub fn parse_moderation_flag(value: &str) -> Result<ModerationFlag, String> {
 
 /// Messages of the response's `warnings` (deprecated parameters the request
 /// used), falling back to the code when a warning has no message.
-fn response_warnings(data: &Value) -> Vec<String> {
+pub(super) fn response_warnings(data: &Value) -> Vec<String> {
     data["warnings"]
         .as_array()
         .map(|list| {
@@ -252,7 +252,7 @@ fn endpoint(path: &str, authenticated: bool) -> String {
 
 /// Older servers still return `description`; fold it into `snippet` when no
 /// snippet exists and drop the field — the CLI never outputs `description`.
-fn fold_description_into_snippet(data: &mut Value) {
+pub(super) fn fold_description_into_snippet(data: &mut Value) {
     let Some(results) = data["results"].as_array_mut() else {
         return;
     };
@@ -432,14 +432,16 @@ fn bills_every_page(req: &DaemonRequest) -> bool {
 /// send time so the hint matches the request even if a concurrent login or
 /// logout changes the stored key before the error is shown. Boxed: it is
 /// only built on the error path, and keeps `Result` small as ApiError grows.
-type Failure = Box<(ApiError, bool)>;
+pub(super) type Failure = Box<(ApiError, bool)>;
 
 /// `execute`, retried as `--retries` allows (see `retry::wait_before_retry`),
-/// with one `warning: …` line on stderr before each retry.
-async fn execute_retrying(
+/// with one `warning: …` line on stderr before each retry (prefixed with
+/// `label`, when given: which query of a batch it was).
+pub(super) async fn execute_retrying(
     req: &DaemonRequest,
     api_key_override: Option<&str>,
     output: Output,
+    label: Option<&str>,
 ) -> Result<Value, Failure> {
     let retries = crate::retry::policy().retries;
     let mut attempt = 0;
@@ -456,6 +458,10 @@ async fn execute_retrying(
         };
         attempt += 1;
         let notice = crate::retry::retry_notice(&failure.0, wait, attempt, retries);
+        let notice = match label {
+            Some(label) => format!("{label}: {notice}"),
+            None => notice,
+        };
         if output.is_human() {
             ui::warning(&notice);
         } else {
@@ -709,7 +715,7 @@ fn format_money(amount: &str, currency: Option<&str>) -> String {
 /// Prefers `usage.balance` (dollars, printed exactly as sent) and falls back
 /// to `usage.credits_remaining` from servers before backend #951. Keyless
 /// requests carry no usage, so nothing is printed for them.
-fn balance_line(data: &Value) -> Option<String> {
+pub(super) fn balance_line(data: &Value) -> Option<String> {
     let usage = &data["usage"];
     let (what, shown) = if let Some(amount) = money_amount(&usage["balance"]) {
         let currency = usage["balance"]["currency"].as_str();
@@ -738,7 +744,7 @@ pub(crate) fn handle_api_error((err, authenticated): (ApiError, bool), output: O
     std::process::exit(err.exit_code());
 }
 
-fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
+pub(super) fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
     if output.is_human() {
         ui::error(&err.display());
         print_error_hints(err, authenticated);
@@ -849,14 +855,14 @@ fn pick_mode(
 }
 
 /// `pick_mode` over the saved config.
-fn resolve_mode(flag: Option<&str>) -> (Option<String>, Option<String>) {
+pub(super) fn resolve_mode(flag: Option<&str>) -> (Option<String>, Option<String>) {
     let cfg = config::get_config();
     pick_mode(flag, config_mode(&cfg, "forced_search_mode"), || {
         config_mode(&cfg, "default_search_mode")
     })
 }
 
-fn build_search_body(
+pub(super) fn build_search_body(
     query: &str,
     mode: Option<&str>,
     filters: &SearchFilters,
@@ -903,7 +909,7 @@ pub async fn search(
 
     let api_key = key_override_or_exit(api_key, output);
     let api_key = api_key.as_deref();
-    match execute_retrying(&req, api_key, output).await {
+    match execute_retrying(&req, api_key, output, None).await {
         Ok(mut data) => {
             fold_description_into_snippet(&mut data);
             if output.is_human() {
@@ -920,34 +926,7 @@ pub async fn search(
                 if !warnings.is_empty() {
                     eprintln!();
                 }
-                let results = data["results"].as_array().filter(|r| !r.is_empty());
-                if let Some(results) = results {
-                    // The results go to stdout (so `-p > file` keeps them);
-                    // the header, warnings and hints stay on stderr.
-                    for (i, result) in results.iter().enumerate() {
-                        // Titles, URLs and snippets come from web pages:
-                        // never let them drive the terminal.
-                        let title = ui::one_line(result["title"].as_str().unwrap_or("Untitled"));
-                        let url = ui::one_line(result["url"].as_str().unwrap_or(""));
-                        let snippet = result["snippet"].as_str().unwrap_or("");
-                        let snippet_flat = ui::one_line(snippet);
-                        let snippet_truncated: String = snippet_flat.chars().take(200).collect();
-
-                        let num = format!("{:>2}.", i + 1).dimmed();
-                        outln!("   {} {}", num, title.bold());
-                        outln!("      {}", url.cyan());
-                        if !snippet_truncated.is_empty() {
-                            outln!("      {}", snippet_truncated.dimmed());
-                        }
-                        if let Some(dates) = dates_line(result) {
-                            outln!("      {}", ui::one_line(&dates).dimmed());
-                        }
-                        outln!();
-                    }
-                } else {
-                    ui::info("No results found.");
-                    eprintln!();
-                }
+                print_search_results(&data);
                 if let Some(line) = balance_line(&data) {
                     ui::hint(&line);
                     eprintln!();
@@ -963,7 +942,44 @@ pub async fn search(
     }
 }
 
+/// The results of one search in pretty mode, on stdout (so `-p > file`
+/// keeps them), or "No results found." on stderr.
+pub(super) fn print_search_results(data: &Value) {
+    let results = data["results"].as_array().filter(|r| !r.is_empty());
+    if let Some(results) = results {
+        // The results go to stdout (so `-p > file` keeps them);
+        // the header, warnings and hints stay on stderr.
+        for (i, result) in results.iter().enumerate() {
+            // Titles, URLs and snippets come from web pages:
+            // never let them drive the terminal.
+            let title = ui::one_line(result["title"].as_str().unwrap_or("Untitled"));
+            let url = ui::one_line(result["url"].as_str().unwrap_or(""));
+            let snippet = result["snippet"].as_str().unwrap_or("");
+            let snippet_flat = ui::one_line(snippet);
+            let snippet_truncated: String = snippet_flat.chars().take(200).collect();
+
+            let num = format!("{:>2}.", i + 1).dimmed();
+            outln!("   {} {}", num, title.bold());
+            outln!("      {}", url.cyan());
+            if !snippet_truncated.is_empty() {
+                outln!("      {}", snippet_truncated.dimmed());
+            }
+            if let Some(dates) = dates_line(result) {
+                outln!("      {}", ui::one_line(&dates).dimmed());
+            }
+            outln!();
+        }
+    } else {
+        ui::info("No results found.");
+        eprintln!();
+    }
+}
+
 pub const MAX_FETCH_URLS: usize = 20;
+
+/// Most URLs a keyless fetch takes: `POST /v1/fetch/public` accepts 1 to 10
+/// (more is a 400 with `invalid_parameter` on `urls`).
+pub const MAX_KEYLESS_FETCH_URLS: usize = 10;
 
 /// clap value parser for the search query: one that is empty after
 /// trimming is a usage error (exit 2) instead of a round trip to the API.
@@ -1123,8 +1139,8 @@ impl FetchOptions {
     /// What this call asks for that the keyless route does not take.
     fn needs_key(&self, urls: &[String]) -> Vec<&'static str> {
         let mut needs = Vec::new();
-        if urls.len() > 1 {
-            needs.push("more than one URL");
+        if urls.len() > MAX_KEYLESS_FETCH_URLS {
+            needs.push("more than 10 URLs");
         }
         if self.schema.is_some() {
             needs.push("--schema");
@@ -1138,8 +1154,8 @@ impl FetchOptions {
         needs
     }
 
-    fn keyless_request(self, url: &str) -> DaemonRequest {
-        let body = self.post_body(&[url.to_string()]);
+    fn keyless_request(self, urls: &[String]) -> DaemonRequest {
+        let body = self.post_body(urls);
         DaemonRequest {
             command: "fetch".to_string(),
             body: Some(body),
@@ -1166,7 +1182,7 @@ fn key_required(needs: &[&str]) -> ApiError {
         error: "API key required".into(),
         message: Some(format!("Not available without a key: {}.", needs.join(", "))),
         transport_hint: Some(
-            "Log in with `keenable login`, or pass --api-key. Without a key, fetch takes one URL with --max-chars, --prompt and --max-age-hours."
+            "Log in with `keenable login`, or pass --api-key. Without a key, fetch takes up to 10 URLs with --max-chars, --prompt and --max-age-hours."
                 .into(),
         ),
         ..Default::default()
@@ -1206,7 +1222,7 @@ fn page_error(entry: &Value) -> ApiError {
 }
 
 /// The exit code most failed pages share; the first one seen on a tie.
-fn dominant_exit_code(errors: &[ApiError]) -> i32 {
+pub(super) fn dominant_exit_code(errors: &[ApiError]) -> i32 {
     let codes: Vec<i32> = errors.iter().map(ApiError::exit_code).collect();
     let count = |c: i32| codes.iter().filter(|&&x| x == c).count();
     codes
@@ -1223,7 +1239,7 @@ fn dominant_exit_code(errors: &[ApiError]) -> i32 {
 /// one call-level `usage`; older ones put a `usage` on each page, so take the
 /// lowest balance any page reported, then the lowest credits left, and only
 /// then any call-level credits.
-fn batch_balance_line(data: &Value, pages: &[Value]) -> Option<String> {
+pub(super) fn batch_balance_line(data: &Value, pages: &[Value]) -> Option<String> {
     if money_amount(&data["usage"]["balance"]).is_some() {
         return balance_line(data);
     }
@@ -1346,7 +1362,15 @@ fn not_a_page() -> ApiError {
     malformed_response("The fetched result is not a page object.")
 }
 
-pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_key: Option<&str>) {
+/// `keenable fetch`. With `jsonl` (`--jsonl`), several URLs print one line
+/// per `results` entry instead of the `{results: [...]}` object.
+pub async fn fetch(
+    urls: &[String],
+    options: FetchOptions,
+    output: Output,
+    api_key: Option<&str>,
+    jsonl: bool,
+) {
     let api_key = key_override_or_exit(api_key, output);
     let keyed = api_key.is_some() || !matches!(config::stored_key(), config::StoredKey::None);
     let api_key = api_key.as_deref();
@@ -1357,38 +1381,26 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
             report_api_error(&key_required(&needs), false, output);
             std::process::exit(EXIT_INVALID_ARGUMENTS);
         }
-        let Some(url) = urls.first() else {
+        if urls.is_empty() {
             return;
-        };
-        let mut data = match execute_retrying(&options.keyless_request(url), api_key, output).await
-        {
-            Ok(data) => data,
-            Err(e) => handle_api_error(*e, output),
-        };
-        let Some(page) = data
-            .get_mut("results")
-            .and_then(Value::as_array_mut)
-            .and_then(|r| r.first_mut())
-        else {
-            handle_api_error((missing_results(), false), output);
-        };
-        if is_page_error(page) {
-            handle_api_error((page_error(page), false), output);
         }
-        if !page.is_object() {
-            handle_api_error((not_a_page(), false), output);
-        }
-        normalize_page(page);
-        print_single_page(page, output);
-        return;
     }
-
-    let mut data = match execute_retrying(&options.keyed_request(urls), api_key, output).await {
+    let req = if keyed {
+        options.keyed_request(urls)
+    } else {
+        options.keyless_request(urls)
+    };
+    let mut data = match execute_retrying(&req, api_key, output, None).await {
         Ok(data) => data,
         Err(e) => handle_api_error(*e, output),
     };
-    let Some(results) = data.get_mut("results").and_then(Value::as_array_mut) else {
-        handle_api_error((missing_results(), true), output);
+    let Some(results) = data
+        .get_mut("results")
+        .and_then(Value::as_array_mut)
+        // A keyless answer always holds the page or its error.
+        .filter(|r| keyed || !r.is_empty())
+    else {
+        handle_api_error((missing_results(), keyed), output);
     };
     for entry in results.iter_mut().filter(|e| !is_page_error(e)) {
         normalize_page(entry);
@@ -1397,10 +1409,10 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
 
     if let [only] = results {
         if is_page_error(only) {
-            handle_api_error((page_error(only), true), output);
+            handle_api_error((page_error(only), keyed), output);
         }
         let Some(page) = single_page_with_call_usage(data) else {
-            handle_api_error((not_a_page(), true), output);
+            handle_api_error((not_a_page(), keyed), output);
         };
         print_single_page(&page, output);
         return;
@@ -1427,7 +1439,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
                 outln!("   {url}: failed ({})", ui::one_line(what));
                 outln!();
                 ui::error(&format!("{url}: {}", err.display()));
-                if let Some(hint) = err.hint(true) {
+                if let Some(hint) = err.hint(keyed) {
                     ui::hint(&ui::printable(&hint));
                 }
                 eprintln!();
@@ -1442,6 +1454,20 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
         if all_failed {
             ui::error(&format!("All {} URLs failed.", results.len()));
             eprintln!();
+        }
+    } else if jsonl {
+        // One line per entry, in order: a page (with --fields / --jq
+        // applied) or a failed `{url, error}` entry, printed whole.
+        crate::output::warn_missing_fields(&data, output, Shape::Pages);
+        for entry in results {
+            if is_page_error(entry) {
+                print_machine(entry, output);
+            } else {
+                crate::output::print_result_line(entry, output, Shape::Object);
+            }
+        }
+        if all_failed {
+            ui::error_line(&format!("all {} URLs failed", errors.len()));
         }
     } else {
         if all_failed {
@@ -2482,7 +2508,7 @@ mod tests {
     }
 
     #[test]
-    fn keyless_fetch_needs_one_url_and_free_options() {
+    fn keyless_fetch_takes_up_to_10_urls_and_free_options() {
         let plain = FetchOptions {
             max_chars: Some(10),
             prompt: Some("p".into()),
@@ -2491,7 +2517,9 @@ mod tests {
             ..Default::default()
         };
         assert!(plain.needs_key(&urls(1)).is_empty());
-        assert_eq!(plain.needs_key(&urls(2)), ["more than one URL"]);
+        assert!(plain.needs_key(&urls(2)).is_empty());
+        assert!(plain.needs_key(&urls(10)).is_empty());
+        assert_eq!(plain.needs_key(&urls(11)), ["more than 10 URLs"]);
 
         for hours in [-1.0, 0.5, 24.0, 720.0] {
             let aged = FetchOptions {
@@ -2515,7 +2543,7 @@ mod tests {
     }
 
     #[test]
-    fn keyless_fetch_posts_one_url_with_only_the_free_options() {
+    fn keyless_fetch_posts_its_urls_with_only_the_free_options() {
         let req = FetchOptions {
             max_age_hours: Some(0.0),
             max_chars: Some(10),
@@ -2523,7 +2551,7 @@ mod tests {
             session_id: Some("s".into()),
             ..Default::default()
         }
-        .keyless_request("https://example.com");
+        .keyless_request(&["https://example.com".to_string()]);
         assert!(req.keyless);
         assert_eq!(req.session_id.as_deref(), Some("s"));
         assert_eq!(
@@ -2538,21 +2566,21 @@ mod tests {
             max_age_hours: Some(-1.0),
             ..Default::default()
         }
-        .keyless_request("https://example.com");
+        .keyless_request(&["https://example.com".to_string()]);
         assert_eq!(
             stored.body.unwrap(),
             json!({"urls": ["https://example.com"], "retrieval": {"max_age_hours": -1}})
         );
-        let bare = FetchOptions::default().keyless_request("https://example.com");
+        let bare = FetchOptions::default().keyless_request(&["https://example.com".to_string()]);
         assert_eq!(bare.body.unwrap(), json!({"urls": ["https://example.com"]}));
     }
 
     #[test]
     fn key_required_names_what_needs_a_key() {
-        let err = key_required(&["more than one URL", "--schema"]);
+        let err = key_required(&["more than 10 URLs", "--schema"]);
         assert_eq!(
             err.display(),
-            "API key required: Not available without a key: more than one URL, --schema."
+            "API key required: Not available without a key: more than 10 URLs, --schema."
         );
         assert!(err.hint(false).unwrap().contains("--api-key"));
     }

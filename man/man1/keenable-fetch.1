@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-fetch \- Fetch pages as markdown (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH SYNOPSIS
-\fBkeenable fetch\fR [\fB\-\-max\-chars\fR <\fIMAX_CHARS\fR>] [\fB\-\-prompt\fR <\fIPROMPT\fR>] [\fB\-\-max\-age\-hours\fR <\fIHOURS\fR>] [\fB\-\-schema\fR <\fIJSON|@FILE\fR>] [\fB\-\-links\fR <\fIN\fR>] [\fB\-\-images\fR <\fIN\fR>] [\fB\-\-session\-id\fR <\fIID\fR>] [\fB\-\-timeout\fR <\fISECS\fR>] [\fB\-\-retries\fR <\fIN\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIURL\fR>...
+\fBkeenable fetch\fR [\fB\-\-max\-chars\fR <\fIMAX_CHARS\fR>] [\fB\-\-prompt\fR <\fIPROMPT\fR>] [\fB\-\-max\-age\-hours\fR <\fIHOURS\fR>] [\fB\-\-schema\fR <\fIJSON|@FILE\fR>] [\fB\-\-links\fR <\fIN\fR>] [\fB\-\-images\fR <\fIN\fR>] [\fB\-\-session\-id\fR <\fIID\fR>] [\fB\-\-jsonl\fR] [\fB\-\-timeout\fR <\fISECS\fR>] [\fB\-\-retries\fR <\fIN\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIURL\fR>...
 .SH DESCRIPTION
 Fetch pages as markdown (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH OPTIONS
@@ -33,6 +33,9 @@ Return up to N images from the page (0 to 25). Needs an API key
 \fB\-\-session\-id\fR \fI<ID>\fR
 Session ID that groups related searches and fetches (e.g. one agent run)
 .TP
+\fB\-\-jsonl\fR
+With several URLs, print JSON Lines: one compact JSON object per URL (the page, or {url, error}) instead of the {results: [...]} object
+.TP
 \fB\-\-timeout\fR \fI<SECS>\fR [default: 60]
 Give up on an attempt after this many seconds without a full answer (1 to 300, default 60)
 .TP
@@ -58,11 +61,12 @@ API key (overrides stored key)
 Print help
 .TP
 <\fIURL\fR>
-URLs to fetch (1 to 20, each once; more than one needs an API key); "\-" reads URLs from stdin, one per line
+URLs to fetch (1 to 20, each once; more than 10 need an API key); "\-" reads URLs from stdin, one per line
 .SH EXTRA
 .nf
-Without a key, fetch takes one URL with \-\-max\-chars, \-\-prompt and \-\-max\-age\-hours (free tier).
-Several URLs, \-\-schema, \-\-links and \-\-images need an API key (keenable login).
+Without a key, fetch takes up to 10 URLs with \-\-max\-chars, \-\-prompt and \-\-max\-age\-hours (free tier);
+each URL counts as one request toward the keyless rate limit.
+More than 10 URLs, \-\-schema, \-\-links and \-\-images need an API key (keenable login).
 With a key, each URL is billed as one fetch; the call counts as one request toward the rate limit.
 
 Examples:
@@ -74,6 +78,7 @@ Examples:
   keenable fetch https://a.com https://b.com \-\-fields url,title
                                                              Each page\*(Aqs keys; a failed entry prints whole
   keenable fetch https://a.com https://b.com                 Several pages in one call (up to 20)
+  keenable fetch https://a.com https://b.com \-\-jsonl         One JSON line per page or {url, error}
   printf "https://a.com\\nhttps://b.com\\n" | keenable fetch \-   URLs from stdin, one per line
   cat urls.txt | keenable fetch \- \-p                         Same (blank lines and # comments skipped)
   keenable fetch https://example.com \-\-max\-age\-hours 0       Read the live page
@@ -95,6 +100,9 @@ With several URLs, YAML prints `results`: one page or `{url, error}` per URL, in
 fails only when the call fails or every URL failed (exit code of the most common error).
 A "\-" among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed,
 blank lines and lines starting with # skipped. The total is still 1 to 20.
+\-\-jsonl prints one compact JSON line per URL (the page, or `{url, error}`), in order, instead of
+the `results` object; the call\*(Aqs other keys (such as `usage`) are not printed. With one URL it is
+the same as \-\-json.
 
 Output: YAML on stdout by default. \-\-json prints the same data as compact one\-line JSON.
 \-\-fields a,b keeps only those keys of the page (with several URLs: of each page in `results`;

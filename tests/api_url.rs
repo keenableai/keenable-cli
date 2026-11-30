@@ -488,8 +488,11 @@ async fn keyless_fetch_is_one_post_and_refuses_what_needs_a_key() {
     )
     .await;
     assert!(out.status.success(), "{}", text(&out.stderr));
+    let eleven: Vec<String> = (0..11).map(|i| format!("https://e.example/{i}")).collect();
+    let mut too_many = vec!["fetch"];
+    too_many.extend(eleven.iter().map(String::as_str));
     for args in [
-        &["fetch", "https://example.org", "https://example.com"][..],
+        &too_many[..],
         &[
             "fetch",
             "https://example.org",
@@ -1011,7 +1014,7 @@ async fn fetch_dash_posts_every_stdin_url_in_one_call() {
 }
 
 #[tokio::test]
-async fn keyless_fetch_dash_takes_one_url() {
+async fn keyless_fetch_dash_takes_up_to_10_urls() {
     let (port, log) = spawn_stub().await;
     let home = temp_home("stdin-keyless");
     let base = format!("http://127.0.0.1:{port}");
@@ -1019,14 +1022,11 @@ async fn keyless_fetch_dash_takes_one_url() {
     let out = keenable_with_input(&home, &base, &["fetch", "-", "-v"], "https://a.example\n").await;
     assert!(out.status.success(), "{}", text(&out.stderr));
 
-    // Two URLs after expansion: the keyless one-URL rule applies.
-    let out = keenable_with_input(
-        &home,
-        &base,
-        &["fetch", "-", "-v"],
-        "https://a.example\nhttps://b.example\n",
-    )
-    .await;
+    // Eleven URLs after expansion: the keyless 10-URL limit applies.
+    let eleven: String = (0..11)
+        .map(|i| format!("https://e.example/{i}\n"))
+        .collect();
+    let out = keenable_with_input(&home, &base, &["fetch", "-", "-v"], &eleven).await;
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     assert!(text(&out.stdout).contains("error: API key required"));
 
