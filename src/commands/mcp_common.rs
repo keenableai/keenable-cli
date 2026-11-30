@@ -56,6 +56,10 @@ pub struct ProductStatus {
     /// for its key (keyless Codex moved from /mcp to /mcp-public), or that
     /// has none.
     pub outdated_url: bool,
+    /// An entry whose transport `type` differs from the one configure would
+    /// write now (Cursor entries from 0.11.0 and older carry
+    /// `"type": "streamable-http"`, which Cursor doesn't load).
+    pub outdated_transport: bool,
     pub standard_tools_disabled: bool,
     /// Denies exist in ~/.claude.json but not in ~/.claude/settings.json.
     pub has_legacy_deny_only: bool,
@@ -92,6 +96,11 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
     let outdated_url = !uses_legacy_npx
         && existing.as_ref().is_some_and(|e| {
             extract_url(e) != extract_url(&build_keenable_entry(ide, existing_key.as_deref()))
+        });
+
+    let outdated_transport = !uses_legacy_npx
+        && existing.as_ref().is_some_and(|e| {
+            e.get("type") != build_keenable_entry(ide, existing_key.as_deref()).get("type")
         });
 
     let (standard_tools_disabled, has_legacy_deny_only) = if ide.has_standard_tools {
@@ -211,6 +220,7 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
         entry_key_without_login,
         uses_legacy_npx,
         outdated_url,
+        outdated_transport,
         standard_tools_disabled,
         has_legacy_deny_only,
         duplicate_entries,
@@ -812,6 +822,7 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
             || status.entry_key_without_login
             || status.uses_legacy_npx
             || status.outdated_url
+            || status.outdated_transport
             || !status.duplicate_entries.is_empty()
             || !status.conflicting_mcps.is_empty()
             || (ide.has_standard_tools && !status.standard_tools_disabled)
@@ -873,6 +884,12 @@ fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
         issues.push(format!(
             "Points at an older endpoint. Re-run {} to update it",
             CONFIGURE_CMD
+        ));
+    }
+    if status.outdated_transport {
+        issues.push(format!(
+            "Outdated transport type: {} may not load this entry. Re-run {} to update it",
+            ide.name, CONFIGURE_CMD
         ));
     }
     if status.wrong_api_key {
@@ -2042,5 +2059,40 @@ mod tests {
             verify_url(false),
             "https://api.keenable.ai/v1/search/public"
         );
+    }
+
+    // ── Transport type ──────────────────────────────────────────────
+
+    #[test]
+    fn old_cursor_streamable_http_entry_is_an_issue() {
+        let cursor = ide_at("cursor", PathBuf::from("/nonexistent/mcp.json"));
+        let old = json!({ "mcpServers": { "keenable": {
+            "url": mcp_url(), "type": "streamable-http"
+        }}});
+        let status = product_status_of(&cursor, &old, None);
+        assert!(status.outdated_transport);
+        assert!(!status.outdated_url);
+        let issues = status_issues(&cursor, &status);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.starts_with("Outdated transport type")),
+            "{issues:?}"
+        );
+
+        // What configure-mcp writes now is clean.
+        let current = json!({ "mcpServers": { "keenable": build_keenable_entry(&cursor, None) }});
+        let status = product_status_of(&cursor, &current, None);
+        assert!(!status.outdated_transport);
+        assert!(status_issues(&cursor, &status).is_empty());
+    }
+
+    #[test]
+    fn claude_code_http_entry_is_not_a_transport_issue() {
+        let claude = ide_at("claude-code", PathBuf::from("/nonexistent/.claude.json"));
+        let entry = build_keenable_entry(&claude, None);
+        assert_eq!(entry["type"], json!("http"));
+        let config = json!({ "mcpServers": { "keenable": entry }});
+        assert!(!product_status_of(&claude, &config, None).outdated_transport);
     }
 }

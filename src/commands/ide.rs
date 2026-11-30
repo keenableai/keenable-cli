@@ -82,7 +82,10 @@ pub fn all_ides() -> Vec<IDEDef> {
             servers_key: "mcpServers",
             entry_style: McpEntryStyle::Http {
                 url_key: "url",
-                transport_type: Some("streamable-http"),
+                // No `type`: Cursor's documented remote entry is `url` (+
+                // `headers`), and cursor-agent ignores an entry whose type
+                // is "streamable-http".
+                transport_type: None,
             },
             has_standard_tools: false,
             detect_path: None,
@@ -462,10 +465,9 @@ mod tests {
     fn http_entry_shape_per_ide() {
         let url = format!("{}/mcp", DEFAULT_API_BASE_URL);
 
-        // Cursor: HTTP with streamable-http transport; no key → no headers.
+        // Cursor: url only, no transport type; no key → no headers.
         let cur = build_keenable_entry(&ide("cursor"), None);
-        assert_eq!(cur["url"], json!(url));
-        assert_eq!(cur["type"], json!("streamable-http"));
+        assert_eq!(cur, json!({ "url": url }));
         assert!(cur.get("headers").is_none());
 
         // With a key, it lands in the X-API-Key header.

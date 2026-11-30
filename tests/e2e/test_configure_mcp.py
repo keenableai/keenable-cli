@@ -40,8 +40,27 @@ def test_configure_cursor_adds_entry(mcp):
 
     entry = read_json(cursor_cfg(home))["mcpServers"]["keenable"]
     assert entry["url"] == MCP_URL
-    assert entry["type"] == "streamable-http"
+    assert "type" not in entry  # cursor-agent ignores "streamable-http"
     assert "headers" not in entry  # free tier → no API key embedded
+
+
+@pytest.mark.offline
+def test_configure_cursor_updates_an_old_streamable_http_entry(mcp):
+    # CLI 0.11.0 and older wrote "type": "streamable-http", which Cursor
+    # doesn't load: status mode flags it and configuring rewrites it.
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    cursor_cfg(home).write_text(json.dumps({
+        "mcpServers": {"keenable": {"url": MCP_URL, "type": "streamable-http"}}
+    }))
+
+    status = mcp("configure-mcp", key=False)
+    assert "Outdated transport type" in status.err, status.err
+
+    res = mcp("configure-mcp", "--cursor", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert read_json(cursor_cfg(home))["mcpServers"]["keenable"] == {"url": MCP_URL}
+    assert "Outdated transport type" not in mcp("configure-mcp", key=False).err
 
 
 @pytest.mark.offline

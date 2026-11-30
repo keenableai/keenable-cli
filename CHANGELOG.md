@@ -10,6 +10,12 @@ that heading into the version number.
 
 ## Unreleased
 
+- `configure-mcp --cursor` writes the Cursor entry without `"type"`
+  (`url` and `headers` only). Cursor didn't load the
+  `"type": "streamable-http"` entries earlier versions wrote, although
+  `configure-mcp`, `--verify` and `doctor` reported Cursor as configured.
+  `configure-mcp` and `doctor` now report such an entry as "Outdated
+  transport type"; run `keenable configure-mcp --cursor` to fix it.
 ## 0.11.0 - 2026-11-30
 
 - `keenable completion <bash|zsh|fish|powershell|elvish>` prints a shell

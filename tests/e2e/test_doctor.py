@@ -177,12 +177,17 @@ def test_doctor_reports_client_configs_without_writing_them(mcp):
         "name": "Cursor",
         "flag": "cursor",
         "configured": True,
-        "issues": ["Duplicate entries: keenable-old"],
+        "issues": [
+            "Outdated transport type: Cursor may not load this entry. Re-run configure-mcp to update it",
+            "Duplicate entries: keenable-old",
+        ],
     }
     assert by_name["Codex"]["configured"] is False
     assert cursor_cfg.read_text() == before
     assert not (home / ".codex" / "config.toml").exists()
 
     res = mcp("doctor", key=False)
-    assert "Cursor: Duplicate entries: keenable-old" in res.err
+    flat = " ".join(res.err.split())  # the issues share one wrapped line
+    assert "Cursor: Outdated transport type: Cursor may not load this entry." in flat
+    assert "Duplicate entries: keenable-old" in flat
     assert "Codex: not configured" in res.err

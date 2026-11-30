@@ -368,7 +368,8 @@ async fn mcp_clients_are_read_and_never_written() {
     let (port, _log) = spawn_stub(ok_routes()).await;
     let base = format!("http://127.0.0.1:{port}");
     let home = temp_home("clients");
-    // Cursor: configured, with a duplicate entry and a conflicting MCP.
+    // Cursor: configured by an older CLI ("streamable-http", which Cursor
+    // doesn't load), with a duplicate entry and a conflicting MCP.
     std::fs::create_dir_all(home.join(".cursor")).unwrap();
     let cursor = json!({"mcpServers": {
         "keenable": {"url": "https://api.keenable.ai/mcp", "type": "streamable-http"},
@@ -410,6 +411,7 @@ async fn mcp_clients_are_read_and_never_written() {
     assert_eq!(
         c["issues"],
         json!([
+            "Outdated transport type: Cursor may not load this entry. Re-run configure-mcp to update it",
             "Duplicate entries: keenable-\u{1b}[31mold",
             "Other search MCPs found: tavily"
         ])
@@ -438,8 +440,14 @@ async fn mcp_clients_are_read_and_never_written() {
     assert!(stderr.contains("⚠  MCP clients:"), "{stderr}");
     // An entry name can't drive the terminal.
     assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+    // The issues are joined on one wrapped line.
+    let flat = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        stderr.contains("Cursor: Duplicate entries: keenable- [31mold"),
+        flat.contains("Cursor: Outdated transport type: Cursor may not load this entry."),
+        "{stderr}"
+    );
+    assert!(
+        flat.contains("Duplicate entries: keenable- [31mold"),
         "{stderr}"
     );
     assert!(stderr.contains("Devin Desktop: not configured"), "{stderr}");
