@@ -52,6 +52,7 @@ def seed_update_cache(home) -> None:
     (keen / ".update_check").write_text(json.dumps({
         "last_check": int(time.time()),
         "latest_version": "0.0.0",  # never newer than the installed build → no notice, no fetch
+        "fetched": True,  # a confirmed version, so doctor trusts it too
     }))
 
 
