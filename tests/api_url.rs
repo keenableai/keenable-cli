@@ -142,6 +142,8 @@ fn command(home: &Path, api_url: &str, args: &[&str]) -> tokio::process::Command
         .env("KEENABLE_APP_TITLE", "keenable-cli-test");
     for var in [
         "KEENABLE_API_KEY",
+        "KEENABLE_YES",
+        "KEENABLE_NON_INTERACTIVE",
         "HTTPS_PROXY",
         "https_proxy",
         "HTTP_PROXY",
