@@ -1,7 +1,7 @@
 ---
 name: keenable-docs-lookup
 description: Checks current official documentation, changelogs and release notes on the web with the Keenable CLI before writing or fixing code. Use when code depends on a library, framework, SDK, CLI or API whose behavior may have changed since training, when an error message or deprecation warning is unfamiliar, when the user asks for the latest version of a package, or asks "is this still the right way to…". Narrows the search to the vendor's docs site and reads the relevant page.
-allowed-tools: Bash(keenable *)
+allowed-tools: Bash(keenable search *) Bash(keenable fetch *)
 ---
 
 # Keenable docs lookup

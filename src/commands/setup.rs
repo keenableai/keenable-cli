@@ -211,9 +211,15 @@ enum State {
     UpToDate,
     /// Installed by this command, from another version.
     Outdated,
-    /// A folder this command did not install; `same`: its files equal
-    /// this build's (for example from `npx skills add`).
+    /// A folder (or a link) this command did not install; `same`: its files
+    /// equal this build's (for example from `npx skills add`).
     Foreign { same: bool },
+    /// A link, or something that is not a plain file or folder, where the
+    /// skill's files go; or a folder installed here that now resolves to
+    /// another place. Writing or deleting there would change files outside
+    /// the folder the plan names, so it is left alone (`--force` replaces
+    /// links in a folder it is told to replace).
+    Conflict(String),
 }
 
 /// A recorded file path is used only when it stays inside its skill folder:
@@ -227,8 +233,8 @@ fn is_safe_rel(rel: &str) -> bool {
             .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
-/// A recorded skill folder is used only when its name is a Keenable skill
-/// name (`keenable` or `keenable-…`), for the same reason.
+/// A recorded skill folder is used only when it is absolute and named like
+/// a Keenable skill (`keenable` or `keenable-…`), for the same reason.
 fn is_skill_dir(dir: &Path) -> bool {
     dir.is_absolute()
         && dir
@@ -237,48 +243,183 @@ fn is_skill_dir(dir: &Path) -> bool {
             .is_some_and(|n| n == "keenable" || n.starts_with("keenable-"))
 }
 
-/// The `managed_skills` records that pass `is_skill_dir` and `is_safe_rel`.
-fn managed_skills() -> Vec<(PathBuf, Vec<String>)> {
-    config::get_managed_skills()
-        .into_iter()
-        .filter(|(dir, _)| is_skill_dir(dir))
-        .map(|(dir, files)| {
-            let files = files.into_iter().filter(|f| is_safe_rel(f)).collect();
-            (dir, files)
-        })
-        .collect()
+/// Why a record can't be used, if it can't. A record is used whole or not
+/// at all: a bad file name never lets the rest of it through.
+fn record_problem(r: &config::SkillRecord) -> Option<String> {
+    if !is_skill_dir(&r.dir) {
+        return Some(format!(
+            "folder {:?} is not an absolute keenable skill folder",
+            r.dir.display().to_string()
+        ));
+    }
+    if !r.real.as_deref().is_some_and(Path::is_absolute) {
+        return Some(format!("{} has no resolved path", r.dir.display()));
+    }
+    if let Some(bad) = r.files.iter().find(|f| !is_safe_rel(f)) {
+        return Some(format!("{bad:?} is not a path inside {}", r.dir.display()));
+    }
+    None
+}
+
+/// The valid `managed_skills` records, and a description of each invalid
+/// one. A config that can't be read is exit 1: an empty answer would make
+/// `--remove` report that nothing is installed.
+fn load_records() -> (Vec<config::SkillRecord>, Vec<String>) {
+    let all = config::managed_skills_checked().unwrap_or_else(|(path, why)| {
+        exit_error(
+            &format!(
+                "Can't read the installed-skills record in {}: {why}",
+                ui::one_line(&path.display().to_string())
+            ),
+            "Fix or remove the file, then run the command again",
+        )
+    });
+    let mut valid = Vec::new();
+    let mut invalid = Vec::new();
+    for r in all {
+        match record_problem(&r) {
+            None => valid.push(r),
+            Some(why) => invalid.push(why),
+        }
+    }
+    (valid, invalid)
+}
+
+fn warn_invalid(invalid: &[String]) {
+    for why in invalid {
+        ui::warning(&format!(
+            "Ignoring a managed_skills entry in {}: {}",
+            config::config_file_shown(),
+            ui::one_line(why)
+        ));
+    }
+}
+
+/// `dir` with every link in its existing ancestors resolved (the folder
+/// itself need not exist). None when no ancestor can be resolved.
+fn real_path(dir: &Path) -> Option<PathBuf> {
+    let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut cur = dir;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(cur) {
+            return Some(rest.iter().rev().fold(real, |p, c| p.join(c)));
+        }
+        rest.push(cur.file_name()?);
+        cur = cur.parent()?;
+    }
+}
+
+/// `dir`'s real path when it differs from `dir` (for the plan).
+fn real_suffix(dir: &Path) -> String {
+    match real_path(dir) {
+        Some(real) if real != dir => format!(" → {}", ui::one_line(&real.display().to_string())),
+        _ => String::new(),
+    }
+}
+
+fn is_link(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// The first link, or non-file / non-folder, on the way from `dir` to
+/// `dir/rel` (the folder itself excluded), or at `dir/rel` itself.
+fn link_inside(dir: &Path, rel: &str) -> Option<PathBuf> {
+    let mut path = dir.to_path_buf();
+    let parts: Vec<_> = Path::new(rel).components().collect();
+    for (i, part) in parts.iter().enumerate() {
+        path.push(part);
+        let Ok(meta) = path.symlink_metadata() else {
+            return None;
+        };
+        let last = i + 1 == parts.len();
+        let ok = if last { meta.is_file() } else { meta.is_dir() };
+        if meta.file_type().is_symlink() || !ok {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Whether `path` is a plain file whose bytes are exactly `content`. Reads
+/// at most one byte more than `content`, and never opens anything that is
+/// not a plain file (a named pipe would block, a huge file would fill memory).
+fn file_matches(path: &Path, content: &str) -> bool {
+    use std::io::Read;
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = Vec::with_capacity(content.len() + 1);
+    file.take(content.len() as u64 + 1)
+        .read_to_end(&mut buf)
+        .is_ok_and(|_| buf == content.as_bytes())
 }
 
 /// Whether every file of `skill` in `dir` equals this build's.
 fn files_match(skill: &str, dir: &Path) -> bool {
     files_of(skill)
         .iter()
-        .all(|(rel, content)| std::fs::read_to_string(dir.join(rel)).is_ok_and(|c| c == *content))
+        .all(|(rel, content)| file_matches(&dir.join(rel), content))
 }
 
-fn state_of(skill: &str, dir: &Path, recorded: Option<&[String]>) -> State {
+fn state_of(skill: &str, dir: &Path, record: Option<&config::SkillRecord>) -> State {
     let Ok(meta) = dir.symlink_metadata() else {
         return State::Missing;
     };
+    if meta.file_type().is_symlink() {
+        // Ours never: setup skills writes real folders. A link here was
+        // made by something else (`npx skills add`, a dotfiles manager).
+        return State::Foreign {
+            same: files_match(skill, dir),
+        };
+    }
+    if !meta.is_dir() {
+        return State::Conflict(format!(
+            "{} is not a folder",
+            ui::one_line(&display_path(dir))
+        ));
+    }
+    let current: Vec<&str> = files_of(skill).iter().map(|(rel, _)| *rel).collect();
+    let recorded: Vec<&str> = record
+        .map(|r| r.files.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    if let Some(link) = current
+        .iter()
+        .chain(&recorded)
+        .find_map(|rel| link_inside(dir, rel))
+    {
+        return State::Conflict(format!(
+            "{} is a link or not a plain file",
+            ui::one_line(&display_path(&link))
+        ));
+    }
     let same = files_match(skill, dir);
-    // A folder replaced by a symlink since it was installed (e.g. by
-    // `npx skills add`, which links into ~/.agents/skills) is no longer
-    // ours: writing or deleting through it would change the link's target.
-    let recorded = recorded.filter(|_| !meta.file_type().is_symlink());
-    match recorded {
-        Some(files) => {
-            // A file an older version wrote that this one no longer ships.
-            let current: Vec<&str> = files_of(skill).iter().map(|(rel, _)| *rel).collect();
-            let stale = files
-                .iter()
-                .any(|f| !current.contains(&f.as_str()) && dir.join(f).exists());
-            if same && !stale {
-                State::UpToDate
-            } else {
-                State::Outdated
-            }
-        }
-        None => State::Foreign { same },
+    let Some(record) = record else {
+        return State::Foreign { same };
+    };
+    if record.real.as_deref() != real_path(dir).as_deref() {
+        return State::Conflict(format!(
+            "{} was installed at {} and now resolves elsewhere",
+            ui::one_line(&display_path(dir)),
+            ui::one_line(
+                &record
+                    .real
+                    .as_deref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            )
+        ));
+    }
+    let stale = recorded
+        .iter()
+        .any(|f| !current.contains(f) && dir.join(f).exists());
+    if same && !stale {
+        State::UpToDate
+    } else {
+        State::Outdated
     }
 }
 
@@ -319,6 +460,26 @@ fn project_root_or_exit() -> PathBuf {
     })
 }
 
+/// Hold the setup lock for the rest of the run, or stop.
+fn lock_or_exit() -> std::fs::File {
+    config::lock_setup().unwrap_or_else(|| {
+        exit_error(
+            &format!(
+                "Could not lock {}",
+                ui::one_line(&config::keenable_file_shown("setup.lock"))
+            ),
+            "Check that the folder is writable, then run the command again",
+        )
+    })
+}
+
+fn exit_plan_changed() -> ! {
+    exit_error(
+        "The skills folders changed while the command waited for confirmation",
+        "Nothing was changed. Run the command again to see the new plan",
+    )
+}
+
 /// `keenable setup skills`.
 pub fn skills(req: SkillsRequest) {
     ui::header(if req.remove {
@@ -334,15 +495,17 @@ pub fn skills(req: SkillsRequest) {
 }
 
 /// What to do with one skill folder.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 enum Action {
     Install,
     Update,
     Replace,
     UpToDate,
     SkipForeign { same: bool },
+    SkipConflict(String),
 }
 
+#[derive(Debug, PartialEq, Eq)]
 struct Planned {
     skill: &'static str,
     dir: PathBuf,
@@ -351,33 +514,89 @@ struct Planned {
     action: Action,
 }
 
-fn plan_install(targets: &[Target], force: bool) -> Vec<Planned> {
-    let managed = managed_skills();
+/// Whether `dir` is, after links, Claude Code's user skills folder, or a
+/// folder named `.claude/skills`: then installing there grants Claude Code
+/// the skills' `allowed-tools`, whichever agent the target was named for.
+fn reaches_claude_code(dir: &Path, home: &Path) -> bool {
+    let real = real_path(dir);
+    let claude = real_path(&SkillAgent::ClaudeCode.global_dir(home));
+    (real.is_some() && real == claude)
+        || [Some(dir.to_path_buf()), real]
+            .iter()
+            .flatten()
+            .any(|p| p.ends_with(Path::new(".claude").join("skills")))
+}
+
+fn plan_install(targets: &[Target], home: &Path, force: bool) -> Vec<Planned> {
+    let (records, _) = load_records();
     let mut plan = Vec::new();
     for target in targets {
+        let touches_claude_code = target.agents.contains(&SkillAgent::ClaudeCode)
+            || reaches_claude_code(&target.dir, home);
         for skill in skill_names() {
             let dir = target.dir.join(skill);
-            let recorded = managed
-                .iter()
-                .find(|(d, _)| *d == dir)
-                .map(|(_, f)| f.as_slice());
-            let action = match state_of(skill, &dir, recorded) {
+            let record = records.iter().find(|r| r.dir == dir);
+            let action = match state_of(skill, &dir, record) {
                 State::Missing => Action::Install,
                 State::UpToDate => Action::UpToDate,
                 State::Outdated => Action::Update,
                 State::Foreign { same } if !force => Action::SkipForeign { same },
                 State::Foreign { .. } => Action::Replace,
+                State::Conflict(_) if force && record.is_none() => Action::Replace,
+                State::Conflict(why) => Action::SkipConflict(why),
             };
             plan.push(Planned {
                 skill,
                 dir,
                 agents: target.agent_names(),
-                touches_claude_code: target.agents.contains(&SkillAgent::ClaudeCode),
+                touches_claude_code,
                 action,
             });
         }
     }
     plan
+}
+
+fn print_install_plan(targets: &[Target], plan: &[Planned]) {
+    ui::label("Planned changes");
+    for target in targets {
+        ui::label(&format!(
+            "{} ({}{})",
+            target.agent_names(),
+            ui::one_line(&display_path(&target.dir)),
+            real_suffix(&target.dir)
+        ));
+        for p in plan
+            .iter()
+            .filter(|p| p.dir.parent() == Some(target.dir.as_path()))
+        {
+            let line = match &p.action {
+                Action::Install => format!("{}: install", p.skill),
+                Action::Update => format!("{}: update to this CLI's version", p.skill),
+                Action::Replace => format!(
+                    "{}: replace (not installed by keenable; --force); links in it are replaced, not followed",
+                    p.skill
+                ),
+                Action::UpToDate => format!("{}: up to date", p.skill),
+                Action::SkipForeign { same: true } => format!(
+                    "{}: already there, not installed by keenable (same content); left alone",
+                    p.skill
+                ),
+                Action::SkipForeign { same: false } => format!(
+                    "{}: a folder not installed by keenable is there; left alone (--force replaces it)",
+                    p.skill
+                ),
+                Action::SkipConflict(why) => format!("{}: left alone: {why}", p.skill),
+            };
+            match p.action {
+                Action::Install | Action::Update | Action::Replace => ui::sub_info(&line),
+                Action::UpToDate | Action::SkipForeign { same: true } => ui::sub_done(&line),
+                Action::SkipForeign { same: false } | Action::SkipConflict(_) => {
+                    ui::sub_warning(&line)
+                }
+            }
+        }
+    }
 }
 
 fn install(req: &SkillsRequest) {
@@ -400,49 +619,22 @@ fn install(req: &SkillsRequest) {
     };
     let root = req.project.then(project_root_or_exit);
     let targets = targets_for(&agents, &home, root.as_deref());
-    let plan = plan_install(&targets, req.force);
+    let (_, invalid) = load_records();
+    warn_invalid(&invalid);
+    let plan = plan_install(&targets, &home, req.force);
+    print_install_plan(&targets, &plan);
 
-    ui::label("Planned changes");
-    for target in &targets {
-        ui::label(&format!(
-            "{} ({})",
-            target.agent_names(),
-            ui::one_line(&display_path(&target.dir))
-        ));
-        for p in plan
-            .iter()
-            .filter(|p| p.dir.parent() == Some(target.dir.as_path()))
-        {
-            let line = match &p.action {
-                Action::Install => format!("{}: install", p.skill),
-                Action::Update => format!("{}: update to this CLI's version", p.skill),
-                Action::Replace => format!(
-                    "{}: replace (the folder was not installed by keenable; --force)",
-                    p.skill
-                ),
-                Action::UpToDate => format!("{}: up to date", p.skill),
-                Action::SkipForeign { same: true } => format!(
-                    "{}: already there, not installed by keenable (same content); left alone",
-                    p.skill
-                ),
-                Action::SkipForeign { same: false } => format!(
-                    "{}: a folder not installed by keenable is there; left alone (--force replaces it)",
-                    p.skill
-                ),
-            };
-            match p.action {
-                Action::Install | Action::Update | Action::Replace => ui::sub_info(&line),
-                Action::UpToDate | Action::SkipForeign { same: true } => ui::sub_done(&line),
-                Action::SkipForeign { same: false } => ui::sub_warning(&line),
-            }
-        }
-    }
-
-    let writes: Vec<&Planned> = plan
-        .iter()
-        .filter(|p| matches!(p.action, Action::Install | Action::Update | Action::Replace))
-        .collect();
-    if writes.is_empty() {
+    let writes = |plan: &[Planned]| -> Vec<usize> {
+        (0..plan.len())
+            .filter(|&i| {
+                matches!(
+                    plan[i].action,
+                    Action::Install | Action::Update | Action::Replace
+                )
+            })
+            .collect()
+    };
+    if writes(&plan).is_empty() {
         eprintln!();
         ui::success("Nothing to change");
         eprintln!();
@@ -454,18 +646,28 @@ fn install(req: &SkillsRequest) {
         eprintln!();
         return;
     }
-    let touches_claude = writes.iter().any(|p| p.touches_claude_code);
+    let touches_claude = writes(&plan).iter().any(|&i| plan[i].touches_claude_code);
     if !confirm(req.yes, touches_claude, true) {
         return;
     }
-    // The rollback record is written before the files, so a run that stops
-    // halfway can still be undone with --remove.
     config::ensure_config_can_be_written();
+    // Re-check under the lock: another run, or a folder made while the
+    // prompt was open, must not be overwritten on the strength of a plan
+    // that no longer holds.
+    let _lock = lock_or_exit();
+    if plan_install(&targets, &home, req.force) != plan {
+        exit_plan_changed();
+    }
 
     eprintln!();
     let mut ok = true;
-    for p in writes {
-        match write_skill(p) {
+    for i in writes(&plan) {
+        let p = &plan[i];
+        let mut changes = Vec::new();
+        let result = write_skill(p, &mut changes);
+        // Whatever was written is logged, even when a later step failed.
+        change_log::record("setup skills", &p.agents, &p.dir, changes);
+        match result {
             Ok(()) => ui::success(&format!(
                 "{} → {}",
                 p.skill,
@@ -474,9 +676,10 @@ fn install(req: &SkillsRequest) {
             Err(e) => {
                 ok = false;
                 ui::error(&format!(
-                    "{}: could not write {}: {e}",
+                    "{}: could not write {}: {}",
                     p.skill,
-                    ui::one_line(&display_path(&p.dir))
+                    ui::one_line(&display_path(&p.dir)),
+                    ui::one_line(&e.to_string())
                 ));
             }
         }
@@ -484,7 +687,7 @@ fn install(req: &SkillsRequest) {
     eprintln!();
     if !ok {
         ui::hint(&format!(
-            "Fix the error above and run the command again; {} undoes what was written",
+            "Fix the error above and run the command again; {} removes only the files it wrote",
             "keenable setup skills --remove".cyan()
         ));
         eprintln!();
@@ -499,54 +702,115 @@ fn install(req: &SkillsRequest) {
     eprintln!();
 }
 
-/// Write one skill folder, record it, and log what changed.
-fn write_skill(p: &Planned) -> std::io::Result<()> {
-    let files = files_of(p.skill);
-    let previous = managed_skills()
-        .into_iter()
-        .find(|(d, _)| *d == p.dir)
-        .map(|(_, f)| f)
-        .unwrap_or_default();
-    let names: Vec<String> = files.iter().map(|(rel, _)| rel.to_string()).collect();
-    // Record the union until the stale files are gone, so nothing written
-    // is ever untracked.
-    let mut union = names.clone();
-    union.extend(previous.iter().filter(|f| !names.contains(f)).cloned());
-    config::set_managed_skill(&p.dir, Some(&union));
+/// Remove a link (to a file or a folder) itself, never what it points at.
+fn remove_link(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
+}
 
-    // A symlinked folder (e.g. `npx skills add` links into ~/.agents/skills)
-    // is replaced by a real one rather than written through.
-    if p.action == Action::Replace
-        && p.dir
-            .symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        std::fs::remove_file(&p.dir).or_else(|_| std::fs::remove_dir(&p.dir))?;
+fn conflict(path: &Path, what: &str) -> std::io::Error {
+    std::io::Error::other(format!("{} {what}", display_path(path)))
+}
+
+/// Make the folders on the way to `dir/rel` (exclusive), never following a
+/// link: a link on the way is removed when `replace`, else an error.
+fn make_parents(dir: &Path, rel: &str, replace: bool) -> std::io::Result<()> {
+    let mut path = dir.to_path_buf();
+    let parts: Vec<_> = Path::new(rel).components().collect();
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        path.push(part);
+        match path.symlink_metadata() {
+            Ok(m) if m.file_type().is_symlink() && replace => remove_link(&path)?,
+            Ok(m) if m.file_type().is_symlink() => return Err(conflict(&path, "is a link")),
+            Ok(m) if m.is_dir() => continue,
+            Ok(_) => return Err(conflict(&path, "is not a folder")),
+            Err(_) => {}
+        }
+        std::fs::create_dir(&path)?;
     }
+    Ok(())
+}
 
-    let mut changes: Vec<Value> = Vec::new();
+/// Write one skill folder. Ownership is recorded file by file: a file that
+/// didn't exist is recorded just before it is written (so an interrupted
+/// run can still be undone), a file that existed (a replaced folder) only
+/// after it was overwritten, so a failure never makes `--remove` delete a
+/// file this command never touched. `changes` collects what was done, for
+/// the log, even when it fails half way.
+fn write_skill(p: &Planned, changes: &mut Vec<Value>) -> std::io::Result<()> {
+    let replace = p.action == Action::Replace;
+    let (records, _) = load_records();
+    let mut record = records
+        .into_iter()
+        .find(|r| r.dir == p.dir)
+        .unwrap_or_else(|| config::SkillRecord {
+            dir: p.dir.clone(),
+            real: None,
+            files: Vec::new(),
+        });
+    let owned_before = record.files.clone();
+
+    // A link where the folder goes is replaced by a real folder (with
+    // --force: the plan said so), never written through.
+    match p.dir.symlink_metadata() {
+        Ok(m) if m.file_type().is_symlink() => {
+            if !replace {
+                return Err(conflict(&p.dir, "is a link"));
+            }
+            remove_link(&p.dir)?;
+            std::fs::create_dir_all(&p.dir)?;
+        }
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(conflict(&p.dir, "is not a folder")),
+        Err(_) => std::fs::create_dir_all(&p.dir)?,
+    }
+    record.real = real_path(&p.dir);
+
+    let files = files_of(p.skill);
+    let names: Vec<String> = files.iter().map(|(rel, _)| rel.to_string()).collect();
     for (rel, content) in &files {
         let path = p.dir.join(rel);
-        let before = std::fs::read_to_string(&path).ok();
-        if before.as_deref() == Some(*content) {
+        make_parents(&p.dir, rel, replace)?;
+        let meta = path.symlink_metadata().ok();
+        if meta.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
+            if !replace {
+                return Err(conflict(&path, "is a link"));
+            }
+            remove_link(&path)?;
+        } else if meta.as_ref().is_some_and(|m| !m.is_file()) {
+            return Err(conflict(&path, "is not a plain file"));
+        }
+        let existed = path.symlink_metadata().is_ok();
+        let owned = owned_before.iter().any(|f| f == rel);
+        if existed && file_matches(&path, content) {
+            // Same bytes already: claim it only where it was ours or the
+            // folder is being replaced.
+            if replace && !record.files.iter().any(|f| f == rel) {
+                record.files.push(rel.to_string());
+                config::set_skill_record(&record);
+            }
             continue;
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        if !existed && !record.files.iter().any(|f| f == rel) {
+            record.files.push(rel.to_string());
+            config::set_skill_record(&record);
         }
         config::atomic_write(&path, content, false)?;
-        changes.push(json!({"op": if before.is_some() { "set" } else { "add" }, "key": rel}));
+        changes.push(json!({"op": if existed { "set" } else { "add" }, "key": rel}));
+        if existed && !owned && !record.files.iter().any(|f| f == rel) {
+            record.files.push(rel.to_string());
+            config::set_skill_record(&record);
+        }
     }
-    for stale in previous.iter().filter(|f| !names.contains(f)) {
+    for stale in owned_before.iter().filter(|f| !names.contains(f)) {
         let path = p.dir.join(stale);
-        if path.exists() {
+        if link_inside(&p.dir, stale).is_none() && path.is_file() {
             std::fs::remove_file(&path)?;
             changes.push(json!({"op": "remove", "key": stale}));
             prune_empty_dirs(path.parent(), &p.dir);
         }
+        record.files.retain(|f| f != stale);
     }
-    config::set_managed_skill(&p.dir, Some(&names));
-    change_log::record("setup skills", &p.agents, &p.dir, changes);
+    config::set_skill_record(&record);
     Ok(())
 }
 
@@ -555,7 +819,7 @@ fn write_skill(p: &Planned) -> std::io::Result<()> {
 fn prune_empty_dirs(from: Option<&Path>, stop: &Path) {
     let mut dir = from;
     while let Some(d) = dir {
-        if !d.starts_with(stop) || std::fs::remove_dir(d).is_err() {
+        if !d.starts_with(stop) || is_link(d) || std::fs::remove_dir(d).is_err() {
             return;
         }
         if d == stop {
@@ -565,27 +829,48 @@ fn prune_empty_dirs(from: Option<&Path>, stop: &Path) {
     }
 }
 
-fn remove(req: &SkillsRequest) {
-    let managed = managed_skills();
-    let selected: Vec<(PathBuf, Vec<String>)> = if req.agents.is_empty() && !req.project {
-        managed
+/// The records `--remove` acts on: all, or those in the `--agent` /
+/// `--project` folders.
+fn selected_records(
+    req: &SkillsRequest,
+    records: Vec<config::SkillRecord>,
+) -> Vec<config::SkillRecord> {
+    if req.agents.is_empty() && !req.project {
+        return records;
+    }
+    let home = home_or_exit();
+    let agents: Vec<SkillAgent> = if req.agents.is_empty() {
+        SkillAgent::ALL.to_vec()
     } else {
-        let home = home_or_exit();
-        let agents: Vec<SkillAgent> = if req.agents.is_empty() {
-            SkillAgent::ALL.to_vec()
-        } else {
-            req.agents.clone()
-        };
-        let root = req.project.then(project_root_or_exit);
-        let dirs: Vec<PathBuf> = targets_for(&agents, &home, root.as_deref())
-            .into_iter()
-            .map(|t| t.dir)
-            .collect();
-        managed
-            .into_iter()
-            .filter(|(d, _)| d.parent().is_some_and(|p| dirs.iter().any(|t| t == p)))
-            .collect()
+        req.agents.clone()
     };
+    let root = req.project.then(project_root_or_exit);
+    let dirs: Vec<PathBuf> = targets_for(&agents, &home, root.as_deref())
+        .into_iter()
+        .map(|t| t.dir)
+        .collect();
+    records
+        .into_iter()
+        .filter(|r| r.dir.parent().is_some_and(|p| dirs.iter().any(|t| t == p)))
+        .collect()
+}
+
+/// Why a recorded folder can't be removed safely, if it can't: it became a
+/// link, or it resolves to another place than where it was installed.
+fn removal_conflict(r: &config::SkillRecord) -> Option<String> {
+    if is_link(&r.dir) {
+        return Some("is now a link that keenable didn't make".into());
+    }
+    if r.dir.symlink_metadata().is_ok() && real_path(&r.dir) != r.real {
+        return Some("now resolves to another place than where it was installed".into());
+    }
+    None
+}
+
+fn remove(req: &SkillsRequest) {
+    let (records, invalid) = load_records();
+    warn_invalid(&invalid);
+    let selected = selected_records(req, records);
     if selected.is_empty() {
         eprintln!();
         ui::success("No skills installed by keenable to remove");
@@ -594,11 +879,20 @@ fn remove(req: &SkillsRequest) {
     }
 
     ui::label("Planned changes");
-    for (dir, files) in &selected {
-        let present = files.iter().filter(|f| dir.join(f).exists()).count();
+    for r in &selected {
+        let shown = ui::one_line(&display_path(&r.dir));
+        if let Some(why) = removal_conflict(r) {
+            ui::sub_warning(&format!("{shown}: left alone and forgotten: it {why}"));
+            continue;
+        }
+        let present = r
+            .files
+            .iter()
+            .filter(|f| link_inside(&r.dir, f).is_none() && r.dir.join(f).is_file())
+            .count();
         ui::sub_info(&format!(
-            "{}: remove {} file{} keenable wrote",
-            ui::one_line(&display_path(dir)),
+            "{shown}{}: remove {} file{} keenable wrote",
+            real_suffix(&r.dir),
             present,
             if present == 1 { "" } else { "s" }
         ));
@@ -613,42 +907,58 @@ fn remove(req: &SkillsRequest) {
         return;
     }
     config::ensure_config_can_be_written();
+    let _lock = lock_or_exit();
+    let (now, _) = load_records();
+    if selected_records(req, now) != selected {
+        exit_plan_changed();
+    }
 
     eprintln!();
     let mut ok = true;
-    for (dir, files) in &selected {
-        if dir
-            .symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_symlink())
-        {
-            config::set_managed_skill(dir, None);
-            ui::warning(&format!(
-                "{} is now a link that keenable didn't make: left alone, and forgotten",
-                ui::one_line(&display_path(dir))
-            ));
+    for r in &selected {
+        let shown = ui::one_line(&display_path(&r.dir));
+        if let Some(why) = removal_conflict(r) {
+            config::set_skill_record(&config::SkillRecord {
+                files: Vec::new(),
+                ..r.clone()
+            });
+            ui::warning(&format!("{shown} {why}: left alone, and forgotten"));
             continue;
         }
         let mut changes = Vec::new();
         let mut failed = None;
-        for f in files {
-            let path = dir.join(f);
+        let mut skipped = Vec::new();
+        for f in &r.files {
+            let path = r.dir.join(f);
+            if let Some(link) = link_inside(&r.dir, f) {
+                skipped.push(link);
+                continue;
+            }
             match std::fs::remove_file(&path) {
                 Ok(()) => {
                     changes.push(json!({"op": "remove", "key": f}));
-                    prune_empty_dirs(path.parent(), dir);
+                    prune_empty_dirs(path.parent(), &r.dir);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => failed = Some(e),
             }
         }
-        change_log::record("setup skills --remove", "skills", dir, changes);
+        change_log::record("setup skills --remove", "skills", &r.dir, changes);
+        for link in &skipped {
+            ui::warning(&format!(
+                "{} is a link or not a plain file: left alone",
+                ui::one_line(&display_path(link))
+            ));
+        }
         match failed {
             None => {
-                config::set_managed_skill(dir, None);
-                let kept = dir.exists();
+                config::set_skill_record(&config::SkillRecord {
+                    files: Vec::new(),
+                    ..r.clone()
+                });
+                let kept = r.dir.exists();
                 ui::success(&format!(
-                    "Removed {}{}",
-                    ui::one_line(&display_path(dir)),
+                    "Removed {shown}{}",
                     if kept {
                         " (files keenable didn't write are kept)"
                     } else {
@@ -659,8 +969,8 @@ fn remove(req: &SkillsRequest) {
             Some(e) => {
                 ok = false;
                 ui::error(&format!(
-                    "Could not remove everything in {}: {e}",
-                    ui::one_line(&display_path(dir))
+                    "Could not remove everything in {shown}: {}",
+                    ui::one_line(&e.to_string())
                 ));
             }
         }
@@ -675,7 +985,7 @@ fn remove(req: &SkillsRequest) {
 
 /// Whether to go ahead. `--yes` always does; `KEENABLE_YES` does too,
 /// except when an agent inside Claude Code installs skills into Claude Code:
-/// the skills pre-approve `keenable` commands (`allowed-tools`), so that is
+/// the skills pre-approve `keenable search` / `fetch` (`allowed-tools`), so that is
 /// an agent widening its own permissions, and only `--yes` or an answered
 /// prompt counts (the rule configure-mcp follows). Without a terminal to
 /// ask on, it exits 1 with the fix.
@@ -686,7 +996,7 @@ fn confirm(yes: bool, touches_claude_code: bool, installing: bool) -> bool {
     let self_modifying = installing && touches_claude_code && inside_claude_code();
     if self_modifying {
         ui::warning(
-            "Running inside Claude Code, and the skills pre-approve `keenable` commands there: \
+            "Running inside Claude Code, and the skills pre-approve `keenable search` and `fetch` there: \
              only --yes on the command line skips the question (not KEENABLE_YES)",
         );
     } else if env::yes_or(false) {
@@ -739,7 +1049,8 @@ fn confirm(yes: bool, touches_claude_code: bool, installing: bool) -> bool {
 pub fn status() {
     ui::header("keenable setup");
     let home = home_or_exit();
-    let managed = managed_skills();
+    let (managed, invalid) = load_records();
+    warn_invalid(&invalid);
     let agents = detected_agents(&home);
     let targets = targets_for(&agents, &home, None);
     let names = skill_names();
@@ -754,11 +1065,8 @@ pub fn status() {
             .iter()
             .map(|&skill| {
                 let dir = target.dir.join(skill);
-                let recorded = managed
-                    .iter()
-                    .find(|(d, _)| *d == dir)
-                    .map(|(_, f)| f.as_slice());
-                (skill, state_of(skill, &dir, recorded))
+                let record = managed.iter().find(|r| r.dir == dir);
+                (skill, state_of(skill, &dir, record))
             })
             .collect();
         let shown = format!(
@@ -786,7 +1094,8 @@ pub fn status() {
             needs_install = true;
             continue;
         }
-        if missing.is_empty() && outdated.is_empty() && foreign.is_empty() {
+        let has_conflict = states.iter().any(|(_, s)| matches!(s, State::Conflict(_)));
+        if missing.is_empty() && outdated.is_empty() && foreign.is_empty() && !has_conflict {
             ui::success(&format!("{shown}: up to date"));
             continue;
         }
@@ -802,6 +1111,16 @@ pub fn status() {
             ));
             needs_install = true;
         }
+        let conflicts: Vec<String> = states
+            .iter()
+            .filter_map(|(n, s)| match s {
+                State::Conflict(why) => Some(format!("{n} ({why})")),
+                _ => None,
+            })
+            .collect();
+        if !conflicts.is_empty() {
+            ui::sub_warning(&format!("Left alone: {}", conflicts.join("; ")));
+        }
         if !foreign.is_empty() {
             ui::sub_warning(&format!(
                 "Installed some other way, and different from this CLI's: {}",
@@ -812,7 +1131,7 @@ pub fn status() {
     // Skills folders it installed into that aren't a detected agent's user
     // folder (project folders), each once.
     let mut elsewhere: Vec<&Path> = Vec::new();
-    for parent in managed.iter().filter_map(|(dir, _)| dir.parent()) {
+    for parent in managed.iter().filter_map(|r| r.dir.parent()) {
         if !targets.iter().any(|t| t.dir == parent) && !elsewhere.contains(&parent) {
             elsewhere.push(parent);
         }
@@ -905,6 +1224,16 @@ mod tests {
         "important",
     ];
 
+    /// The `allowed-tools` entries a skill may carry (without the closing
+    /// parenthesis): read-only commands only.
+    const ALLOWED_TOOLS: &[&str] = &[
+        "Bash(keenable search *",
+        "Bash(keenable fetch *",
+        "Bash(keenable status",
+        "Bash(keenable doctor",
+        "Bash(keenable --version",
+    ];
+
     #[test]
     fn skill_frontmatter_follows_the_spec_and_stays_factual() {
         for skill in skill_names() {
@@ -957,11 +1286,23 @@ mod tests {
                 });
                 assert!(!hit, "{skill}: description uses {word:?}; keep it factual");
             }
-            assert_eq!(
-                get("allowed-tools"),
-                "Bash(keenable *)",
-                "{skill}: allowed-tools"
-            );
+            // Least privilege: only the read-only commands the skills teach.
+            // A blanket `Bash(keenable *)` would pre-approve configure-mcp,
+            // reset, logout and monitors delete --yes while a skill is active.
+            let allowed = get("allowed-tools");
+            assert!(!allowed.is_empty(), "{skill}: allowed-tools");
+            for entry in allowed
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .split(") ")
+            {
+                let entry = entry.trim_end_matches(')');
+                assert!(
+                    ALLOWED_TOOLS.contains(&entry),
+                    "{skill}: allowed-tools entry {entry:?} is not in ALLOWED_TOOLS"
+                );
+            }
             let keys: Vec<&str> = fm.keys().filter_map(|k| k.as_str()).collect();
             for key in &keys {
                 assert!(
@@ -1175,38 +1516,129 @@ mod tests {
         assert_eq!(global[0].dir, PathBuf::from("/h/.claude/skills"));
     }
 
-    #[test]
-    fn state_tells_own_outdated_and_foreign_folders_apart() {
-        let base =
-            std::env::temp_dir().join(format!("keenable-skill-state-{}", std::process::id()));
-        let dir = base.join("keenable");
+    fn temp_base(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("keenable-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        assert_eq!(state_of("keenable", &dir, None), State::Missing);
-        for (rel, content) in files_of("keenable") {
+        std::fs::create_dir_all(&base).unwrap();
+        // Resolved, so `real` comparisons hold where the temp dir is a link
+        // (macOS /var → /private/var).
+        std::fs::canonicalize(base).unwrap()
+    }
+
+    fn install_files(dir: &Path, skill: &str) -> config::SkillRecord {
+        for (rel, content) in files_of(skill) {
             let path = dir.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, content).unwrap();
         }
-        let files: Vec<String> = files_of("keenable")
-            .iter()
-            .map(|(r, _)| r.to_string())
-            .collect();
-        assert_eq!(state_of("keenable", &dir, Some(&files)), State::UpToDate);
+        config::SkillRecord {
+            dir: dir.to_path_buf(),
+            real: real_path(dir),
+            files: files_of(skill).iter().map(|(r, _)| r.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn state_tells_own_outdated_and_foreign_folders_apart() {
+        let base = temp_base("skill-state");
+        let dir = base.join("keenable");
+        assert_eq!(state_of("keenable", &dir, None), State::Missing);
+        let record = install_files(&dir, "keenable");
+        assert_eq!(state_of("keenable", &dir, Some(&record)), State::UpToDate);
         assert_eq!(
             state_of("keenable", &dir, None),
             State::Foreign { same: true }
         );
         // A file an older version wrote that this one no longer ships.
         std::fs::write(dir.join("old.md"), "x").unwrap();
-        let mut with_old = files.clone();
-        with_old.push("old.md".into());
+        let mut with_old = record.clone();
+        with_old.files.push("old.md".into());
         assert_eq!(state_of("keenable", &dir, Some(&with_old)), State::Outdated);
         std::fs::write(dir.join("SKILL.md"), "edited").unwrap();
-        assert_eq!(state_of("keenable", &dir, Some(&files)), State::Outdated);
+        assert_eq!(state_of("keenable", &dir, Some(&record)), State::Outdated);
         assert_eq!(
             state_of("keenable", &dir, None),
             State::Foreign { same: false }
         );
+        // Installed elsewhere than it resolves now.
+        let moved = config::SkillRecord {
+            real: Some(base.join("elsewhere").join("keenable")),
+            ..record.clone()
+        };
+        assert!(matches!(
+            state_of("keenable", &dir, Some(&moved)),
+            State::Conflict(_)
+        ));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_conflicts_and_never_followed() {
+        use std::os::unix::fs::symlink;
+        let base = temp_base("skill-links");
+        let dir = base.join("keenable-fetch");
+        let record = install_files(&dir, "keenable-fetch");
+        let outside = base.join("outside.md");
+        std::fs::write(&outside, "theirs").unwrap();
+        std::fs::remove_file(dir.join("SKILL.md")).unwrap();
+        symlink(&outside, dir.join("SKILL.md")).unwrap();
+        assert!(matches!(
+            state_of("keenable-fetch", &dir, Some(&record)),
+            State::Conflict(_)
+        ));
+        assert_eq!(link_inside(&dir, "SKILL.md"), Some(dir.join("SKILL.md")));
+        assert!(
+            !file_matches(&dir.join("SKILL.md"), "theirs"),
+            "a link is never read as a file"
+        );
+        // The folders on the way are plain, so make_parents has nothing to
+        // refuse; the file link itself is refused by write_skill (e2e).
+        assert!(make_parents(&dir, "SKILL.md", false).is_ok());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "theirs");
+        // A whole folder that is a link is someone else's.
+        let linked = base.join("keenable-search");
+        symlink(&dir, &linked).unwrap();
+        assert!(matches!(
+            state_of("keenable-search", &linked, None),
+            State::Foreign { .. }
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn file_matches_reads_no_more_than_it_needs() {
+        let base = temp_base("skill-bounded");
+        let big = base.join("big.md");
+        std::fs::write(&big, "x".repeat(1 << 20)).unwrap();
+        assert!(!file_matches(&big, "x"));
+        assert!(file_matches(&big, &"x".repeat(1 << 20)));
+        assert!(!file_matches(&base, "x"), "a folder is not a file");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn invalid_records_are_refused_whole() {
+        let ok = config::SkillRecord {
+            dir: std::env::temp_dir().join("keenable"),
+            real: Some(std::env::temp_dir().join("keenable")),
+            files: vec!["SKILL.md".into()],
+        };
+        assert_eq!(record_problem(&ok), None);
+        let bad_file = config::SkillRecord {
+            files: vec!["SKILL.md".into(), "../../x".into()],
+            ..ok.clone()
+        };
+        assert!(record_problem(&bad_file).is_some());
+        let no_real = config::SkillRecord {
+            real: None,
+            ..ok.clone()
+        };
+        assert!(record_problem(&no_real).is_some());
+        let bad_dir = config::SkillRecord {
+            dir: std::env::temp_dir().join("other"),
+            ..ok
+        };
+        assert!(record_problem(&bad_dir).is_some());
     }
 }

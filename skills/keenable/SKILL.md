@@ -1,7 +1,7 @@
 ---
 name: keenable
 description: Covers any live-web task with the Keenable CLI, including ordinary web research. Searching the web goes to keenable-search, reading a URL or page to keenable-fetch, multi-source research with a cited report to keenable-research, and current library or API docs before writing code to keenable-docs-lookup. Use when a task needs information from the web, or mentions Keenable, a keenable exit code, install, login, API key or balance, even when the user does not name Keenable. Not for local files.
-allowed-tools: Bash(keenable *)
+allowed-tools: Bash(keenable search *) Bash(keenable fetch *) Bash(keenable status) Bash(keenable doctor) Bash(keenable --version)
 ---
 
 # Keenable

@@ -1,3 +1,6 @@
 # Man pages ship in the release archives as generated (LF), from every build runner,
 # including Windows, where a checkout would otherwise turn them into CRLF.
 /man/** text eol=lf
+# Skills are embedded byte for byte (include_str!) and parsed by the tests: LF everywhere,
+# so every build ships the same skill and a Windows checkout parses the same frontmatter.
+/skills/** text eol=lf

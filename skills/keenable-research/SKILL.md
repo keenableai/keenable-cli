@@ -1,7 +1,7 @@
 ---
 name: keenable-research
 description: Runs multi-source web research with the Keenable CLI and returns a cited report. Use when the user asks for research, a comparison of options, a literature or market overview, due diligence, or to "find out everything about" a topic, or when one search will not answer the question. Splits the question, searches in parallel, reads the strongest sources, cross-checks claims, and cites every claim. Builds on the keenable-search and keenable-fetch skills.
-allowed-tools: Bash(keenable *)
+allowed-tools: Bash(keenable search *) Bash(keenable fetch *)
 ---
 
 # Keenable research

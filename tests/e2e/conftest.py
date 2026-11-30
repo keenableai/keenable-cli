@@ -25,6 +25,11 @@ import pytest
 import yaml
 
 BIN = os.environ.get("KEENABLE_BIN", "keenable")
+# A path with a directory part (./target/release/keenable) is made absolute, so a
+# test that runs the binary in another working directory still finds it; a bare
+# name stays a PATH lookup.
+if os.sep in BIN or (os.altsep and os.altsep in BIN):
+    BIN = os.path.abspath(BIN)
 API_KEY = os.environ.get("KEENABLE_API_KEY", "")
 
 # Seeds basic_search

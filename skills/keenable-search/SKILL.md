@@ -1,7 +1,7 @@
 ---
 name: keenable-search
 description: Searches the live web with the Keenable CLI (keenable search) and returns ranked results with title, URL, snippet and publish date. Use when a task needs to find pages, sources or current facts, such as news, releases and versions, prices, people, companies, error messages or documentation, even when the user does not say "search". Narrows by site, excluded domains and publish or index date. Works without an API key.
-allowed-tools: Bash(keenable *)
+allowed-tools: Bash(keenable search *)
 ---
 
 # Keenable search

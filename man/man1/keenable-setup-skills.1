@@ -75,10 +75,12 @@ Run it again after `keenable update` to update the skills; up\-to\-date skills a
 
 Without a terminal on stdin it needs \-\-yes or KEENABLE_YES=1. Run inside Claude Code
 (CLAUDECODE=1), installing into Claude Code needs \-\-yes on the command line: the skills
-pre\-approve `keenable` commands (allowed\-tools: Bash(keenable *)), so KEENABLE_YES doesn\*(Aqt count.
+pre\-approve `keenable search` and `keenable fetch` (allowed\-tools), so KEENABLE_YES doesn\*(Aqt count.
 
-Every folder it writes is recorded in ~/.keenable/config.json and logged in
-~/.keenable/changes.jsonl. \-\-remove deletes exactly the files it wrote.
+It never writes or deletes through a link: a link inside a skill folder, or a folder that
+now resolves elsewhere than where it was installed, is left alone (\-\-force replaces links
+in a folder it replaces). Every file it writes is recorded in ~/.keenable/config.json and
+logged in ~/.keenable/changes.jsonl. \-\-remove deletes exactly the files it wrote.
 
 Examples:
   keenable setup skills                         Every detected agent, user level

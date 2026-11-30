@@ -115,9 +115,7 @@ def test_foreign_folder_is_left_alone_unless_force(mcp):
 
     forced = mcp("setup", "skills", "--yes", "--force", key=False)
     assert forced.code == 0, forced.err
-    assert (theirs / "SKILL.md").read_text() == (REPO_SKILLS / "keenable" / "SKILL.md").read_text(
-        encoding="utf-8"
-    )
+    assert (theirs / "SKILL.md").read_bytes() == (REPO_SKILLS / "keenable" / "SKILL.md").read_bytes()
 
 
 def test_remove_deletes_only_what_it_wrote(mcp):
@@ -169,11 +167,82 @@ def test_remove_never_follows_a_tampered_record(mcp, tmp_path):
     cfg_path = home / ".keenable" / "config.json"
     cfg = json.loads(cfg_path.read_text())
     cfg["managed_skills"][0]["files"].append(str(Path("..") / ".." / ".." / ".." / victim))
-    cfg["managed_skills"].append({"dir": str(tmp_path), "files": ["victim.txt"]})
+    cfg["managed_skills"].append({"dir": str(tmp_path), "real": str(tmp_path), "files": ["victim.txt"]})
     cfg_path.write_text(json.dumps(cfg))
     res = mcp("setup", "skills", "--remove", "--yes", key=False)
     assert res.code == 0, res.err
     assert victim.read_text() == "keep me"
+    assert "Ignoring a managed_skills entry" in res.err
+    # The tampered record is refused whole: its skill stays installed.
+    assert (home / ".claude" / "skills" / "keenable" / "SKILL.md").is_file()
+
+
+def test_remove_with_an_unreadable_config_is_an_error(mcp):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("setup", "skills", "--yes", key=False).code == 0
+    (home / ".keenable" / "config.json").write_text("{not json")
+    res = mcp("setup", "skills", "--remove", "--yes", key=False)
+    assert res.code == 1
+    assert "No skills installed" not in res.err
+    assert (home / ".claude" / "skills" / "keenable" / "SKILL.md").is_file()
+
+
+def test_read_only_runs_write_nothing_on_a_fresh_home(kn_fresh):
+    home = Path(kn_fresh.home)
+    (home / ".codex").mkdir()
+    before = sorted(p.relative_to(home) for p in home.rglob("*"))
+    assert kn_fresh("setup", key=False).code == 0
+    assert kn_fresh("setup", "skills", "--agent", "codex", "--dry-run", key=False).code == 0
+    assert sorted(p.relative_to(home) for p in home.rglob("*")) == before
+
+
+def test_a_failed_force_never_claims_files_it_did_not_touch(mcp):
+    home = Path(mcp.home)
+    theirs = home / ".claude" / "skills" / "keenable"
+    (theirs / "SKILL.md").mkdir(parents=True)  # a folder where the file goes
+    (theirs / "rules").mkdir()
+    (theirs / "rules" / "install.md").write_text("my notes")
+    res = mcp("setup", "skills", "--yes", "--force", "--agent", "claude-code", key=False)
+    assert res.code == 1
+    assert "not a plain file" in res.err
+    assert mcp("setup", "skills", "--remove", "--yes", key=False).code == 0
+    assert (theirs / "rules" / "install.md").read_text() == "my notes"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks need no privilege on Unix")
+def test_a_linked_file_is_never_written_through(mcp, tmp_path):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("setup", "skills", "--yes", "--agent", "claude-code", key=False).code == 0
+    outside = tmp_path / "doc.md"
+    outside.write_text("theirs")
+    skill_md = home / ".claude" / "skills" / "keenable-search" / "SKILL.md"
+    skill_md.unlink()
+    skill_md.symlink_to(outside)
+    res = mcp("setup", "skills", "--yes", "--agent", "claude-code", key=False)
+    assert res.code == 0, res.err
+    assert "left alone" in res.err
+    assert outside.read_text() == "theirs"
+    removed = mcp("setup", "skills", "--remove", "--yes", key=False)
+    assert removed.code == 0, removed.err
+    assert outside.read_text() == "theirs"
+    assert skill_md.is_symlink()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks need no privilege on Unix")
+def test_remove_leaves_a_redirected_skills_folder_alone(mcp, tmp_path):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("setup", "skills", "--yes", "--agent", "claude-code", key=False).code == 0
+    skills = home / ".claude" / "skills"
+    source = tmp_path / "dotfiles-skills"
+    skills.rename(source)
+    skills.symlink_to(source, target_is_directory=True)
+    res = mcp("setup", "skills", "--remove", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert "resolves to another place" in res.err
+    assert (source / "keenable" / "SKILL.md").is_file()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="symlinks need no privilege on Unix")
@@ -196,3 +265,12 @@ def test_remove_never_deletes_through_a_symlink(mcp, tmp_path):
     assert res.code == 0, res.err
     assert (shared / "SKILL.md").read_text() == "theirs"
     assert "link that keenable didn't make" in res.err
+
+
+def test_skills_allow_only_read_only_commands():
+    for skill in SKILLS:
+        text = (REPO_SKILLS / skill / "SKILL.md").read_text(encoding="utf-8")
+        line = next(l for l in text.splitlines() if l.startswith("allowed-tools:"))
+        assert "Bash(keenable *)" not in line
+        for word in ("configure-mcp", "reset", "monitors", "logout", "login", "setup"):
+            assert word not in line

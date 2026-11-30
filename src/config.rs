@@ -680,38 +680,60 @@ pub fn remove_managed_allow_removal(path: &Path) {
     });
 }
 
-// Skill folders `keenable setup skills` wrote, with the files it wrote in
-// each (relative paths), so `--remove` deletes exactly those and an update
-// knows the folder is its own: `managed_skills: [{"dir": ..., "files": [...]}]`.
+// Skill folders `keenable setup skills` wrote: `managed_skills: [{"dir",
+// "real", "files"}]`. `dir` is the folder as planned, `real` the same folder
+// with every link resolved at install time (removal refuses to act when it
+// resolves elsewhere now), and `files` the relative paths it wrote there.
 
-/// Each skill folder `setup skills` installed, with the files it wrote.
-pub fn get_managed_skills() -> Vec<(PathBuf, Vec<String>)> {
-    managed_skills_of(get_config().get("managed_skills"))
+/// One `managed_skills` entry, as stored (unvalidated: `setup` checks it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillRecord {
+    pub dir: PathBuf,
+    pub real: Option<PathBuf>,
+    pub files: Vec<String>,
 }
 
-fn managed_skills_of(record: Option<&Value>) -> Vec<(PathBuf, Vec<String>)> {
-    record
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|e| {
-                    let dir = PathBuf::from(e["dir"].as_str()?);
-                    let files = string_array(e.get("files"))?;
-                    Some((dir, files))
-                })
-                .collect()
+/// The `managed_skills` records. A config that can't be read or parsed is
+/// an error, not "nothing installed": removal must never report success
+/// for skills it can't see. An entry that isn't an object with a string
+/// `dir` and a string-array `files` comes back with `dir` empty, so the
+/// caller refuses it rather than skipping it silently.
+pub fn managed_skills_checked() -> Result<Vec<SkillRecord>, (PathBuf, String)> {
+    let config = read_config_checked()?;
+    Ok(skill_records_of(config.get("managed_skills")))
+}
+
+fn skill_records_of(record: Option<&Value>) -> Vec<SkillRecord> {
+    let Some(arr) = record.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .map(|e| {
+            let files = e.get("files").and_then(Value::as_array);
+            let all_strings = files.is_some_and(|f| f.iter().all(Value::is_string));
+            match (e["dir"].as_str(), all_strings) {
+                (Some(dir), true) => SkillRecord {
+                    dir: PathBuf::from(dir),
+                    real: e["real"].as_str().map(PathBuf::from),
+                    files: string_array(e.get("files")).unwrap_or_default(),
+                },
+                _ => SkillRecord {
+                    dir: PathBuf::new(),
+                    real: None,
+                    files: Vec::new(),
+                },
+            }
         })
-        .unwrap_or_default()
+        .collect()
 }
 
-/// Record `files` as what `setup skills` wrote in `dir` (replacing any
-/// earlier record for it), or forget `dir` when `files` is None.
-pub fn set_managed_skill(dir: &Path, files: Option<&[String]>) {
+/// Replace the record for `record.dir` (`files` empty: forget it).
+pub fn set_skill_record(record: &SkillRecord) {
     update_config(|map| {
-        let mut all = managed_skills_of(map.get("managed_skills"));
-        all.retain(|(d, _)| d != dir);
-        if let Some(files) = files {
-            all.push((dir.to_path_buf(), files.to_vec()));
+        let mut all = skill_records_of(map.get("managed_skills"));
+        all.retain(|r| r.dir != record.dir);
+        if !record.files.is_empty() {
+            all.push(record.clone());
         }
         if all.is_empty() {
             map.remove("managed_skills");
@@ -719,10 +741,32 @@ pub fn set_managed_skill(dir: &Path, files: Option<&[String]>) {
         }
         let list: Vec<Value> = all
             .iter()
-            .map(|(d, f)| serde_json::json!({"dir": d.display().to_string(), "files": f}))
+            .map(|r| {
+                let mut e = serde_json::json!({"dir": r.dir.display().to_string()});
+                if let Some(real) = &r.real {
+                    e["real"] = Value::from(real.display().to_string());
+                }
+                e["files"] = Value::from(r.files.clone());
+                e
+            })
             .collect();
         map.insert("managed_skills".into(), Value::from(list));
     });
+}
+
+/// An exclusive lock on `setup.lock`, held while `setup skills` re-checks
+/// its plan and applies it, so two runs never interleave. None when the
+/// lock can't be taken (the caller refuses to go ahead).
+pub fn lock_setup() -> Option<fs::File> {
+    ensure_private_config_dir().ok()?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(config_dir().join("setup.lock"))
+        .ok()?;
+    file.lock().ok()?;
+    Some(file)
 }
 
 // Clients configured with `configure-mcp --keep-builtin-tools`, by flag:
