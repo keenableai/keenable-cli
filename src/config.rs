@@ -617,6 +617,48 @@ pub fn clear_opencode_deny_managed() {
     remove_config_value("opencode_deny_managed");
 }
 
+// The value Codex's top-level `web_search` key had before configure-mcp set
+// it to "disabled", so reset can put it back:
+// `codex_web_search: {"previous": value}`, with null for "no key". Written
+// only after the Codex config was written, and only when that run changed the
+// key, so the value it holds is always the one configure last replaced.
+
+const CODEX_WEB_SEARCH_RECORD: &str = "codex_web_search";
+
+pub fn record_codex_web_search(previous: Option<Value>) {
+    let mut record = serde_json::Map::new();
+    record.insert("previous".to_string(), previous.unwrap_or(Value::Null));
+    set_config_value(CODEX_WEB_SEARCH_RECORD, Value::Object(record));
+}
+
+/// The recorded value, read strictly: None = no record (configure never
+/// changed the key); Some(None) = the key was absent before. Err when the
+/// config can't be read or parsed, or the record is malformed, so reset
+/// never mistakes an unreadable record for none.
+pub fn codex_web_search_record() -> Result<Option<Option<Value>>, String> {
+    let config =
+        read_config_checked().map_err(|(path, why)| format!("{} {why}", path.display()))?;
+    codex_web_search_of(config.get(CODEX_WEB_SEARCH_RECORD))
+}
+
+fn codex_web_search_of(record: Option<&Value>) -> Result<Option<Option<Value>>, String> {
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    match record.as_object().and_then(|r| r.get("previous")) {
+        Some(Value::Null) => Ok(Some(None)),
+        Some(previous) => Ok(Some(Some(previous.clone()))),
+        None => Err(format!(
+            "{CODEX_WEB_SEARCH_RECORD} in {} has no \"previous\" value",
+            config_file_shown()
+        )),
+    }
+}
+
+pub fn clear_codex_web_search() {
+    remove_config_value(CODEX_WEB_SEARCH_RECORD);
+}
+
 // Allow entries configure-mcp removed from Claude Code settings files (the
 // user-level ones and other projects' .claude/settings.local.json), so reset
 // can put them back: `managed_allow_removals: [{"path": ..., "tools": [...]}]`.
@@ -811,6 +853,21 @@ pub fn set_keeps_builtin_tools(flag: &str, keep: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_web_search_record_tells_absent_from_malformed() {
+        assert_eq!(codex_web_search_of(None), Ok(None));
+        assert_eq!(
+            codex_web_search_of(Some(&serde_json::json!({ "previous": null }))),
+            Ok(Some(None))
+        );
+        assert_eq!(
+            codex_web_search_of(Some(&serde_json::json!({ "previous": "live" }))),
+            Ok(Some(Some(Value::from("live"))))
+        );
+        assert!(codex_web_search_of(Some(&serde_json::json!("live"))).is_err());
+        assert!(codex_web_search_of(Some(&serde_json::json!({}))).is_err());
+    }
     use crate::constants::DEFAULT_API_BASE_URL;
     use serde_json::json;
 
