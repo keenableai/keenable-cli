@@ -144,7 +144,11 @@ fn synopsis(cmd: &Command) -> String {
         if values.max_values() > 1 {
             text.push_str("...");
         }
-        let repeated = if matches!(arg.get_action(), ArgAction::Append | ArgAction::Count) {
+        // clap gives a multi-value positional the Append action too: its
+        // ellipsis is the one above.
+        let repeated = if !arg.is_positional()
+            && matches!(arg.get_action(), ArgAction::Append | ArgAction::Count)
+        {
             "..."
         } else {
             ""
@@ -354,6 +358,10 @@ mod tests {
             assert!(fetch.contains(part), "no {part} in {fetch}");
         }
         assert!(!fetch.contains("FIELDS\\fR>..."), "{fetch}");
+        assert!(fetch.ends_with(" <\\fIURL\\fR>..."), "{fetch}");
+        for (name, roff) in &pages {
+            assert!(!roff.contains("...."), "{name}: a doubled ellipsis");
+        }
         // Hidden flags (the deprecated --live alias) stay out, as in --help.
         let (_, fetch_page) = pages.iter().find(|(n, _)| n == "keenable-fetch.1").unwrap();
         assert!(
