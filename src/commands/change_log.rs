@@ -12,7 +12,7 @@
 //! server map itself is missing or not an object (compared as an empty
 //! map), and a file whose root isn't an object is a value-less `set`.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
@@ -57,28 +57,14 @@ fn walk(
     // missing or not an object (configure repairs a `null` map), so only
     // entry names are reported, never a whole map with its keys.
     if path.len() == 1 && path[0] == servers_key {
-        let empty = json!({});
-        let as_map = |v: Option<&Value>| match v {
-            Some(v @ Value::Object(_)) => v.clone(),
-            _ => empty.clone(),
-        };
-        let (b, a) = (as_map(before), as_map(after));
+        let empty = Map::new();
+        let b = before.and_then(Value::as_object).unwrap_or(&empty);
+        let a = after.and_then(Value::as_object).unwrap_or(&empty);
         if b == a {
             // Only the type changed (a null map became an empty one).
             out.push(json!({"op": "set", "key": key}));
-            return;
-        }
-        let (Value::Object(bm), Value::Object(am)) = (&b, &a) else {
-            unreachable!("as_map returns objects")
-        };
-        let keys: Vec<&String> = bm
-            .keys()
-            .chain(am.keys().filter(|k| !bm.contains_key(*k)))
-            .collect();
-        for k in keys {
-            path.push(k.clone());
-            walk(path, bm.get(k), am.get(k), servers_key, out);
-            path.pop();
+        } else {
+            walk_object(path, b, a, servers_key, out);
         }
         return;
     }
@@ -94,15 +80,7 @@ fn walk(
     }
     match (before, after) {
         (Some(Value::Object(b)), Some(Value::Object(a))) => {
-            let keys: Vec<&String> = b
-                .keys()
-                .chain(a.keys().filter(|k| !b.contains_key(*k)))
-                .collect();
-            for k in keys {
-                path.push(k.clone());
-                walk(path, b.get(k), a.get(k), servers_key, out);
-                path.pop();
-            }
+            walk_object(path, b, a, servers_key, out)
         }
         (Some(Value::Array(b)), Some(Value::Array(a))) if all_strings(b) && all_strings(a) => {
             // Sets, so a long allow list doesn't make this quadratic.
@@ -144,6 +122,25 @@ fn walk(
     }
 }
 
+/// `walk` each key of two objects: the keys of `before` in order, then the
+/// keys only `after` has.
+fn walk_object(
+    path: &mut Vec<String>,
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+    servers_key: &str,
+    out: &mut Vec<Value>,
+) {
+    let keys = before
+        .keys()
+        .chain(after.keys().filter(|k| !before.contains_key(*k)));
+    for k in keys {
+        path.push(k.clone());
+        walk(path, before.get(k), after.get(k), servers_key, out);
+        path.pop();
+    }
+}
+
 fn is_object(v: Option<&Value>) -> bool {
     matches!(v, Some(Value::Object(_)))
 }
@@ -152,9 +149,10 @@ fn all_strings(items: &[Value]) -> bool {
     items.iter().all(Value::is_string)
 }
 
-/// The log's path, for messages: `~/.keenable/changes.jsonl`.
+/// The log's path, for messages: `~/.keenable/changes.jsonl`, or the real
+/// path under a `KEENABLE_HOME` override (as `config::config_file_shown`).
 pub fn display_path() -> String {
-    format!("~/.keenable/{FILE_NAME}")
+    crate::config::keenable_file_shown(FILE_NAME)
 }
 
 /// Append one line for `file` when `changes` is not empty. A failure to log

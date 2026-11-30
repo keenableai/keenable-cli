@@ -723,16 +723,14 @@ mod tests {
                 flag: "cursor",
                 configured: true,
                 issues: vec![],
-                builtin_tools_kept: false,
-                unreadable: None,
+                ..Default::default()
             },
             ClientReport {
                 name: "Codex",
                 flag: "codex",
                 configured: false,
                 issues: vec![],
-                builtin_tools_kept: false,
-                unreadable: None,
+                ..Default::default()
             },
         ];
         let c = mcp_clients_check(clients);
@@ -762,16 +760,14 @@ mod tests {
                 flag: "claude-code",
                 configured: true,
                 issues: vec!["Different API key configured".into()],
-                builtin_tools_kept: false,
-                unreadable: None,
+                ..Default::default()
             },
             ClientReport {
                 name: "Cursor",
                 flag: "cursor",
                 configured: false,
                 issues: vec![],
-                builtin_tools_kept: false,
-                unreadable: None,
+                ..Default::default()
             },
         ]);
         assert_eq!(issues.status, Status::Warn);
@@ -789,8 +785,7 @@ mod tests {
             flag: "cursor",
             configured: true,
             issues: vec![],
-            builtin_tools_kept: false,
-            unreadable: None,
+            ..Default::default()
         }]);
         assert_eq!((fine.status, fine.fix), (Status::Ok, None));
 
@@ -800,8 +795,8 @@ mod tests {
             flag: "codex",
             configured: false,
             issues: vec!["Can't read /h/.codex/config.toml: invalid TOML at line 2: x".into()],
-            builtin_tools_kept: false,
             unreadable: Some("/h/.codex/config.toml".into()),
+            ..Default::default()
         }]);
         assert_eq!(
             broken.fix.as_deref(),

@@ -67,9 +67,15 @@ fn config_file() -> PathBuf {
 /// The config file's path as people know it: `~/.keenable/config.json`,
 /// or the real path when `KEENABLE_HOME` moves it.
 pub fn config_file_shown() -> String {
+    keenable_file_shown("config.json")
+}
+
+/// A file under `~/.keenable` as messages show it: `~/.keenable/<name>`, or
+/// the full path under a `KEENABLE_HOME` override.
+pub fn keenable_file_shown(name: &str) -> String {
     match home_override() {
-        Some(_) => config_file().display().to_string(),
-        None => "~/.keenable/config.json".into(),
+        Some(_) => config_dir().join(name).display().to_string(),
+        None => format!("~/.keenable/{name}"),
     }
 }
 
@@ -549,21 +555,32 @@ pub fn update_check_file() -> Option<PathBuf> {
 // uses this to restore only what we changed, not denies the user set
 // independently. None = no record (configs from older versions).
 
-pub fn get_managed_deny_tools() -> Option<Vec<String>> {
-    get_config()["managed_deny_tools"].as_array().map(|arr| {
+/// The strings in a JSON array (other items skipped); None when `v` is
+/// not an array.
+fn string_array(v: Option<&Value>) -> Option<Vec<String>> {
+    v.and_then(Value::as_array).map(|arr| {
         arr.iter()
             .filter_map(|v| v.as_str().map(String::from))
             .collect()
     })
 }
 
-pub fn add_managed_deny_tools(tools: &[String]) {
-    let mut all = get_managed_deny_tools().unwrap_or_default();
-    for t in tools {
-        if !all.contains(t) {
-            all.push(t.clone());
+/// Append each of `items` that `list` doesn't hold yet.
+fn push_missing(list: &mut Vec<String>, items: &[String]) {
+    for item in items {
+        if !list.contains(item) {
+            list.push(item.clone());
         }
     }
+}
+
+pub fn get_managed_deny_tools() -> Option<Vec<String>> {
+    string_array(get_config().get("managed_deny_tools"))
+}
+
+pub fn add_managed_deny_tools(tools: &[String]) {
+    let mut all = get_managed_deny_tools().unwrap_or_default();
+    push_missing(&mut all, tools);
     set_config_value("managed_deny_tools", Value::from(all));
 }
 
@@ -577,21 +594,18 @@ pub fn clear_managed_deny_tools() {
 
 /// Each settings file with the allow entries configure-mcp removed from it.
 pub fn get_managed_allow_removals() -> Vec<(PathBuf, Vec<String>)> {
-    allow_removals_of(&get_config())
+    allow_removals_of(get_config().get("managed_allow_removals"))
 }
 
-fn allow_removals_of(config: &Value) -> Vec<(PathBuf, Vec<String>)> {
-    config["managed_allow_removals"]
-        .as_array()
+/// The `managed_allow_removals` value, parsed.
+fn allow_removals_of(record: Option<&Value>) -> Vec<(PathBuf, Vec<String>)> {
+    record
+        .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .filter_map(|e| {
                     let path = PathBuf::from(e["path"].as_str()?);
-                    let tools = e["tools"]
-                        .as_array()?
-                        .iter()
-                        .filter_map(|t| t.as_str().map(String::from))
-                        .collect::<Vec<_>>();
+                    let tools = string_array(e.get("tools"))?;
                     (!tools.is_empty()).then_some((path, tools))
                 })
                 .collect()
@@ -619,15 +633,9 @@ pub fn add_managed_allow_removal(path: &Path, tools: &[String]) {
         return;
     }
     update_config(|map| {
-        let mut all = allow_removals_of(&Value::Object(map.clone()));
+        let mut all = allow_removals_of(map.get("managed_allow_removals"));
         match all.iter_mut().find(|(p, _)| p == path) {
-            Some((_, have)) => {
-                for t in tools {
-                    if !have.contains(t) {
-                        have.push(t.clone());
-                    }
-                }
-            }
+            Some((_, have)) => push_missing(have, tools),
             None => all.push((path.to_path_buf(), tools.to_vec())),
         }
         store_allow_removals(map, &all);
@@ -637,7 +645,7 @@ pub fn add_managed_allow_removal(path: &Path, tools: &[String]) {
 /// Forget the record for `path` (restored, or no longer restorable).
 pub fn remove_managed_allow_removal(path: &Path) {
     update_config(|map| {
-        let mut all = allow_removals_of(&Value::Object(map.clone()));
+        let mut all = allow_removals_of(map.get("managed_allow_removals"));
         all.retain(|(p, _)| p != path);
         store_allow_removals(map, &all);
     });
@@ -647,26 +655,18 @@ pub fn remove_managed_allow_removal(path: &Path) {
 // their built-in search tools staying on is a choice, not an issue.
 
 pub fn keeps_builtin_tools(flag: &str) -> bool {
-    get_config()["keep_builtin_tools"]
-        .as_array()
-        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(flag)))
+    string_array(get_config().get("keep_builtin_tools"))
+        .is_some_and(|flags| flags.iter().any(|f| f == flag))
 }
 
 /// Remember (or forget) that `flag`'s client keeps its built-in tools.
 pub fn set_keeps_builtin_tools(flag: &str, keep: bool) {
+    // No write (and no lock) when nothing changes, the common case.
     if keeps_builtin_tools(flag) == keep {
         return;
     }
     update_config(|map| {
-        let mut flags: Vec<String> = map
-            .get("keep_builtin_tools")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut flags = string_array(map.get("keep_builtin_tools")).unwrap_or_default();
         flags.retain(|f| f != flag);
         if keep {
             flags.push(flag.to_string());

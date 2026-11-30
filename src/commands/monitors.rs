@@ -405,16 +405,18 @@ pub fn stats_call() -> Call {
     Call::new(Method::GET, "/v1/monitors/stats".into())
 }
 
+/// A monitor's name, or for an unnamed one its search query.
+fn monitor_name(m: &Value) -> Option<&str> {
+    m["name"].as_str().or_else(|| m["search"]["query"].as_str())
+}
+
 /// How the confirmation names the monitor: `"<name>" (<id>)` when its name
 /// (or, unnamed, its search query) is known, else the id alone.
 fn monitor_label(id: &str, monitor: Option<&Value>) -> String {
-    let name = monitor.and_then(|m| {
-        m["name"]
-            .as_str()
-            .or_else(|| m["search"]["query"].as_str())
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-    });
+    let name = monitor
+        .and_then(monitor_name)
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
     match name {
         Some(name) => format!("\"{}\" ({})", ui::one_line(name), ui::one_line(id)),
         None => ui::one_line(id),
@@ -490,9 +492,7 @@ fn schedule_line(schedule: &Value) -> String {
 }
 
 fn print_monitor(m: &Value) {
-    let name = m["name"]
-        .as_str()
-        .unwrap_or_else(|| text(&m["search"], "query"));
+    let name = monitor_name(m).unwrap_or("");
     outln!(
         "   {}  {}  {}",
         ui::one_line(name).bold(),
