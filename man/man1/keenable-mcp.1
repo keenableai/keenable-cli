@@ -1,0 +1,48 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-mcp 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-mcp \- Run a local stdio MCP server that forwards to Keenable\*(Aqs hosted MCP server
+.SH SYNOPSIS
+\fBkeenable mcp\fR [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+.SH DESCRIPTION
+Run a local stdio MCP server that forwards to Keenable\*(Aqs hosted MCP server
+.SH OPTIONS
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key to send (overrides KEENABLE_API_KEY and the stored key)
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH EXTRA
+.nf
+For MCP clients that start local servers over stdio only. Reads one JSON\-RPC message per
+line on stdin, sends each to Keenable\*(Aqs hosted MCP server (/mcp with an API key, /mcp\-public
+without) and writes every answer as one line of JSON on stdout. Nothing else goes to stdout;
+\-v logs each request on stderr. It keeps the session the server opens (Mcp\-Session\-Id) and
+ends it when stdin closes. A request the server can\*(Aqt be reached for gets a JSON\-RPC error
+with its id. No Node.js needed.
+
+The key is \-\-api\-key, else KEENABLE_API_KEY, else the key `keenable login` saved; without
+one it runs keyless (free tier). KEENABLE_API_URL changes the server like for every command.
+
+Client config (Claude Desktop\*(Aqs claude_desktop_config.json and other stdio\-only clients):
+  {
+    "mcpServers": {
+      "keenable": { "command": "keenable", "args": ["mcp"] }
+    }
+  }
+
+With a key that isn\*(Aqt saved by `keenable login`:
+  { "command": "keenable", "args": ["mcp"], "env": { "KEENABLE_API_KEY": "keen_..." } }
+
+Examples:
+  keenable mcp                  Serve on stdin/stdout (started by the MCP client)
+  keenable mcp \-v               Also log each request on stderr
+
+Clients that support remote (HTTP) MCP servers don\*(Aqt need this: run
+`keenable configure\-mcp \-\-all` to point them at the hosted server directly.
+.fi

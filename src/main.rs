@@ -231,6 +231,16 @@ enum Commands {
     )]
     Monitors(Box<MonitorsArgs>),
 
+    /// Run a local stdio MCP server that forwards to Keenable's hosted MCP server
+    #[command(
+        after_help = "For MCP clients that start local servers over stdio only. Reads one JSON-RPC message per\nline on stdin, sends each to Keenable's hosted MCP server (/mcp with an API key, /mcp-public\nwithout) and writes every answer as one line of JSON on stdout. Nothing else goes to stdout;\n-v logs each request on stderr. It keeps the session the server opens (Mcp-Session-Id) and\nends it when stdin closes. A request the server can't be reached for gets a JSON-RPC error\nwith its id. No Node.js needed.\n\nThe key is --api-key, else KEENABLE_API_KEY, else the key `keenable login` saved; without\none it runs keyless (free tier). KEENABLE_API_URL changes the server like for every command.\n\nClient config (Claude Desktop's claude_desktop_config.json and other stdio-only clients):\n  {\n    \"mcpServers\": {\n      \"keenable\": { \"command\": \"keenable\", \"args\": [\"mcp\"] }\n    }\n  }\n\nWith a key that isn't saved by `keenable login`:\n  { \"command\": \"keenable\", \"args\": [\"mcp\"], \"env\": { \"KEENABLE_API_KEY\": \"keen_...\" } }\n\nExamples:\n  keenable mcp                  Serve on stdin/stdout (started by the MCP client)\n  keenable mcp -v               Also log each request on stderr\n\nClients that support remote (HTTP) MCP servers don't need this: run\n`keenable configure-mcp --all` to point them at the hosted server directly."
+    )]
+    Mcp {
+        /// API key to send (overrides KEENABLE_API_KEY and the stored key)
+        #[arg(long = "api-key")]
+        api_key: Option<String>,
+    },
+
     /// Open the docs page for a topic, or print its URL
     #[command(
         after_help = "Opens the page in your browser when stdout is a terminal. With --print, or when stdout is\npiped, prints only the URL on stdout, so scripts and agents can use it. No API call.\nAn error code that isn't in this CLI's catalog still gets a link, with a warning on stderr.\n\nExamples:\n  keenable docs                                   The CLI reference\n  keenable docs search                            The search section\n  keenable docs errors                            All API errors\n  keenable docs errors invalid_api_key            One error code's section\n  keenable docs errors invalid_api_key --print    Print the URL instead of opening it\n  keenable docs exit-codes --print | pbcopy       Copy a link\n\nAn unknown topic exits 2 and lists the topics. For a command's flags, run `keenable <command> --help`."
@@ -1160,6 +1170,7 @@ fn check_api_base(command: &Commands, output: Option<Output>) {
                     action: Some(SetupAction::Mcp(_))
                 }
                 | Commands::Daemon
+                | Commands::Mcp { .. }
         );
     if !needs_api {
         return;
@@ -1225,7 +1236,9 @@ async fn run(mut cli: Cli) {
     // from shell startup files, where the check would delay every new shell.)
     let wants_update_check = match &cli.command {
         // doctor checks for updates itself (its cli_version check).
+        // `mcp`: stdout carries only JSON-RPC, and a client waits on it.
         Commands::Daemon
+        | Commands::Mcp { .. }
         | Commands::Update { .. }
         | Commands::Docs { .. }
         | Commands::Doctor { .. } => false,
@@ -1365,6 +1378,9 @@ async fn run(mut cli: Cli) {
                 api_key.as_deref(),
             )
             .await;
+        }
+        Commands::Mcp { api_key } => {
+            commands::mcp::mcp(api_key.as_deref()).await;
         }
         Commands::Docs { topic, code, print } => {
             match commands::docs::resolve(topic, code.as_deref()) {

@@ -632,6 +632,28 @@ pub fn api_key_client(api_key: &str) -> Result<Client, net::CertFileError> {
         .expect("HTTP client config is valid"))
 }
 
+/// The client of `keenable mcp`: `api_key_client` / `bare_client` without
+/// the 60s limit on the whole request, since a tool call's event stream can
+/// run longer. A connection must open within `connect`, and no read may
+/// wait longer than `read` for the next bytes.
+pub fn mcp_client(
+    api_key: Option<&str>,
+    connect: std::time::Duration,
+    read: std::time::Duration,
+) -> Result<Client, net::CertFileError> {
+    let mut headers = base_headers();
+    if let Some(value) = api_key.and_then(api_key_header) {
+        headers.insert("X-API-Key", value);
+    }
+    Ok(net::client_builder()?
+        .user_agent(USER_AGENT)
+        .default_headers(headers)
+        .connect_timeout(connect)
+        .read_timeout(read)
+        .build()
+        .expect("HTTP client config is valid"))
+}
+
 pub fn bare_client() -> Result<Client, net::CertFileError> {
     Ok(net::client_builder()?
         .user_agent(USER_AGENT)
