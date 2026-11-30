@@ -488,31 +488,35 @@ async fn keyless_fetch_is_one_post_and_refuses_what_needs_a_key() {
     )
     .await;
     assert!(out.status.success(), "{}", text(&out.stderr));
-    for args in [
-        &["fetch", "https://example.org", "https://example.com"][..],
+    // --schema, --links and --images go to the keyless route too.
+    let out = keenable(
+        &home,
+        &base,
         &[
             "fetch",
             "https://example.org",
             "--schema",
             r#"{"type":"object"}"#,
-        ][..],
-        &["fetch", "https://example.org", "--links", "5"][..],
-        &["fetch", "https://example.org", "--images", "0"][..],
-    ] {
-        let out = keenable(&home, &base, args).await;
-        assert_eq!(out.status.code(), Some(2), "{args:?}");
-        let stdout = text(&out.stdout);
-        assert!(stdout.contains("error: API key required"), "{stdout}");
-        assert!(stdout.contains("--api-key"), "{stdout}");
-    }
-
+            "--links",
+            "5",
+            "--images",
+            "0",
+            "-v",
+        ],
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
     let seen = log.lock().unwrap().clone();
-    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen.len(), 3, "{seen:?}");
     for request in &seen {
         assert_eq!(request.method, "POST");
         assert_eq!(request.path, "/v1/fetch/public");
         assert_eq!(request.api_key, None);
     }
+    assert_eq!(
+        seen[2].body["content"],
+        serde_json::json!({"schema": {"type": "object"}, "links": 5, "images": 0})
+    );
     std::fs::remove_dir_all(&home).ok();
 }
 
@@ -1011,7 +1015,7 @@ async fn fetch_dash_posts_every_stdin_url_in_one_call() {
 }
 
 #[tokio::test]
-async fn keyless_fetch_dash_takes_one_url() {
+async fn keyless_fetch_dash_takes_up_to_10_urls() {
     let (port, log) = spawn_stub().await;
     let home = temp_home("stdin-keyless");
     let base = format!("http://127.0.0.1:{port}");
@@ -1019,16 +1023,12 @@ async fn keyless_fetch_dash_takes_one_url() {
     let out = keenable_with_input(&home, &base, &["fetch", "-", "-v"], "https://a.example\n").await;
     assert!(out.status.success(), "{}", text(&out.stderr));
 
-    // Two URLs after expansion: the keyless one-URL rule applies.
-    let out = keenable_with_input(
-        &home,
-        &base,
-        &["fetch", "-", "-v"],
-        "https://a.example\nhttps://b.example\n",
-    )
-    .await;
+    // 21 URLs after expansion: over the 20-URL limit, refused before any request.
+    let too_many: String = (0..21)
+        .map(|i| format!("https://e.example/{i}\n"))
+        .collect();
+    let out = keenable_with_input(&home, &base, &["fetch", "-", "-v"], &too_many).await;
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
-    assert!(text(&out.stdout).contains("error: API key required"));
 
     let seen = log.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "{seen:?}");

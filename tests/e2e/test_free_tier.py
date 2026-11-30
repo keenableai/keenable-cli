@@ -132,28 +132,11 @@ def test_free_tier_json_conflicts_with_pretty(kn_fresh):
 
 
 @pytest.mark.offline
-def test_free_tier_refusal_in_json(kn_fresh):
-    # Refused before any request: the same error object as YAML, as JSON.
-    yaml_res = kn_fresh("fetch", "https://example.com", "--links", "5", key=False)
-    json_res = kn_fresh("fetch", "https://example.com", "--links", "5", "--json", key=False)
-    assert yaml_res.code == json_res.code == 2
-    assert json_res.json() == yaml_res.yaml()
-    assert json_res.err == yaml_res.err
-
-
-@pytest.mark.parametrize("extra", [
-    ["https://example.org"],
-    ["--schema", '{"type": "object"}'],
-    ["--links", "5"],
-    ["--images", "2"],
-])
-def test_free_tier_fetch_refuses_what_needs_a_key(kn_fresh, extra):
-    # Refused before any request, so no rate limit can get in the way.
-    res = kn_fresh("fetch", "https://example.com", *extra, key=False)
-    assert res.code == 2
-    data = res.yaml()
-    assert data["error"] == "API key required"
-    assert "keenable login" in data["hint"] and "--api-key" in data["hint"]
+def test_free_tier_fetch_takes_post_options(kn_fresh):
+    # The keyless route takes the same body as the keyed one.
+    res = kn_fresh("fetch", "https://example.com", "--links", "5", "--json", key=False)
+    assert res.code == 0, res.err
+    assert "example.com" in res.json()["url"]
 
 
 @requires_posix

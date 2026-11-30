@@ -129,6 +129,8 @@ keenable search "query" --json                             # Compact one-line JS
 keenable search "query" --fields title,url                 # Only these keys of each result, as JSON (next release)
 keenable search "query" --jq '.results[].url'              # Built-in jq filter: one URL per line (next release)
 echo "rust async" | keenable search -                      # Read the query from stdin (next release)
+keenable search --batch "rust async" "tokio select"        # One search per query, one JSON line each (next release)
+cat queries.txt | keenable search --batch -                # One query per line from stdin, up to 100 (next release)
 keenable search "query" --mode realtime                    # Fastest response (pro or realtime; default: pro, deeper retrieval)
 keenable search "query" --max-results 25                   # More results (1-50, default 10)
 keenable search "AI news" --site techcrunch.com            # Restrict to site
@@ -149,7 +151,22 @@ Works without login (free tier). Log in for higher rate limits.
 with its lines joined by single spaces (to search for `-` itself, pipe it in:
 `echo - | keenable search -`).
 Empty stdin is a usage error (exit 2), and so is `-` when stdin is a terminal,
-so the command never waits for typing.
+so the command never waits for typing. *(next release)* When stdin holds several
+lines, a `warning: N lines on stdin were joined into one query; use --batch to run
+one search per line` goes to stderr; the search itself is unchanged.
+
+*(next release)* `--batch` runs one search per query: each argument, or each line
+of stdin for `-` (trimmed; blank lines and lines starting with `#` skipped), up to
+100 queries, at most 4 in flight, each retried as `--retries` allows. Output is
+JSON Lines on stdout, one compact object per query in input order:
+`{"query": ..., plus the search response}`, or `{"query": ..., "error": {...}}`
+with the error object a single search prints. `--fields` and `--jq` apply to each
+successful line; error lines print whole. `-p` prints each query's results under
+its own `[i/n] "query"` label. The run exits 0 when at least one query succeeded
+(each failure also prints `error: "<query>": …` on stderr), and otherwise exits
+with the code of the most common error. `--jsonl` without `--batch` prints the one
+query's result as such a line. Without `--batch`, several queries are a usage error
+(exit 2), as before.
 
 *(next release)* `--moderation moderate` or `--moderation strict` removes results a safety model
 judges unsafe at that level; results are removed, never replaced, so a search
@@ -228,6 +245,7 @@ keenable fetch https://example.com -p   # Pretty output
 keenable fetch https://example.com --json   # Compact one-line JSON (next release)
 keenable fetch https://example.com --jq .content   # Just the page text, as plain text (next release)
 keenable fetch https://a.com https://b.com   # Several pages in one call (1 to 20 URLs, each once)
+keenable fetch https://a.com https://b.com --jsonl   # One JSON line per page or {url, error} (next release)
 printf "https://a.com\nhttps://b.com\n" | keenable fetch -   # URLs from stdin, one per line (next release)
 cat urls.txt | keenable fetch - -p                         # Same, pretty output (next release)
 keenable fetch https://example.com --max-age-hours 0    # Read the live page
@@ -240,9 +258,11 @@ keenable fetch https://example.com --max-chars 200000   # Raise the 50000-char c
 keenable fetch https://example.com --session-id agent-run-42   # Group with related calls in a session
 ```
 
-With a key (`keenable login`, `--api-key` or `KEENABLE_API_KEY`), fetch sends one `POST /v1/fetch` for all URLs. The call counts as one request toward the rate limit, and each page is billed at the fetch price. Without a key, fetch sends one `POST /v1/fetch/public` for one URL through the free tier and takes only `--max-chars`, `--prompt` and `--max-age-hours` (0.6.1 and older: only `--max-age-hours 0`); several URLs, `--schema`, `--links` or `--images` stop before any request with `API key required` and exit code 2.
+With a key (`keenable login`, `--api-key` or `KEENABLE_API_KEY`), fetch sends one `POST /v1/fetch` for all URLs. The call counts as one request toward the rate limit, and each page is billed at the fetch price. Without a key, fetch sends one `POST /v1/fetch/public` for up to 20 URLs (next release; before, one URL) through the free tier (the call counts once toward the keyless per-second limit, each URL once toward the hourly limit), with every option a keyed fetch takes (next release; 0.12.0 and older took only `--max-chars`, `--prompt` and `--max-age-hours` without a key, and stopped on `--schema`, `--links` or `--images` with `API key required`).
 
-*(next release)* A `-` among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed, with blank lines and lines starting with `#` skipped (`keenable fetch https://a.com -` works). Each URL must be an absolute `http://` or `https://` URL (anything else, from argv or stdin, is a usage error, exit 2, before any request). `-` can appear once, and the total after reading stdin must still be 1 to 20 URLs; anything else, or `-` when stdin is a terminal, is a usage error (exit 2) before any request. Without a key, the one-URL rule applies to the total.
+*(next release)* `--jsonl` prints one compact JSON line per URL, in order (the page, or `{url, error}`), instead of the `results` object; the call's other keys, such as `usage`, are not printed. `--fields` / `--jq` apply to each page line; a failed entry prints whole. With one URL it is the same as `--json`.
+
+*(next release)* A `-` among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed, with blank lines and lines starting with `#` skipped (`keenable fetch https://a.com -` works). Each URL must be an absolute `http://` or `https://` URL (anything else, from argv or stdin, is a usage error, exit 2, before any request). `-` can appear once, and the total after reading stdin must still be 1 to 20 URLs; anything else, or `-` when stdin is a terminal, is a usage error (exit 2) before any request. Without a key, the 10-URL limit applies to the total.
 
 *(next release)* `--live` (removed in 0.6.1) is back as a deprecated alias of `--max-age-hours 0`, so scripts written for 0.6.0 keep working: it prints `warning: --live is deprecated; use --max-age-hours 0` on stderr and is left out of `--help`. Passing both `--live` and `--max-age-hours` is a usage error (exit code 2).
 

@@ -83,6 +83,24 @@ pub fn print_result(data: &Value, output: Output, shape: Shape) {
     }
 }
 
+/// `print_result` for one line of line-at-a-time output (`--jsonl`,
+/// `search --batch`): the same filtering, without the missing-field
+/// warnings, which the caller prints once for the whole run.
+pub fn print_result_line(data: &Value, output: Output, shape: Shape) {
+    match filter::installed() {
+        Some(selection) if output == Output::Json => filter::print_selected(data, shape, selection),
+        _ => print_machine(data, output),
+    }
+}
+
+/// The missing-field warnings of `--fields` over `data` (see
+/// `filter::warn_missing`), for line-at-a-time output.
+pub fn warn_missing_fields(data: &Value, output: Output, shape: Shape) {
+    if let Some(selection) = filter::installed().filter(|_| output == Output::Json) {
+        filter::warn_missing(data, shape, selection);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

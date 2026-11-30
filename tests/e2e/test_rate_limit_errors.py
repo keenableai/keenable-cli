@@ -121,7 +121,8 @@ def test_keyless_429_keeps_the_billing_url_the_api_sent(stub):
                      "code": "public_rate_limit_hourly",
                      "billing_url": "https://app.keenable.ai/console/billing"},
                {"Retry-After": "5"})
-    res = run("search", "q")
+    # A short Retry-After is retried; --retries 0 shows the error at once.
+    res = run("search", "q", "--retries", "0")
     assert res.code == 4, res.err
     assert res.yaml()["billing_url"] == "https://app.keenable.ai/console/billing"
 
@@ -142,10 +143,16 @@ def test_keyed_429_has_no_billing_url(stub):
 
 def test_short_wait_keeps_the_exact_seconds(stub):
     run = stub(429, {"error": "Rate limit exceeded"}, {"Retry-After": "2"})
-    res = run("search", "q")
+    res = run("search", "q", "--retries", "0")
     assert res.code == 4, res.err
     assert res.yaml()["hint"].startswith("Retry after 2s, or run `keenable login`")
     assert res.err == "error: Rate limit exceeded. Retry after 2s\n"
+
+    # With the default 2 retries, each waits the 2s first and says so.
+    res = run("search", "q")
+    assert res.code == 4, res.err
+    assert res.err.count("retrying in 2s") == 2, res.err
+    assert res.err.endswith("error: Rate limit exceeded. Retry after 2s\n"), res.err
 
 
 def test_out_of_credits_has_billing_url(stub):

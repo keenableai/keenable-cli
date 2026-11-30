@@ -299,11 +299,26 @@ pub fn stdout(text: &str) {
     stdout_open(text);
 }
 
+/// Set once a write to stdout found the reader gone (`stdout_open`).
+static STDOUT_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether an earlier write to stdout found the reader gone (`| head`, a
+/// closed pipe), so a command producing more output, such as a batch that
+/// would send more billed requests, can stop.
+pub fn stdout_closed() -> bool {
+    STDOUT_CLOSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// `stdout`, telling whether the reader is still there: false once it went
 /// away, so a long stream of output can stop early.
 pub fn stdout_open(text: &str) -> bool {
     match write_or_drop(&mut std::io::stdout().lock(), text) {
-        Ok(open) => open,
+        Ok(open) => {
+            if !open {
+                STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            open
+        }
         Err(e) => {
             error_line(&format!("could not write output: {e}"));
             std::process::exit(1);

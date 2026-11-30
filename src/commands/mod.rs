@@ -11,6 +11,7 @@ pub mod mcp_common;
 pub mod monitors;
 pub mod reset;
 pub mod search;
+pub mod search_batch;
 pub mod setup;
 pub mod status;
 pub mod stdin_args;
