@@ -87,12 +87,31 @@ enum ConfigAction {
 enum Commands {
     /// Authenticate with Keenable and provision an API key
     #[command(
-        after_help = "Agent-friendly device flow: shows a code for the user to approve.\nWorks on local machines, remote servers, and agent environments.\n\nWith --api-key, saves the key directly (useful for CI and servers).\n\nAfter login, run: keenable configure-mcp --all\n\nExamples:\n  keenable login                             Device flow (agent-friendly)\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                             Save a key from stdin (stays out of\n                                             the process list and shell history)\n  keenable login --api-key \"$KEY\"            Save API key directly (visible to other\n                                             processes; an empty key is refused, exit 1)\n  keenable login -v                          Show proxy, trusted CAs and full errors\n\nBehind a corporate proxy: set HTTPS_PROXY, and SSL_CERT_FILE to your company's CA bundle\nif it inspects TLS."
+        after_help = "Agent-friendly device flow: shows a code for the user to approve.\nWorks on local machines, remote servers, and agent environments.\n\nWith --api-key, saves the key directly (useful for CI and servers).\n\nAgents that can't wait on one command can log in in two steps:\n  1. keenable login --non-interactive prints one line of JSON and exits:\n     {\"browser_url\": ..., \"verification_code\": ..., \"expires_in\": 600, \"interval\": 5,\n      \"next_step\": [\"keenable\", \"login\", \"--complete\", \"<DEVICE_CODE>\",\n                   \"--interval\", \"5\", \"--expires-at\", \"<UNIX_TIME>\"]}\n     Show the person browser_url and verification_code. Run next_step as argv\n     (not through a shell). The device code appears only there, never on stderr.\n  2. Run next_step: it waits for the approval until the code expires, saves the\n     key and prints {\"ok\":true}, plus org_id, key_id and label when the API sends them.\n  To keep the code out of the process list, replace it with - and pipe it in:
+    printf '%s\\n' \"$DEVICE_CODE\" | keenable login --complete - --interval 5 --expires-at ...
+  The device code is short-lived (expires_in seconds) and single-use: a code that\n  expired or was already used needs a new --non-interactive.\n  On failure, both steps print a JSON error ({\"error\", \"message\", \"hint\", ...}) on\n  stdout and a one-line summary on stderr. Exit codes: 1 expired, denied or invalid\n  code, or a local error; 7 network; 9 the login service keeps failing (the code\n  is still valid: run the same --complete again later). When the API refuses the\n  code request, --non-interactive exits like search and fetch: 3 auth, 4 rate\n  limited, 5 out of credits, 6 not found (e.g. a wrong KEENABLE_API_URL path),\n  8 invalid request, 9 server error.\n\nAfter login, run: keenable configure-mcp --all\n\nExamples:\n  keenable login                             Device flow (agent-friendly)\n  keenable login --non-interactive           Agent step 1: print the link and code as JSON\n  keenable login --complete <DEVICE_CODE>    Agent step 2 (run next_step): wait for approval, save the key\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                             Save a key from stdin (stays out of\n                                             the process list and shell history)\n  keenable login --api-key \"$KEY\"            Save API key directly (visible to other\n                                             processes; an empty key is refused, exit 1)\n  keenable login -v                          Show proxy, trusted CAs and full errors\n\nBehind a corporate proxy: set HTTPS_PROXY, and SSL_CERT_FILE to your company's CA bundle\nif it inspects TLS."
     )]
     Login {
         /// API key to save directly (skips browser login); `-` reads it from stdin
         #[arg(long = "api-key")]
         api_key: Option<String>,
+        /// Request a device code, print it as one line of JSON and exit (agent step 1)
+        #[arg(long = "non-interactive", conflicts_with_all = ["api_key", "complete"])]
+        non_interactive: bool,
+        /// Wait for approval of this device code and save the key (agent step 2); `-` reads the code from stdin
+        #[arg(
+            long = "complete",
+            value_name = "DEVICE_CODE",
+            conflicts_with = "api_key",
+            allow_hyphen_values = true
+        )]
+        complete: Option<String>,
+        /// Seconds between polls, from next_step (default 5)
+        #[arg(long, value_name = "SECS", requires = "complete")]
+        interval: Option<u64>,
+        /// When the device code expires, in Unix seconds, from next_step (default: wait 10 minutes)
+        #[arg(long = "expires-at", value_name = "UNIX_TIME", requires = "complete")]
+        expires_at: Option<u64>,
     },
 
     /// Show who the CLI calls the API as: account, key, balance
@@ -827,13 +846,16 @@ impl OutputArgs {
     }
 }
 
-/// The output mode of the agent-facing commands (search, fetch, monitors);
-/// None for the management commands, which always print human text.
+/// The output mode of the agent-facing commands (search, fetch, monitors,
+/// `status`, and the agent login steps); None for the management commands,
+/// which always print human text.
 fn tool_output(command: &Commands) -> Option<Output> {
     match command {
         // Text for people by default; --json is for scripts and agents.
         Commands::Status { json: true, .. } => Some(Output::Json),
         Commands::Status { .. } => Some(Output::Pretty),
+        // The agent login steps print one line of JSON for a program.
+        command if command.is_agent_login() => Some(Output::Json),
         _ => tool_output_args(command).map(|(name, args)| args.output(name)),
     }
 }
@@ -944,6 +966,21 @@ fn read_stdin_args(command: &mut Commands) {
     }
 }
 
+impl Commands {
+    /// `login --non-interactive` or `login --complete`: the agent login
+    /// steps, whose output is for a program.
+    fn is_agent_login(&self) -> bool {
+        matches!(
+            self,
+            Commands::Login {
+                non_interactive,
+                complete,
+                ..
+            } if *non_interactive || complete.is_some()
+        )
+    }
+}
+
 /// Fail fast on an invalid `KEENABLE_API_URL` before any command talks to
 /// the API. Agent-facing output (search/fetch/monitors without `-p`) also
 /// gets the error as YAML or JSON on stdout, like API errors; `output` is
@@ -1017,7 +1054,21 @@ async fn run(mut cli: Cli) {
         wants_update_check.then(|| tokio::spawn(async { update::check_for_update().await }));
 
     match cli.command {
-        Commands::Login { api_key } => {
+        Commands::Login {
+            non_interactive: true,
+            ..
+        } => {
+            commands::login::login_start().await;
+        }
+        Commands::Login {
+            complete: Some(device_code),
+            interval,
+            expires_at,
+            ..
+        } => {
+            commands::login::login_complete(&device_code, interval, expires_at).await;
+        }
+        Commands::Login { api_key, .. } => {
             commands::login::login(api_key.as_deref()).await;
         }
         Commands::Logout => {

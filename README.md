@@ -305,9 +305,12 @@ case $? in
 esac
 ```
 
-With an API key, each response's `usage.credits_remaining` is the
-organization's credits left after the request (an estimate that can lag a few
-seconds); `-p` shows it as `Credits left: N`.
+With an API key, each response's `usage.balance` is what the organization has
+left after the call, in US dollars (an estimate that can lag a few seconds).
+YAML output includes the `usage` object as sent, and `-p` prints the balance
+exactly as sent, as `Balance left: $399.996 (https://keenable.ai/console)`.
+A fetch of several URLs reports one `usage` for the whole call. Older servers
+send `usage.credits_remaining` instead, which `-p` shows as `Credits left: N`.
 
 ### API endpoint
 
@@ -328,10 +331,20 @@ keenable login                          # Device-code login (opens browser)
 printenv KEENABLE_API_KEY | keenable login --api-key -
                                         # Save a key from stdin (CI, servers)
 keenable login --api-key <KEY>          # Save API key directly
+keenable login --non-interactive        # Agents, step 1: print the link and code as JSON, exit
+keenable login --complete <DEVICE_CODE> # Agents, step 2: run next_step; waits for approval, saves the key
 keenable logout                         # Remove the key for the current API address
 keenable status                         # Account, key and balance at a glance (next release)
 keenable status --json                  # The same as compact JSON (scripts, agents; next release)
 ```
+
+Agents that can't keep one command running while a person approves can log in in two steps (next release). `keenable login --non-interactive` requests a device code, prints one line of JSON on stdout and exits without opening a browser:
+
+```json
+{"browser_url":"https://app.keenable.ai/link?code=ABCD-EFGH","verification_code":"ABCD-EFGH","expires_in":600,"interval":5,"next_step":["keenable","login","--complete","<DEVICE_CODE>","--interval","5","--expires-at","<UNIX_TIME>"]}
+```
+
+Show the person `browser_url` and `verification_code`, then run `next_step` as argv (not through a shell). The device code redeems the key once approved, so it is only in `next_step`, never on stderr. To keep it out of the process list, replace it in `next_step` with `-` and pipe it in: `printf '%s\n' "$DEVICE_CODE" | keenable login --complete - --interval 5 --expires-at <UNIX_TIME>`. `keenable login --complete <DEVICE_CODE>` polls every `--interval` seconds until `--expires-at` (without them: every 5 seconds, at most 10 minutes), saves the key like `keenable login` and prints `{"ok":true}`, plus the `org_id`, `key_id` and `label` of the new key when the API sends them (never the key itself). The device code is short-lived (`expires_in` seconds) and single-use. On failure, both steps print a JSON error with `error`, `message` and `hint` (plus `type`, `code`, `fix` and `docs_url` when the API sent them) on stdout and an `error: …` line on stderr, and exit 1 for an expired, denied or invalid code or a local error, 7 for a network error. `--complete` exits 9 when Keenable's login service keeps failing: the code is still valid, so run the same `--complete` again later. When the API refuses the code request, `--non-interactive` exits with the same codes as search and fetch: 3 authentication, 4 rate limited, 5 out of credits, 6 not found (for example a `KEENABLE_API_URL` with a wrong path), 8 invalid request, 9 server error. Plain `keenable login` still waits for the approval in one command; when stdin isn't a terminal, it points at the two-step flow on stderr.
 
 Prefer `--api-key -`: a key passed as an argument is visible to other processes on the machine and lands in shell history. The key is stored in `~/.keenable/config.json` (mode 0600, in a 0700 directory). `configure-mcp` also writes it into each configured client's MCP config; `logout` lists those clients, and `keenable reset --all` removes it from them.
 
