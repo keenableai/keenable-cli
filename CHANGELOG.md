@@ -10,6 +10,14 @@ that heading into the version number.
 
 ## Unreleased
 
+- `-p` prints the organization's balance in dollars, exactly as the API
+  sends it: `Balance left: $399.996 (https://keenable.ai/console)`, from the
+  response's `usage.balance`. Servers that send no balance still get
+  `Credits left: N`. Ready for the API's new usage object (one `usage` per
+  fetch call, string amounts, no `credits_remaining`): a single-URL `fetch`
+  then adds the call's `usage` to the page it prints (YAML, `--json` and
+  `-p`), and a fetch of several URLs shows the call's balance.
+
 ## 0.9.0 - 2026-11-29
 
 - New `keenable status`: the account, key and balance the CLI uses, at a
