@@ -84,7 +84,8 @@ pre\-approve `keenable search` and `keenable fetch` (allowed\-tools), so KEENABL
 It never writes or deletes through a link: a link inside a skill folder, or a folder that
 now resolves elsewhere than where it was installed, is left alone (\-\-force replaces links
 in a folder it replaces). Every skill file it owns (writes, or takes over with \-\-force) is recorded in
-~/.keenable/config.json and logged in ~/.keenable/changes.jsonl; \-\-remove deletes those files.
+~/.keenable/config.json, and each file it changes is logged in ~/.keenable/changes.jsonl;
+\-\-remove deletes the recorded files.
 
 Examples:
   keenable setup skills                         Every detected agent, user level

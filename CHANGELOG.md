@@ -33,7 +33,8 @@ that heading into the version number.
   or inside a skill folder (a linked skills folder, such as
   `~/.claude/skills`, is followed, and the plan shows where it leads),
   records each skill file it owns (writes, or takes over with `--force`) in
-  `~/.keenable/config.json` and logs it in `changes.jsonl`, and
+  `~/.keenable/config.json`, logs each file it changes in `changes.jsonl`,
+  and
   `--remove` deletes exactly those files. After `keenable update`, run the
   same install command again (same `--agent` / `--project`) to update the
   skills. `keenable setup` shows whether each agent
