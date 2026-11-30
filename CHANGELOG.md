@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.10.0 - 2026-11-30
+
 - `-p` prints the organization's balance in dollars, exactly as the API
   sends it: `Balance left: $399.996 (https://keenable.ai/console)`, from the
   response's `usage.balance`. Servers that send no balance still get
