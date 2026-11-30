@@ -16,7 +16,7 @@ that heading into the version number.
   prompt names them. `reset --codex` puts back the value it replaced.
 - New `configure-mcp --keep-builtin-search` leaves every client's built-in
   web tools on: Claude Code's WebSearch and WebFetch, OpenCode's websearch
-  and webfetch, and Codex's web search.
+  and Codex's web search.
 - The Cursor hint names the current settings path, Cursor Settings → Agents
   → Context and Tools.
 
