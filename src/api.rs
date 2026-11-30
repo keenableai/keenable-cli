@@ -243,21 +243,20 @@ impl ApiError {
         Value::Object(map)
     }
 
-    /// The structured error agents get (`to_yaml_value`), plus `hint` when
-    /// there is one.
-    pub fn to_value_with_hint(&self, hint: Option<String>) -> Value {
-        let mut val = self.to_yaml_value();
-        if let Some(hint) = hint {
-            val["hint"] = Value::String(hint);
-        }
-        val
-    }
-
     /// The machine-output error object: `to_yaml_value` plus the next step
     /// (`hint`) and, where adding credits or getting a key is the fix,
     /// `billing_url`. YAML and JSON carry the same keys, in this order.
     pub fn to_machine_value(&self, authenticated: bool) -> Value {
-        let mut val = self.to_value_with_hint(self.hint(authenticated));
+        self.to_machine_value_with_hint(authenticated, self.hint(authenticated))
+    }
+
+    /// `to_machine_value` with the caller's own `hint` (the agent login
+    /// steps name their own next step).
+    pub fn to_machine_value_with_hint(&self, authenticated: bool, hint: Option<String>) -> Value {
+        let mut val = self.to_yaml_value();
+        if let Some(hint) = hint {
+            val["hint"] = Value::String(hint);
+        }
         if let Some(url) = self.billing_url(authenticated) {
             val["billing_url"] = Value::String(url);
         }
@@ -733,27 +732,18 @@ pub fn api_base() -> &'static str {
     }
 }
 
-/// An invalid `KEENABLE_API_URL` as an error, and the hint with the fix.
-pub fn invalid_api_base_error(msg: &str) -> (ApiError, String) {
-    let err = ApiError {
-        error: format!("Invalid {API_URL_ENV}"),
-        message: Some(msg.to_string()),
-        ..Default::default()
-    };
-    (
-        err,
-        format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}."),
-    )
-}
-
 /// Report an invalid `KEENABLE_API_URL` with the fix and exit 1: as a
 /// structured YAML or JSON error on stdout for machine output (agent-facing
 /// commands without `-p`), otherwise as human text on stderr.
 /// `output` is the tool command's mode; None prints human text.
 pub fn exit_invalid_api_base(msg: &str, output: Option<crate::output::Output>) -> ! {
-    let (err, hint) = invalid_api_base_error(msg);
+    let hint = format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}.");
     if let Some(output) = output.filter(|o| o.is_machine()) {
-        let out = err.to_value_with_hint(Some(hint));
+        let out = serde_json::json!({
+            "error": format!("Invalid {API_URL_ENV}"),
+            "message": msg,
+            "hint": hint,
+        });
         // Like API errors in YAML and JSON mode: the structured error on
         // stdout and a one-line summary on stderr.
         crate::output::print_machine(&out, output);
@@ -779,15 +769,8 @@ pub fn api_url_at(base: &str, path: &str) -> String {
 /// `Result` small as ApiError grows.
 pub async fn handle_response(resp: reqwest::Response) -> Result<Value, Box<ApiError>> {
     let status = resp.status();
-    let request_id = resp
-        .headers()
-        .get("x-request-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
-
     if status.is_success() {
+        let request_id = request_id(&resp);
         return resp.json::<Value>().await.map_err(|e| {
             Box::new(ApiError {
                 status: status.as_u16(),
@@ -798,7 +781,26 @@ pub async fn handle_response(resp: reqwest::Response) -> Result<Value, Box<ApiEr
             })
         });
     }
+    Err(Box::new(error_response(resp).await.0))
+}
 
+/// The API's `X-Request-Id`, for support.
+fn request_id(resp: &reqwest::Response) -> Option<String> {
+    resp.headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+/// The error a non-2xx response carries: the body's `error`, `message`,
+/// v1 fields and retry time, plus `X-Request-Id` (`request_id`) and, on a
+/// 429, `X-RateLimit-Reset`. Also returns the body when it was JSON, for
+/// callers that read more of it.
+pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>, String) {
+    let status = resp.status();
+    let request_id = request_id(&resp);
     // The API sends X-RateLimit-* on other statuses too (e.g. 400s); it is
     // only a retry time on a 429.
     let rate_limit_reset = resp
@@ -851,7 +853,11 @@ pub async fn handle_response(resp: reqwest::Response) -> Result<Value, Box<ApiEr
         request_id,
         ..Default::default()
     };
-    Err(Box::new(err.with_v1_fields_opt(body_json.as_ref())))
+    (
+        err.with_v1_fields_opt(body_json.as_ref()),
+        body_json,
+        body_text,
+    )
 }
 
 #[cfg(test)]

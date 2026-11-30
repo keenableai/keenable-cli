@@ -108,9 +108,14 @@ async fn serve(
         route,
         body: serde_json::from_slice(&raw).ok(),
     });
-    let payload = payload.to_string();
+    // A JSON string is sent as a plain-text body, to stand for a server that
+    // answers without JSON.
+    let (payload, kind) = match payload.as_str() {
+        Some(text) => (text.to_string(), "text/plain"),
+        None => (payload.to_string(), "application/json"),
+    };
     let response = format!(
-        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
+        "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
         payload.len()
     );
     stream.get_mut().write_all(response.as_bytes()).await?;
@@ -411,10 +416,9 @@ async fn a_failed_code_request_shows_the_servers_reason() {
         stderr.contains("Failed to start login: HTTP 503"),
         "{stderr}"
     );
-    assert!(
-        stderr.contains("Login is paused. Try again later."),
-        "{stderr}"
-    );
+    assert!(stderr.contains("Login is paused."), "{stderr}");
+    assert!(stderr.contains("Try again later."), "{stderr}");
+    assert_eq!(stderr.matches("Try again later.").count(), 1, "{stderr}");
 }
 
 #[tokio::test]
@@ -511,10 +515,17 @@ fn json_line(out: &Output) -> Value {
     serde_json::from_str(stdout.trim_end()).unwrap_or_else(|e| panic!("{e}: {stdout:?}"))
 }
 
-/// A base nothing listens on.
-fn dead_base() -> String {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
+/// A base that never answers HTTP: it accepts and drops every connection.
+/// The port stays bound, so no other test's stub can answer in its place.
+async fn dead_base() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    base
 }
 
 fn agent_code(complete: Option<&str>) -> (u16, Value) {
@@ -545,15 +556,35 @@ async fn non_interactive_prints_the_handshake_and_exits_without_polling() {
     assert_eq!(v["verification_code"], "ABCD-EFGH");
     assert_eq!(v["expires_in"], 600);
     assert_eq!(v["interval"], 5);
+    let next_step = v["next_step"].as_array().unwrap();
     assert_eq!(
-        v["next_step"],
-        json!(["keenable", "login", "--complete", "dev_123"])
+        next_step[..6],
+        json!([
+            "keenable",
+            "login",
+            "--complete",
+            "dev_123",
+            "--interval",
+            "5"
+        ])
+        .as_array()
+        .unwrap()[..]
     );
-    let stderr = text(&out.stderr);
+    assert_eq!(next_step[6], "--expires-at");
+    let expires_at: u64 = next_step[7].as_str().unwrap().parse().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     assert!(
-        stderr.contains("keenable login --complete dev_123"),
-        "{stderr}"
+        (now + 590..=now + 600).contains(&expires_at),
+        "{expires_at}"
     );
+    // The device code redeems the key: only in next_step, never on stderr.
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("enter code ABCD-EFGH"), "{stderr}");
+    assert!(stderr.contains("next_step"), "{stderr}");
+    assert!(!stderr.contains("dev_123"), "{stderr}");
 
     // One code request, no polling, nothing saved.
     assert_eq!(stub.seen(CODE).len(), 1);
@@ -577,9 +608,12 @@ async fn keenable_non_interactive_makes_plain_login_print_the_handshake() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let v = json_line(&out);
     assert_eq!(v["verification_code"], "ABCD-EFGH");
+    // The same handshake as --non-interactive (its shape is tested there).
     assert_eq!(
-        v["next_step"],
+        v["next_step"].as_array().unwrap()[..4],
         json!(["keenable", "login", "--complete", "dev_123"])
+            .as_array()
+            .unwrap()[..]
     );
 
     // Step 1 only: one code request, no polling, nothing saved.
@@ -653,10 +687,74 @@ async fn non_interactive_reports_a_refused_code_request_as_json() {
 }
 
 #[tokio::test]
+async fn non_interactive_keeps_the_fix_out_of_the_message() {
+    let body = json!({
+        "error": "Service unavailable",
+        "type": "api_error",
+        "error_description": "Login is paused.",
+        "fix": "Try again later.",
+    });
+    let stub = Stub::start(vec![(CODE, vec![(503, body)])]).await;
+    let home = Home::new("agent-fix-once");
+
+    let out = keenable(&home, &stub.base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(9), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert_eq!(v["message"], "Login is paused.", "{v}");
+    assert_eq!(v["fix"], "Try again later.", "{v}");
+}
+
+#[tokio::test]
+async fn a_plain_text_refusal_keeps_its_reason() {
+    let stub = Stub::start(vec![(
+        CODE,
+        vec![(403, json!("Logins from this network are blocked.\n"))],
+    )])
+    .await;
+    let home = Home::new("agent-plain-text");
+    let out = keenable(&home, &stub.base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert_eq!(v["error"], "HTTP 403 Forbidden", "{v}");
+    assert_eq!(v["message"], "Logins from this network are blocked.", "{v}");
+
+    let home = Home::new("plain-text");
+    let out = keenable(&home, &stub.base, &["login"], "").await;
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("Logins from this network are blocked."),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+async fn a_json_refusal_with_only_a_detail_keeps_its_reason() {
+    let stub = Stub::start(vec![(
+        CODE,
+        vec![(
+            403,
+            json!({"detail": "Logins from this network are blocked."}),
+        )],
+    )])
+    .await;
+    let home = Home::new("agent-detail");
+    let out = keenable(&home, &stub.base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert_eq!(v["message"], "Logins from this network are blocked.", "{v}");
+}
+
+#[tokio::test]
 async fn non_interactive_network_failure_exits_7() {
     let home = Home::new("agent-net");
 
-    let out = keenable(&home, &dead_base(), &["login", "--non-interactive"], "").await;
+    let out = keenable(
+        &home,
+        &dead_base().await,
+        &["login", "--non-interactive"],
+        "",
+    )
+    .await;
     assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
     let v = json_line(&out);
     assert_eq!(v["error"], "Request failed");
@@ -800,7 +898,13 @@ async fn complete_gives_up_on_a_dead_network_with_exit_7() {
     let home = Home::new("agent-complete-net");
 
     let started = std::time::Instant::now();
-    let out = keenable(&home, &dead_base(), &["login", "--complete", "dev_123"], "").await;
+    let out = keenable(
+        &home,
+        &dead_base().await,
+        &["login", "--complete", "dev_123"],
+        "",
+    )
+    .await;
     assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
     // A few polls, not the code's whole 10-minute lifetime.
     assert!(started.elapsed() < std::time::Duration::from_secs(60));
@@ -831,4 +935,205 @@ async fn complete_keeps_the_code_when_the_login_service_keeps_failing() {
     assert!(home.config().get("api_keys").is_none());
     // A few retries, then it gives up.
     assert_eq!(stub.seen(TOKEN).len(), 4);
+}
+
+#[tokio::test]
+async fn non_interactive_keeps_the_error_contract_of_search_and_fetch() {
+    // An older server: no v1 type, only the legacy error text, which makes
+    // it an authentication error (exit 3), not an invalid request (8).
+    let legacy = (
+        400,
+        json!({"error": "Authentication failed", "message": "Bad client"}),
+    );
+    let stub = Stub::start(vec![(CODE, vec![legacy])]).await;
+    let home = Home::new("agent-legacy-auth");
+    let out = keenable(&home, &stub.base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert_eq!(v["error"], "Authentication failed");
+    assert_eq!(v["message"], "Bad client");
+
+    // A 429's retry time reaches the agent.
+    let limited = (
+        429,
+        json!({"error": "Too many requests", "type": "rate_limit_error", "retry_after_seconds": 12}),
+    );
+    let stub = Stub::start(vec![(CODE, vec![limited])]).await;
+    let out = keenable(&home, &stub.base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert_eq!(v["retry_after"], 12);
+    // A keyless 429 names where to get a key, as search's errors do.
+    assert_eq!(v["billing_url"], "https://keenable.ai/console");
+}
+
+#[tokio::test]
+async fn complete_counts_server_errors_without_a_json_error() {
+    // A gateway's page, not the API's JSON error: the body has no `error`.
+    let gateway = (502, json!("<html>Bad gateway</html>"));
+    let stub = Stub::start(vec![(TOKEN, vec![gateway])]).await;
+    let home = Home::new("agent-complete-502");
+
+    let out = keenable(&home, &stub.base, &["login", "--complete", "dev_123"], "").await;
+    assert_eq!(out.status.code(), Some(9), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert!(v["message"].as_str().unwrap().contains("HTTP 502"), "{v}");
+    assert!(
+        v["hint"]
+            .as_str()
+            .unwrap()
+            .contains("same keenable login --complete"),
+        "{v}"
+    );
+    assert_eq!(stub.seen(TOKEN).len(), 4);
+}
+
+#[tokio::test]
+async fn complete_stops_at_the_expiry_from_next_step() {
+    let stub = Stub::start(vec![]).await;
+    let home = Home::new("agent-complete-expired-at");
+
+    let args = [
+        "login",
+        "--complete",
+        "dev_123",
+        "--interval",
+        "5",
+        "--expires-at",
+        "1",
+    ];
+    let out = keenable(&home, &stub.base, &args, "").await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert_eq!(v["message"], "No approval before the device code expired.");
+    assert!(
+        v["hint"].as_str().unwrap().contains("--non-interactive"),
+        "{v}"
+    );
+    assert!(stub.seen(TOKEN).is_empty());
+}
+
+#[tokio::test]
+async fn complete_takes_a_device_code_that_starts_with_a_hyphen() {
+    let approved = json!({"api_key": "keen_agent"});
+    let stub = Stub::start(vec![(TOKEN, vec![(200, approved)])]).await;
+    let home = Home::new("agent-complete-hyphen");
+
+    let out = keenable(&home, &stub.base, &["login", "--complete", "-abc123"], "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        stub.seen(TOKEN)[0].body.as_ref().unwrap()["device_code"],
+        "-abc123"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn complete_refuses_before_polling_when_the_config_dir_cannot_be_written() {
+    // config.json links into /proc: it reads as missing (an empty config),
+    // but nothing can be created there, not even by root.
+    let stub = Stub::start(vec![(TOKEN, vec![approved()])]).await;
+    let home = Home::new("agent-readonly");
+    std::os::unix::fs::symlink(
+        "/proc/keenable-config.json",
+        home.0.join(".keenable/config.json"),
+    )
+    .unwrap();
+
+    let out = keenable(&home, &stub.base, &["login", "--complete", "dev_123"], "").await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert!(
+        v["message"].as_str().unwrap().contains("Failed to write"),
+        "{v}"
+    );
+    assert!(v["hint"].as_str().unwrap().contains("writable"), "{v}");
+    assert!(stub.seen(TOKEN).is_empty());
+}
+
+#[tokio::test]
+async fn complete_reads_the_device_code_from_stdin() {
+    let approved = json!({"api_key": "keen_agent"});
+    let stub = Stub::start(vec![(TOKEN, vec![(200, approved)])]).await;
+    let home = Home::new("agent-complete-stdin");
+
+    let out = keenable(
+        &home,
+        &stub.base,
+        &["login", "--complete", "-"],
+        "\n dev_piped \n",
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        stub.seen(TOKEN)[0].body.as_ref().unwrap()["device_code"],
+        "dev_piped"
+    );
+
+    // Nothing on stdin: a JSON error, no request.
+    let stub = Stub::start(vec![]).await;
+    let out = keenable(&home, &stub.base, &["login", "--complete", "-"], "").await;
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_line(&out)["message"], "No device code on stdin");
+    assert!(stub.seen(TOKEN).is_empty());
+}
+
+#[tokio::test]
+async fn complete_masks_the_key_and_keeps_one_line_when_the_server_echoes_it() {
+    let key = "keen_abcdefghijklmnopwxyz";
+    let approved = json!({"api_key": key, "key_id": key, "label": format!("cli\u{2028}{key}")});
+    let stub = Stub::start(vec![(TOKEN, vec![(200, approved)])]).await;
+    let home = Home::new("agent-complete-echo");
+
+    let out = keenable(&home, &stub.base, &["login", "--complete", "dev_123"], "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains(key), "{stdout}");
+    // U+2028 is escaped, so the JSON stays one line for any reader.
+    assert!(!stdout.contains('\u{2028}'), "{stdout:?}");
+    assert_eq!(json_line(&out)["key_id"], "keen_…wxyz");
+    assert_eq!(home.saved_key(&stub.base).as_deref(), Some(key));
+}
+
+#[tokio::test]
+async fn complete_takes_the_largest_expiry_and_interval_without_panicking() {
+    let stub = Stub::start(vec![(TOKEN, vec![approved()])]).await;
+    let home = Home::new("agent-complete-max");
+    let max = u64::MAX.to_string();
+
+    let args = [
+        "login",
+        "--complete",
+        "dev_123",
+        "--interval",
+        &max,
+        "--expires-at",
+        &max,
+    ];
+    let out = keenable(&home, &stub.base, &args, "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(json_line(&out)["ok"], true);
+}
+
+#[tokio::test]
+async fn complete_counts_a_body_that_never_arrives_as_a_network_error() {
+    // Headers, then the connection drops before the promised body.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{")
+                .await;
+            drop(stream);
+        }
+    });
+    let home = Home::new("agent-complete-cutoff");
+
+    let out = keenable(&home, &base, &["login", "--complete", "dev_123"], "").await;
+    assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
+    assert!(json_line(&out)["hint"].is_string());
+    assert!(home.config().get("api_keys").is_none());
 }
