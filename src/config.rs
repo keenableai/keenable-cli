@@ -680,6 +680,106 @@ pub fn remove_managed_allow_removal(path: &Path) {
     });
 }
 
+// Skill folders `keenable setup skills` wrote: `managed_skills: [{"dir",
+// "real", "files"}]`. `dir` is the folder as planned, `real` the same folder
+// with every link resolved at install time (removal refuses to act when it
+// resolves elsewhere now), and `files` the relative paths it wrote there.
+
+/// One `managed_skills` entry, as stored (unvalidated: `setup` checks it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillRecord {
+    pub dir: PathBuf,
+    pub real: Option<PathBuf>,
+    pub files: Vec<String>,
+}
+
+/// The `managed_skills` records. A config that can't be read or parsed is
+/// an error, not "nothing installed": removal must never report success
+/// for skills it can't see. An entry that isn't an object with a string
+/// `dir` and a string-array `files` comes back with `dir` empty, so the
+/// caller refuses it rather than skipping it silently.
+pub fn managed_skills_checked() -> Result<Vec<SkillRecord>, (PathBuf, String)> {
+    let config = read_config_checked()?;
+    match config.get("managed_skills") {
+        Some(v) if !v.is_array() => Err((
+            config_file(),
+            "its managed_skills is not a list".to_string(),
+        )),
+        v => Ok(skill_records_of(v)),
+    }
+}
+
+fn skill_records_of(record: Option<&Value>) -> Vec<SkillRecord> {
+    let Some(arr) = record.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .map(|e| {
+            let files = e.get("files").and_then(Value::as_array);
+            let all_strings = files.is_some_and(|f| f.iter().all(Value::is_string));
+            match (e["dir"].as_str(), all_strings) {
+                (Some(dir), true) => SkillRecord {
+                    dir: PathBuf::from(dir),
+                    real: e["real"].as_str().map(PathBuf::from),
+                    files: string_array(e.get("files")).unwrap_or_default(),
+                },
+                _ => SkillRecord {
+                    dir: PathBuf::new(),
+                    real: None,
+                    files: Vec::new(),
+                },
+            }
+        })
+        .collect()
+}
+
+/// Replace the record for `record.dir` (`files` empty: forget it).
+pub fn set_skill_record(record: &SkillRecord) {
+    update_config(|map| {
+        // Never replace a value that isn't a list (callers check first with
+        // managed_skills_checked, which refuses it).
+        if map.get("managed_skills").is_some_and(|v| !v.is_array()) {
+            return;
+        }
+        let mut all = skill_records_of(map.get("managed_skills"));
+        all.retain(|r| r.dir != record.dir);
+        if !record.files.is_empty() {
+            all.push(record.clone());
+        }
+        if all.is_empty() {
+            map.remove("managed_skills");
+            return;
+        }
+        let list: Vec<Value> = all
+            .iter()
+            .map(|r| {
+                let mut e = serde_json::json!({"dir": r.dir.display().to_string()});
+                if let Some(real) = &r.real {
+                    e["real"] = Value::from(real.display().to_string());
+                }
+                e["files"] = Value::from(r.files.clone());
+                e
+            })
+            .collect();
+        map.insert("managed_skills".into(), Value::from(list));
+    });
+}
+
+/// An exclusive lock on `setup.lock`, held while `setup skills` re-checks
+/// its plan and applies it, so two runs never interleave. None when the
+/// lock can't be taken (the caller refuses to go ahead).
+pub fn lock_setup() -> Option<fs::File> {
+    ensure_private_config_dir().ok()?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(config_dir().join("setup.lock"))
+        .ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
 // Clients configured with `configure-mcp --keep-builtin-tools`, by flag:
 // their built-in search tools staying on is a choice, not an issue.
 

@@ -1,0 +1,56 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-setup-mcp 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-setup\-mcp \- Configure Keenable MCP in your AI clients (same as `keenable configure\-mcp`)
+.SH SYNOPSIS
+\fBkeenable setup mcp\fR [\fB\-\-all\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-verify\fR] [\fB\-\-keep\-builtin\-tools\fR] [\fB\-\-claude\-code\fR] [\fB\-\-cursor\fR] [\fB\-\-devin\fR] [\fB\-\-windsurf\fR] [\fB\-\-codex\fR] [\fB\-\-opencode\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+.SH DESCRIPTION
+Configure Keenable MCP in your AI clients (same as `keenable configure\-mcp`)
+.SH OPTIONS
+.TP
+\fB\-\-all\fR
+Configure all detected clients
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Skip the confirmation prompt (for CI and non\-interactive use; KEENABLE_YES=1 does the same)
+.TP
+\fB\-\-verify\fR
+After configuring, run one search against the production API to check it works
+.TP
+\fB\-\-keep\-builtin\-tools\fR
+Add Keenable but leave the built\-in search tools on: don\*(Aqt deny WebSearch/WebFetch (Claude Code) or websearch (OpenCode), and don\*(Aqt touch any allow list
+.TP
+\fB\-\-claude\-code\fR
+Configure Claude Code
+.TP
+\fB\-\-cursor\fR
+Configure Cursor
+.TP
+\fB\-\-devin\fR
+Configure Devin Desktop (~/.config/devin/mcp_config.json)
+.TP
+\fB\-\-windsurf\fR
+Configure Windsurf (legacy ~/.codeium/windsurf/mcp_config.json)
+.TP
+\fB\-\-codex\fR
+Configure Codex
+.TP
+\fB\-\-opencode\fR
+Configure OpenCode
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH EXTRA
+.nf
+The same command as `keenable configure\-mcp`, with the same flags; see
+`keenable configure\-mcp \-\-help`.
+
+Examples:
+  keenable setup mcp                  Show status of all detected clients
+  keenable setup mcp \-\-all            Configure all detected clients
+  keenable setup mcp \-\-cursor \-\-yes   Configure Cursor without confirmation
+.fi

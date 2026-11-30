@@ -1,0 +1,96 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-setup-skills 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-setup\-skills \- Install the Keenable agent skills (keenable, keenable\-search, keenable\-fetch, research, docs lookup)
+.SH SYNOPSIS
+\fBkeenable setup skills\fR [\fB\-\-agent\fR <\fIAGENT\fR>]... [\fB\-\-project\fR] [\fB\-\-dry\-run\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-remove\fR] [\fB\-\-force\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+.SH DESCRIPTION
+Install the Keenable agent skills (keenable, keenable\-search, keenable\-fetch, research, docs lookup)
+.SH OPTIONS
+.TP
+\fB\-\-agent\fR \fI<AGENT>\fR
+Only these agents (comma list or repeatable); default: every detected agent
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+claude\-code
+.IP \(bu 2
+codex
+.IP \(bu 2
+cursor
+.IP \(bu 2
+gemini
+.IP \(bu 2
+opencode
+.IP \(bu 2
+windsurf
+.IP \(bu 2
+devin
+.IP \(bu 2
+copilot
+.RE
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-\-project\fR
+Install into the current project instead of the user\-level directories
+.TP
+\fB\-\-dry\-run\fR
+List what would change and change nothing
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Skip the confirmation prompt (for CI and non\-interactive use; KEENABLE_YES=1 does the same)
+.TP
+\fB\-\-remove\fR
+Remove the skills this command installed (only the files it wrote)
+.TP
+\fB\-\-force\fR
+Replace skill folders that exist but were not installed by this command
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH EXTRA
+.nf
+Writes each skill (a folder with SKILL.md) into the skills directory of the selected
+agents. Without \-\-agent, every detected agent; without \-\-project, the user\-level directory:
+
+  Agent        \-\-agent       User level (default)          \-\-project
+  Claude Code  claude\-code   ~/.claude/skills              .claude/skills
+  Codex        codex         ~/.agents/skills              .agents/skills
+  Cursor       cursor        ~/.cursor/skills              .agents/skills
+  Gemini CLI   gemini        ~/.gemini/skills              .agents/skills
+  OpenCode     opencode      ~/.config/opencode/skills     .agents/skills
+  Windsurf     windsurf      ~/.codeium/windsurf/skills    .windsurf/skills
+  Devin        devin         ~/.config/devin/skills        .devin/skills
+  Copilot      copilot       ~/.copilot/skills             .agents/skills
+
+CLAUDE_CONFIG_DIR moves Claude Code\*(Aqs folder, XDG_CONFIG_HOME OpenCode\*(Aqs and Devin\*(Aqs (~/.config).
+
+Before changing anything it lists every folder it writes. A skill folder that exists but was
+not installed by this command (for example by `npx skills add`) is left alone unless \-\-force.
+Run it again after `keenable update` to update the skills; up\-to\-date skills are not rewritten.
+
+Without a terminal on stdin it needs \-\-yes or KEENABLE_YES=1. Run inside Claude Code
+(CLAUDECODE=1), installing into Claude Code needs \-\-yes on the command line: the skills
+pre\-approve `keenable search` and `keenable fetch` (allowed\-tools), so KEENABLE_YES doesn\*(Aqt count.
+
+It never writes or deletes through a link: a link inside a skill folder, or a folder that
+now resolves elsewhere than where it was installed, is left alone (\-\-force replaces links
+in a folder it replaces). Every file it writes is recorded in ~/.keenable/config.json and
+logged in ~/.keenable/changes.jsonl. \-\-remove deletes exactly the files it wrote.
+
+Examples:
+  keenable setup skills                         Every detected agent, user level
+  keenable setup skills \-\-agent claude\-code     Claude Code only
+  keenable setup skills \-\-project \-\-agent codex This project\*(Aqs .agents/skills
+  keenable setup skills \-\-dry\-run               Show the plan only
+  keenable setup skills \-\-yes                   No prompt (CI; agents: ask the user first)
+  keenable setup skills \-\-remove \-\-yes          Remove what it installed
+
+After installing, start a new agent session so it loads the skills.
+.fi

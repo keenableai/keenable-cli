@@ -20,6 +20,9 @@ pub enum Topic {
     /// keenable configure-mcp / reset
     #[value(alias = "configure-mcp", alias = "reset")]
     Mcp,
+    /// keenable setup skills: agent skills for coding agents
+    #[value(alias = "setup")]
+    Skills,
     /// keenable search
     Search,
     /// keenable fetch
@@ -59,6 +62,7 @@ impl Topic {
             Topic::Install => "/cli#installation",
             Topic::Login => "/cli#authentication",
             Topic::Mcp => "/cli#mcp-setup",
+            Topic::Skills => "/cli#agent-skills",
             Topic::Search => "/cli#search",
             Topic::Fetch => "/cli#fetch",
             Topic::Monitors => "/cli#monitors",

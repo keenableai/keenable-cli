@@ -34,6 +34,9 @@ Remove stored credentials and API key
 keenable\-configure\-mcp(1)
 Configure Keenable MCP in your AI clients
 .TP
+keenable\-setup(1)
+Install Keenable agent skills and MCP in your coding agents
+.TP
 keenable\-reset(1)
 Remove Keenable MCP from your AI clients and restore defaults
 .TP
@@ -71,13 +74,14 @@ Get started:
   printenv KEENABLE_API_KEY | keenable login \-\-api\-key \-
                                            Save an API key (CI, servers)
   keenable configure\-mcp \-\-all             Configure Keenable MCP in all detected clients
+  keenable setup skills                    Install the agent skills in detected coding agents
   keenable monitors create "topic" \-\-every 1d   Watch the web for news (needs login)
   keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish
   keenable docs [topic]                    Open the docs (e.g. keenable docs errors invalid_api_key)
 
 Environment (headless agents, CI):
   KEENABLE_API_KEY              API key for search, fetch and monitors (overrides the saved key)
-  KEENABLE_YES=1                Act as \-\-yes for configure\-mcp and reset (not monitors delete)
+  KEENABLE_YES=1                Act as \-\-yes for configure\-mcp, reset and setup skills (not monitors delete)
   KEENABLE_NON_INTERACTIVE=1    Make `keenable login` run as `keenable login \-\-non\-interactive`
 
 Network:

@@ -761,7 +761,7 @@ fn claude_permissions_need_change(main: &Path) -> bool {
 const PLAN_MAX_FILES: usize = 10;
 
 /// A path under the home directory as `~/…`.
-fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     match config::home_dir().and_then(|h| path.strip_prefix(&h).ok().map(Path::to_path_buf)) {
         // Slash-separated on every platform, so the plan reads the same on
         // Windows (and tests can match it).
@@ -1440,7 +1440,7 @@ const CLAUDE_CODE_ENV: &str = "CLAUDECODE";
 
 /// Running inside Claude Code: `CLAUDECODE` set to a non-empty value other
 /// than `0` (Claude Code sets `1`).
-fn inside_claude_code() -> bool {
+pub(crate) fn inside_claude_code() -> bool {
     std::env::var(CLAUDE_CODE_ENV).is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0")
 }
 

@@ -25,6 +25,11 @@ import pytest
 import yaml
 
 BIN = os.environ.get("KEENABLE_BIN", "keenable")
+# A path with a directory part (./target/release/keenable) is made absolute, so a
+# test that runs the binary in another working directory still finds it; a bare
+# name stays a PATH lookup.
+if os.sep in BIN or (os.altsep and os.altsep in BIN):
+    BIN = os.path.abspath(BIN)
 API_KEY = os.environ.get("KEENABLE_API_KEY", "")
 
 # Seeds basic_search
@@ -126,6 +131,7 @@ class Runner:
         timeout: int = 90,
         env: dict | None = None,
         input: str | None = None,
+        cwd: str | None = None,
     ) -> Result:
         cmd = [self.bin, *args]
         if key:
@@ -165,7 +171,7 @@ class Runner:
             # by mistake (e.g. a configure/reset run that forgot --yes) must
             # fail fast on a non-terminal rather than hang the suite.
             input=input, stdin=subprocess.DEVNULL if input is None else None,
-            env=env, timeout=timeout,
+            env=env, timeout=timeout, cwd=cwd,
         ))
 
 
