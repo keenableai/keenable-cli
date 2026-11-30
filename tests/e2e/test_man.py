@@ -21,6 +21,8 @@ SUBCOMMAND_PAGES = (
     "keenable-config-set.1",
     "keenable-completion.1",
     "keenable-status.1",
+    "keenable-docs.1",
+    "keenable-doctor.1",
 )
 
 

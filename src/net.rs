@@ -251,6 +251,26 @@ fn roots() -> Result<&'static Roots, CertFileError> {
     ROOTS.get_or_init(load_roots).as_ref().map_err(Clone::clone)
 }
 
+/// Where the trusted CAs come from and any non-fatal load problems, as
+/// `--verbose` reports them; an unusable `SSL_CERT_FILE` is the error.
+/// Loads the OS store (once per process).
+pub fn trust_summary() -> Result<(Vec<String>, Vec<String>), CertFileError> {
+    let roots = roots()?;
+    Ok((roots.sources.clone(), roots.warnings.clone()))
+}
+
+/// `SSL_CERT_DIR` entries that are not readable directories: the OS store
+/// is skipped when the variable is set, so a typo leaves only the bundled
+/// roots (and `SSL_CERT_FILE`).
+pub fn unusable_cert_dirs() -> Vec<PathBuf> {
+    let Some(dirs) = std::env::var_os("SSL_CERT_DIR") else {
+        return Vec::new();
+    };
+    std::env::split_paths(&dirs)
+        .filter(|dir| !dir.as_os_str().is_empty() && std::fs::read_dir(dir).is_err())
+        .collect()
+}
+
 /// A reqwest builder for the Keenable API that trusts the bundled roots plus
 /// the OS store and SSL_CERT_FILE / SSL_CERT_DIR. Proxy env vars are honored
 /// by reqwest itself.
@@ -355,7 +375,7 @@ pub fn proxy_for_api() -> Option<ProxyInfo> {
 pub fn proxy_for(url: &str) -> Option<ProxyInfo> {
     let uri: http::Uri = url.parse().ok()?;
     let intercept = hyper_util::client::proxy::matcher::Matcher::from_system().intercept(&uri)?;
-    let source = proxy_env_source(|n| std::env::var(n).ok())
+    let source = proxy_env_source(is_https(&uri), |n| std::env::var(n).ok())
         .unwrap_or("system proxy settings")
         .to_string();
     Some(ProxyInfo {
@@ -364,17 +384,50 @@ pub fn proxy_for(url: &str) -> Option<ProxyInfo> {
     })
 }
 
-/// The env var the HTTPS proxy comes from, using hyper-util's selection: the
-/// first *present* of HTTPS_PROXY/https_proxy, used only if it parses as a
-/// URI, else the first present of ALL_PROXY/all_proxy under the same rule.
-/// None means no env proxy (reqwest then falls back to the OS settings).
-fn proxy_env_source(get: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
-    let usable = |names: [&'static str; 2]| {
+fn is_https(uri: &http::Uri) -> bool {
+    uri.scheme_str() != Some("http")
+}
+
+/// The env var the proxy for an https (or, `https` false, http) URL comes
+/// from, using hyper-util's selection: the first *present* of
+/// HTTPS_PROXY/https_proxy (HTTP_PROXY/http_proxy), used only if it parses
+/// as a URI, else the first present of ALL_PROXY/all_proxy under the same
+/// rule. None means no env proxy (reqwest then falls back to the OS
+/// settings).
+fn proxy_env_source(https: bool, get: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+    proxy_env_vars(https).into_iter().find_map(|names| {
         let name = names.into_iter().find(|n| get(n).is_some())?;
-        let value = get(name)?;
-        (!value.trim().is_empty() && value.parse::<http::Uri>().is_ok()).then_some(name)
+        proxy_value_usable(&get(name)?).then_some(name)
+    })
+}
+
+/// The proxy env vars hyper-util reads for an https (or http) URL, in
+/// lookup order.
+fn proxy_env_vars(https: bool) -> [[&'static str; 2]; 2] {
+    let scheme = if https {
+        ["HTTPS_PROXY", "https_proxy"]
+    } else {
+        ["HTTP_PROXY", "http_proxy"]
     };
-    usable(["HTTPS_PROXY", "https_proxy"]).or_else(|| usable(["ALL_PROXY", "all_proxy"]))
+    [scheme, ["ALL_PROXY", "all_proxy"]]
+}
+
+/// Whether hyper-util uses a proxy env var's value: non-blank and a URI.
+fn proxy_value_usable(value: &str) -> bool {
+    !value.trim().is_empty() && value.parse::<http::Uri>().is_ok()
+}
+
+/// Proxy env vars for `url` that are set but that the proxy lookup skips
+/// because they don't parse as a URL (see `proxy_env_source`). Only the
+/// names: a value may hold a password.
+pub fn unusable_proxy_vars(url: &str, get: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
+    let https = url.parse::<http::Uri>().map_or(true, |u| is_https(&u));
+    // Like the lookup, only the first present name of each pair counts.
+    proxy_env_vars(https)
+        .into_iter()
+        .filter_map(|names| names.into_iter().find(|n| get(n).is_some()))
+        .filter(|name| get(name).is_some_and(|v| !v.trim().is_empty() && !proxy_value_usable(&v)))
+        .collect()
 }
 
 /// Mask the password in `scheme://user:pass@host` URLs.
@@ -808,17 +861,42 @@ mod tests {
     #[test]
     fn proxy_source_skips_an_empty_https_proxy() {
         let get = env_of(&[("HTTPS_PROXY", ""), ("ALL_PROXY", "http://proxy:3128")]);
-        assert_eq!(proxy_env_source(get), Some("ALL_PROXY"));
+        assert_eq!(proxy_env_source(true, get), Some("ALL_PROXY"));
     }
 
     #[test]
     fn proxy_source_follows_hyper_precedence() {
         let get = env_of(&[("https_proxy", "http://a:1"), ("ALL_PROXY", "http://b:2")]);
-        assert_eq!(proxy_env_source(get), Some("https_proxy"));
+        assert_eq!(proxy_env_source(true, get), Some("https_proxy"));
         // The first *present* name wins even when empty, like hyper-util.
         let get = env_of(&[("HTTPS_PROXY", ""), ("https_proxy", "http://a:1")]);
-        assert_eq!(proxy_env_source(get), None);
-        assert_eq!(proxy_env_source(env_of(&[])), None);
+        assert_eq!(proxy_env_source(true, get), None);
+        assert_eq!(proxy_env_source(true, env_of(&[])), None);
+    }
+
+    #[test]
+    fn proxy_source_of_an_http_url_reads_http_proxy() {
+        let get = env_of(&[("HTTPS_PROXY", "http://a:1"), ("HTTP_PROXY", "http://b:2")]);
+        assert_eq!(proxy_env_source(false, &get), Some("HTTP_PROXY"));
+        assert_eq!(proxy_env_source(true, &get), Some("HTTPS_PROXY"));
+        let get = env_of(&[("HTTPS_PROXY", "http://a:1"), ("all_proxy", "http://c:3")]);
+        assert_eq!(proxy_env_source(false, get), Some("all_proxy"));
+        let get = env_of(&[("http_proxy", "http://a b"), ("HTTPS_PROXY", "http://a b")]);
+        assert_eq!(
+            unusable_proxy_vars("http://127.0.0.1:8080", &get),
+            ["http_proxy"]
+        );
+        assert_eq!(
+            unusable_proxy_vars("https://api.keenable.ai", &get),
+            ["HTTPS_PROXY"]
+        );
+        // A malformed lowercase name behind a valid uppercase one is never
+        // read, so it is not reported.
+        let get = env_of(&[
+            ("HTTP_PROXY", "http://p:8080"),
+            ("http_proxy", "http://a b"),
+        ]);
+        assert!(unusable_proxy_vars("http://127.0.0.1:8080", &get).is_empty());
     }
 
     #[test]

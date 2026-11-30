@@ -89,6 +89,9 @@ keenable login
 # Check which account, key and balance the CLI uses (next release)
 keenable status
 
+# Check the whole setup: network, key, daemon, MCP clients (next release)
+keenable doctor
+
 # Configure MCP for your AI clients (Claude Code, Cursor, etc.)
 keenable configure-mcp --all
 ```
@@ -263,7 +266,7 @@ keenable monitors pause mon_123                                         # Stop i
 keenable monitors delete mon_123 --yes                                  # Delete it and its results
 ```
 
-`create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. By default a webhook gets the lifecycle and run events plus `monitor.result.found` and `monitor.result.changed`, and `monitor.page.changed` once a page is attached; `--event` sends only the events you list. `--idempotency-key` makes a retried create return the same monitor. Output is YAML by default, compact JSON with `--json` *(next release)* and readable with `-p`; errors and exit codes are the same as for search and fetch. `delete` asks first, and without a terminal it needs `--yes`.
+`create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. By default a webhook gets the lifecycle and run events plus `monitor.result.found` and `monitor.result.changed`, and `monitor.page.changed` once a page is attached; `--event` sends only the events you list. `--idempotency-key` makes a retried create return the same monitor. Output is YAML by default, compact JSON with `--json` *(next release)* and readable with `-p`; errors and exit codes are the same as for search and fetch. `delete` asks first, and without a terminal it needs `--yes` (or `KEENABLE_YES=1` in the environment, next release).
 
 ### Errors and exit codes in scripts
 
@@ -344,7 +347,7 @@ Agents that can't keep one command running while a person approves can log in in
 {"browser_url":"https://app.keenable.ai/link?code=ABCD-EFGH","verification_code":"ABCD-EFGH","expires_in":600,"interval":5,"next_step":["keenable","login","--complete","<DEVICE_CODE>","--interval","5","--expires-at","<UNIX_TIME>"]}
 ```
 
-Show the person `browser_url` and `verification_code`, then run `next_step` as argv (not through a shell). The device code redeems the key once approved, so it is only in `next_step`, never on stderr. To keep it out of the process list, replace it in `next_step` with `-` and pipe it in: `printf '%s\n' "$DEVICE_CODE" | keenable login --complete - --interval 5 --expires-at <UNIX_TIME>`. `keenable login --complete <DEVICE_CODE>` polls every `--interval` seconds until `--expires-at` (without them: every 5 seconds, at most 10 minutes), saves the key like `keenable login` and prints `{"ok":true}`, plus the `org_id`, `key_id` and `label` of the new key when the API sends them (never the key itself). The device code is short-lived (`expires_in` seconds) and single-use. On failure, both steps print a JSON error with `error`, `message` and `hint` (plus `type`, `code`, `fix` and `docs_url` when the API sent them) on stdout and an `error: …` line on stderr, and exit 1 for an expired, denied or invalid code or a local error, 7 for a network error. `--complete` exits 9 when Keenable's login service keeps failing: the code is still valid, so run the same `--complete` again later. When the API refuses the code request, `--non-interactive` exits with the same codes as search and fetch: 3 authentication, 4 rate limited, 5 out of credits, 6 not found (for example a `KEENABLE_API_URL` with a wrong path), 8 invalid request, 9 server error. Plain `keenable login` still waits for the approval in one command; when stdin isn't a terminal, it points at the two-step flow on stderr.
+Show the person `browser_url` and `verification_code`, then run `next_step` as argv (not through a shell). The device code redeems the key once approved, so it is only in `next_step`, never on stderr. To keep it out of the process list, replace it in `next_step` with `-` and pipe it in: `printf '%s\n' "$DEVICE_CODE" | keenable login --complete - --interval 5 --expires-at <UNIX_TIME>`. `keenable login --complete <DEVICE_CODE>` polls every `--interval` seconds until `--expires-at` (without them: every 5 seconds, at most 10 minutes), saves the key like `keenable login` and prints `{"ok":true}`, plus the `org_id`, `key_id` and `label` of the new key when the API sends them (never the key itself). The device code is short-lived (`expires_in` seconds) and single-use. On failure, both steps print a JSON error with `error`, `message` and `hint` (plus `type`, `code`, `fix` and `docs_url` when the API sent them) on stdout and an `error: …` line on stderr, and exit 1 for an expired, denied or invalid code or a local error, 7 for a network error. `--complete` exits 9 when Keenable's login service keeps failing: the code is still valid, so run the same `--complete` again later. When the API refuses the code request, `--non-interactive` exits with the same codes as search and fetch: 3 authentication, 4 rate limited, 5 out of credits, 6 not found (for example a `KEENABLE_API_URL` with a wrong path), 8 invalid request, 9 server error. Plain `keenable login` still waits for the approval in one command; when stdin isn't a terminal, it points at the two-step flow on stderr. Set `KEENABLE_NON_INTERACTIVE=1` in an agent's environment to make a plain `keenable login` run as `keenable login --non-interactive` (next release); `--api-key` and `--complete` work as before.
 
 Prefer `--api-key -`: a key passed as an argument is visible to other processes on the machine and lands in shell history. The key is stored in `~/.keenable/config.json` (mode 0600, in a 0700 directory). `configure-mcp` also writes it into each configured client's MCP config; `logout` lists those clients, and `keenable reset --all` removes it from them.
 
@@ -372,16 +375,57 @@ The report goes to stdout (so `keenable status > file` keeps it); the header, wa
 
 `key_source` is `flag`, `env`, `config`, or `null` without a key. `balance.available` is the API's exact `amount_decimal` string. Without a key, `status` calls no Keenable API and exits 0 with `{"authenticated":false,"key_source":null,"api_url":…,"tier":"keyless",…,"hint":…}` (the text output still runs the hourly update check against GitHub, as every human-facing command does). When keys are saved only for other API addresses (see [API endpoint](#api-endpoint)), it reports `authenticated: false` with `key_saved_for` listing those addresses, and never sends their keys. A rejected key exits 3 with the usual error output (on stdout with `--json`), a network failure exits 7; server text that echoes the key is masked first. An answer from `GET /v1/auth/user` without an organization (not the Keenable API) exits 1. If only the balance can't be read, `balance` is `null`, a warning goes to stderr, and the exit code is 0.
 
+### Checking the setup: `keenable doctor`
+
+*(next release)* `keenable doctor` runs local and remote health checks and reports each as ok (✓), warn (⚠) or fail (✗), with the fix:
+
+| Check | What it looks at |
+|---|---|
+| `cli_version` | This version; a warning when a newer release is out, or when GitHub can't be asked |
+| `api_url` | `KEENABLE_API_URL`, when set, is a valid API address |
+| `certificates` | `SSL_CERT_FILE` / `SSL_CERT_DIR` are usable; which CAs are trusted |
+| `proxy` | The proxy requests go through (passwords are never shown) |
+| `api_reachable` | The API answers: a keyless `GET /v1/billing` (free) |
+| `api_key` | Where the key comes from and whether the API accepts it (`GET /v1/auth/user`, free); no key is a warning (free tier) |
+| `daemon` | Whether the background daemon runs, and is this binary's version and build |
+| `mcp_clients` | Each detected AI client: configured or not, and the issues `configure-mcp` would list (a config file it can't parse is named in the fix, since `configure-mcp` won't rewrite it) |
+
+```console
+$ keenable doctor
+
+👀  keenable doctor
+
+   ✓  CLI version: keenable …, the latest version
+   ✓  API address: https://api.keenable.ai
+   ✓  Certificates: Trusting bundled Mozilla roots; OS certificate store (121 certificates)
+   ✓  Proxy: None (direct connection)
+   ✓  API reachable: https://api.keenable.ai answered in 87 ms
+   ✓  API key: Logged in to Example Inc as dev@example.com (key keen_…wxyz from ~/.keenable/config.json)
+   ✓  Daemon: Not running; the next search or fetch starts it
+   ⚠  MCP clients: Not configured: Cursor
+      - Cursor: not configured (keenable configure-mcp --cursor)
+      - Fix: Run keenable configure-mcp --cursor
+
+   ⚠  No failures, 1 warning
+```
+
+The text goes to stderr. `--json` prints one line on stdout instead: `{"ok": bool, "checks": [{"name", "status", "message", "fix"?}, ...]}`, where `status` is `ok`, `warn` or `fail`, `fix` appears only on a warning or failure, and `mcp_clients` also has `clients: [{"name", "flag", "configured", "issues"}]`. The exit code is 1 when any check failed, else 0 (warnings don't count). `doctor` changes nothing: it writes no config (not even the update-check cache), and neither starts nor stops the daemon. It takes `--api-key` and `KEENABLE_API_KEY` like `status`, and never sends the saved key to another API address. An invalid `KEENABLE_API_URL` is a failed `api_url` check, and the checks that need the API are skipped.
+
 ### MCP setup
 
 ```bash
 keenable configure-mcp                  # Show client status
 keenable configure-mcp --all            # Configure all detected clients
 keenable configure-mcp --cursor         # Configure a specific client
+keenable configure-mcp --all --yes --verify   # Configure, then check that a search works (next release)
 keenable reset --all                    # Remove Keenable from all clients
 ```
 
+`configure-mcp` and `reset` ask before they change a client's config. `--yes` skips the question; so does `KEENABLE_YES=1` in the environment (next release), which also covers `keenable monitors delete`. `KEENABLE_YES` applies in a terminal too, so set it only where nobody should be asked. Without a terminal on stdin and without either, `configure-mcp` and `reset` stop with exit code 1 instead of changing your clients' configs; the one exception is `configure-mcp` after you chose "Proceed and don't ask again" at its prompt, which it remembers (`reset` always asks).
+
 Supported clients: Claude Code, Cursor, Devin Desktop (`--devin`, writes `~/.config/devin/mcp_config.json`), Windsurf (`--windsurf`, writes the legacy `~/.codeium/windsurf/mcp_config.json`), Codex, OpenCode.
+
+*(next release)* `--verify` runs one search (`"keenable"`, 1 result) against `https://api.keenable.ai`, the API client configs point at, with the key they get (keyless without one), and prints `Verify: search ok (87 ms)`. A failed search prints the error and its fix, and `configure-mcp` exits 1. `keenable configure-mcp --verify` without client flags checks without configuring anything, with the keys the configured clients hold: one search per distinct key, labeled with the clients that send it (`Verify (Cursor): search ok (87 ms)`; keys are never shown), so a revoked key in any client fails the check with the `keenable login` fix. A client whose entry points at another server, or whose config can't be read, fails the check without its key being sent anywhere. With no client configured, it uses the stored key, the one `configure-mcp` would give them.
 
 ### Settings
 
@@ -408,6 +452,17 @@ keenable search "query"
 The background daemon (macOS/Linux) exits after 5 minutes idle. It restarts on its own when the proxy or certificate variables change, so there is nothing to do after changing them. Commands run with `--api-key`, `KEENABLE_API_KEY` or `-v` skip the daemon.
 
 An empty `--api-key` value (for example `--api-key "$UNSET_VAR"`) is an error with exit code 1 on `search`, `fetch` and `login`, so a missing key never silently turns into an anonymous request or replaces your saved key. An empty `KEENABLE_API_KEY` is ignored with a warning on stderr.
+
+### Docs from the terminal *(next release)*
+
+```bash
+keenable docs                                     # Open the CLI reference in your browser
+keenable docs fetch                               # Open the fetch section
+keenable docs errors invalid_api_key              # Open one error code's section
+keenable docs errors invalid_api_key --print      # Print the URL instead (scripts, agents)
+```
+
+`keenable docs` opens the page when stdout is a terminal. With `--print`, or when stdout is piped, it prints only the URL on stdout. Topics: `cli` (the default), `install`, `login`, `mcp`, `search`, `fetch`, `monitors`, `config`, `status`, `session`, `errors`, `exit-codes`, `update`, `proxy`, `api-url`, `api`, `rate-limits`; an unknown topic exits 2 and lists them. An error code this CLI doesn't know still gets a link, with a warning on stderr.
 
 ## Updating
 
@@ -439,7 +494,7 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
 ## Help and feedback
 
-- Docs: [docs.keenable.ai/cli](https://docs.keenable.ai/cli), and `keenable <command> --help`
+- Docs: [docs.keenable.ai/cli](https://docs.keenable.ai/cli) (`keenable docs [topic]` opens the right page), and `keenable <command> --help`
 - Bugs and feature requests: [GitHub issues](https://github.com/keenableai/keenable-cli/issues/new/choose)
 - Account, billing or API questions: support@keenable.ai
 - Security: see [SECURITY.md](SECURITY.md)

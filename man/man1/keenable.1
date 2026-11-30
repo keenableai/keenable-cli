@@ -25,6 +25,9 @@ Authenticate with Keenable and provision an API key
 keenable\-status(1)
 Show who the CLI calls the API as: account, key, balance
 .TP
+keenable\-doctor(1)
+Check the CLI\*(Aqs setup: version, network, API key, daemon and MCP clients
+.TP
 keenable\-logout(1)
 Remove stored credentials and API key
 .TP
@@ -46,6 +49,9 @@ Fetch pages as markdown (outputs YAML by default, use \-p for pretty output or \
 keenable\-monitors(1)
 Watch the web for news about a topic (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .TP
+keenable\-docs(1)
+Open the docs page for a topic, or print its URL
+.TP
 keenable\-update(1)
 Update keenable to the latest version
 .TP
@@ -61,11 +67,18 @@ Get started:
   keenable fetch https://example.com \-p    Read a page as markdown (works without login)
   keenable login                           Authenticate (agent\-friendly device flow)
   keenable status                          Show the account, key and balance in use
+  keenable doctor                          Check the setup: network, key, daemon, MCP clients
   printenv KEENABLE_API_KEY | keenable login \-\-api\-key \-
                                            Save an API key (CI, servers)
   keenable configure\-mcp \-\-all             Configure Keenable MCP in all detected clients
   keenable monitors create "topic" \-\-every 1d   Watch the web for news (needs login)
   keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish
+  keenable docs [topic]                    Open the docs (e.g. keenable docs errors invalid_api_key)
+
+Environment (headless agents, CI):
+  KEENABLE_API_KEY              API key for search, fetch and monitors (overrides the saved key)
+  KEENABLE_YES=1                Act as \-\-yes for configure\-mcp, reset and monitors delete
+  KEENABLE_NON_INTERACTIVE=1    Make `keenable login` run as `keenable login \-\-non\-interactive`
 
 Network:
   Trusts the bundled Mozilla roots plus your OS certificate store.
@@ -74,6 +87,6 @@ Network:
   HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass
   keenable search "query" \-p \-v            Show the proxy, trusted CAs and the full error chain
 
-Docs: https://docs.keenable.ai/cli
+Docs: https://docs.keenable.ai/cli (or run `keenable docs`)
 Report a bug: https://github.com/keenableai/keenable\-cli/issues/new/choose
 .fi

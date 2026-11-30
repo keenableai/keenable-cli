@@ -16,7 +16,7 @@ Reset all configured clients
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
 .TP
 \fB\-y\fR, \fB\-\-yes\fR
-Skip the confirmation prompt (for CI and non\-interactive use)
+Skip the confirmation prompt (for CI and non\-interactive use; KEENABLE_YES=1 does the same)
 .TP
 \fB\-\-claude\-code\fR
 Reset Claude Code
@@ -52,4 +52,7 @@ Examples:
   keenable reset \-\-cursor         Reset Cursor only
   keenable reset \-\-all            Reset all configured clients
   keenable reset \-\-all \-\-yes      Reset without confirmation (CI, agents)
+  KEENABLE_YES=1 keenable reset \-\-all   Same, set once in the environment
+
+Without a terminal on stdin it needs \-\-yes or KEENABLE_YES=1.
 .fi

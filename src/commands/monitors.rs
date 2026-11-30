@@ -409,7 +409,7 @@ fn confirmation_required(id: &str) -> ApiError {
             ui::one_line(id)
         )),
         transport_hint: Some(
-            "Pass --yes to delete without asking, or pause it instead: keenable monitors pause <id>."
+            "Pass --yes (or set KEENABLE_YES=1) to delete without asking, or pause it instead: keenable monitors pause <id>."
                 .into(),
         ),
         ..Default::default()
@@ -420,7 +420,7 @@ fn confirmation_required(id: &str) -> ApiError {
 /// ask on (stdin and stderr), or when the prompt fails, it stops with exit 1
 /// instead of deleting; only an answered "no" exits 0.
 pub async fn delete(id: &str, yes: bool, output: Output, api_key: Option<&str>) {
-    if !yes {
+    if !crate::env::yes_or(yes) {
         use std::io::IsTerminal;
         if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
             handle_api_error((confirmation_required(id), true), output);

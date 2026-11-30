@@ -732,12 +732,17 @@ pub fn api_base() -> &'static str {
     }
 }
 
+/// The fix for an invalid `KEENABLE_API_URL`.
+pub fn invalid_api_base_hint() -> String {
+    format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}.")
+}
+
 /// Report an invalid `KEENABLE_API_URL` with the fix and exit 1: as a
 /// structured YAML or JSON error on stdout for machine output (agent-facing
 /// commands without `-p`), otherwise as human text on stderr.
 /// `output` is the tool command's mode; None prints human text.
 pub fn exit_invalid_api_base(msg: &str, output: Option<crate::output::Output>) -> ! {
-    let hint = format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}.");
+    let hint = invalid_api_base_hint();
     if let Some(output) = output.filter(|o| o.is_machine()) {
         let out = serde_json::json!({
             "error": format!("Invalid {API_URL_ENV}"),
@@ -861,7 +866,7 @@ pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1597,7 +1602,7 @@ mod tests {
         "api_error",
     ];
 
-    fn catalog() -> Vec<Value> {
+    pub(crate) fn catalog() -> Vec<Value> {
         serde_json::from_str::<Value>(ERROR_CATALOG)
             .expect("catalog is JSON")
             .as_array()
@@ -1804,10 +1809,8 @@ mod tests {
             );
             assert!(e["status"].as_u64().is_some(), "{code}: status");
             assert!(e["retryable"].is_boolean(), "{code}: retryable");
-            assert_eq!(
-                e["docs_url"].as_str().unwrap(),
-                format!("https://docs.keenable.ai/errors#{}", code.replace('_', "-"))
-            );
+            // Each docs_url is checked against `keenable docs errors <code>`
+            // in commands::docs (every_catalog_code_links_to_its_docs_url).
         }
     }
 

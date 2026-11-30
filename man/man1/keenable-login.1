@@ -56,12 +56,15 @@ Agents that can\*(Aqt wait on one command can log in in two steps:
   code request, \-\-non\-interactive exits like search and fetch: 3 auth, 4 rate
   limited, 5 out of credits, 6 not found (e.g. a wrong KEENABLE_API_URL path),
   8 invalid request, 9 server error.
+  With KEENABLE_NON_INTERACTIVE=1 in the environment, a plain `keenable login` runs as
+  `keenable login \-\-non\-interactive` (\-\-api\-key and \-\-complete are unchanged).
 
 After login, run: keenable configure\-mcp \-\-all
 
 Examples:
   keenable login                             Device flow (agent\-friendly)
   keenable login \-\-non\-interactive           Agent step 1: print the link and code as JSON
+  KEENABLE_NON_INTERACTIVE=1 keenable login  Same as \-\-non\-interactive
   keenable login \-\-complete <DEVICE_CODE>    Agent step 2 (run next_step): wait for approval, save the key
   printenv KEENABLE_API_KEY | keenable login \-\-api\-key \-
                                              Save a key from stdin (stays out of

@@ -312,6 +312,10 @@ mod tests {
             "keenable-monitors.1",
             "keenable-monitors-create.1",
             "keenable-config-set.1",
+            "keenable-status.1",
+            "keenable-docs.1",
+            "keenable-doctor.1",
+            "keenable-completion.1",
         ] {
             assert!(names.iter().any(|n| n == name), "no {name}");
         }
