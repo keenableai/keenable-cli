@@ -302,12 +302,12 @@ Both modes share a common structure: a "Keenable CLI" section (API key check) fo
 - **✗ red**: not configured. Shows dimmed hint with configure-mcp command.
 
 **Client-specific recommendations** (shown as `sub_hint` under configured clients):
-- **Cursor**: "We recommend disabling standard search & fetch tools in Cursor Settings → Tools" and "We recommend setting a custom rule to use Keenable search"
+- **Cursor**: "We recommend disabling standard search & fetch tools in Cursor Settings → Agents → Context and Tools" and "We recommend setting a custom rule to use Keenable search"
 
 **Per-client configuration (when a flag is set):**
 1. **Duplicate cleanup** — removes non-`keenable` entries pointing at `api.keenable.ai` or `api-test.keenable.ai`.
 2. **Keenable MCP entry** — adds or updates the `keenable` MCP entry with correct URL and API key.
-3. **Standard tools** (Claude Code only) — adds `WebSearch` and `WebFetch` to `permissions.deny` in `~/.claude/settings.json` (the file Claude Code reads; legacy denies in `~/.claude.json` are migrated out). Tools it added are recorded in `~/.keenable/config.json` (`managed_deny_tools`) so reset restores only those.
+3. **Standard tools** (skipped with `--keep-builtin-search`) — Claude Code: adds `WebSearch` and `WebFetch` to `permissions.deny` in `~/.claude/settings.json` (the file Claude Code reads; legacy denies in `~/.claude.json` are migrated out). Tools it added are recorded in `~/.keenable/config.json` (`managed_deny_tools`) so reset restores only those. OpenCode: `permission.<tool> = "deny"`. Codex: the top-level `web_search = "disabled"` in `~/.codex/config.toml`; the value it replaced is recorded in `~/.keenable/config.json` (`codex_web_search`, first record wins) so reset puts it back, and only while the key still says `"disabled"`.
 4. **Conflicting MCPs** — warns about known search MCPs (`brave-search`, `tavily`, `exa`, etc.) but does not auto-remove them.
 
 **Interactive confirmation:**
@@ -328,7 +328,7 @@ Before modifying configs, shows a prompt with three options: "Proceed", "Proceed
 **Per-client reset:**
 1. Removes the `keenable` MCP entry from the IDE config.
 2. Removes any other entries pointing at `api.keenable.ai` / `api-test.keenable.ai`.
-3. **Claude Code only**: removes from `permissions.deny` the tools recorded in `managed_deny_tools` (all of `WebSearch`/`WebFetch` when no record exists) to re-enable standard tools without undoing denies the user set independently. Cleans up empty `deny`/`permissions` objects.
+3. **Claude Code**: removes from `permissions.deny` the tools recorded in `managed_deny_tools` (all of `WebSearch`/`WebFetch` when no record exists) to re-enable standard tools without undoing denies the user set independently. Cleans up empty `deny`/`permissions` objects. **Codex**: restores `web_search` from the `codex_web_search` record.
 
 ### Shared IDE Module (`src/commands/ide.rs`)
 

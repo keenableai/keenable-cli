@@ -10,6 +10,16 @@ that heading into the version number.
 
 ## Unreleased
 
+- `configure-mcp --codex` turns off Codex's built-in web search: it writes
+  the top-level `web_search = "disabled"` to `~/.codex/config.toml` and
+  prints that it did. Without it, Codex calls Keenable's tools only when the
+  prompt names them. `reset --codex` puts back the value it replaced.
+- New `configure-mcp --keep-builtin-search` leaves every client's built-in
+  web tools on: Claude Code's WebSearch and WebFetch, OpenCode's websearch
+  and webfetch, and Codex's web search.
+- The Cursor hint names the current settings path, Cursor Settings → Agents
+  → Context and Tools.
+
 - The update notice links to the latest release's notes
   (`Latest release notes: https://github.com/keenableai/keenable-cli/releases/latest`).
 

@@ -122,14 +122,49 @@ def test_configure_codex_writes_toml(mcp):
     # Keyless Codex gets /mcp-public (no OAuth discovery), and no key header.
     assert f'url = "{MCP_PUBLIC_URL}"' in text
     assert "http_headers" not in text
+    # Codex's built-in search is off: a top-level key, above every table.
+    assert text.index('web_search = "disabled"') < text.index("[mcp_servers")
+    assert "web_search" in res.err
 
-    # Re-running leaves one entry, and reset removes it.
+    # Re-running leaves one entry, and reset removes it and the key.
     res = mcp("configure-mcp", "--codex", "--yes", key=False)
     assert res.code == 0, res.err
     assert (home / ".codex" / "config.toml").read_text().count("[mcp_servers.keenable]") == 1
     res = mcp("reset", "--codex", "--yes", key=False)
     assert res.code == 0, res.err
-    assert "keenable" not in (home / ".codex" / "config.toml").read_text()
+    text = (home / ".codex" / "config.toml").read_text()
+    assert "keenable" not in text
+    assert "web_search" not in text
+
+
+@pytest.mark.offline
+def test_configure_codex_reset_restores_the_users_web_search(mcp):
+    home = Path(mcp.home)
+    (home / ".codex").mkdir()
+    cfg = home / ".codex" / "config.toml"
+    cfg.write_text('web_search = "live"\n')
+
+    res = mcp("configure-mcp", "--codex", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert 'web_search = "disabled"' in cfg.read_text()
+
+    res = mcp("reset", "--codex", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert 'web_search = "live"' in cfg.read_text()
+
+
+@pytest.mark.offline
+def test_configure_keep_builtin_search_leaves_web_tools_on(mcp):
+    home = Path(mcp.home)
+    (home / ".codex").mkdir()
+    (home / ".claude").mkdir()
+
+    res = mcp("configure-mcp", "--codex", "--claude-code", "--keep-builtin-search", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert "web_search" not in (home / ".codex" / "config.toml").read_text()
+    assert "[mcp_servers.keenable]" in (home / ".codex" / "config.toml").read_text()
+    settings = home / ".claude" / "settings.json"
+    assert not settings.exists() or "WebSearch" not in settings.read_text()
 
 
 @pytest.mark.offline

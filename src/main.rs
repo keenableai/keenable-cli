@@ -89,7 +89,7 @@ enum Commands {
     /// Configure Keenable MCP in your AI clients
     #[command(
         name = "configure-mcp",
-        after_help = "Without flags, shows which clients are detected and configured.\nWith client flags, configures the selected clients.\n\nSupported clients:\n  --claude-code, --cursor, --devin (Devin Desktop),\n  --windsurf (legacy Windsurf path), --codex, --opencode\n\nExamples:\n  keenable configure-mcp                  Show status of all detected clients\n  keenable configure-mcp --cursor         Configure Cursor only\n  keenable configure-mcp --all            Configure all detected clients\n  keenable configure-mcp --claude-code --cursor   Configure specific clients\n  keenable configure-mcp --all --yes      Configure without confirmation (CI, agents)"
+        after_help = "Without flags, shows which clients are detected and configured.\nWith client flags, configures the selected clients.\n\nSupported clients:\n  --claude-code, --cursor, --devin (Devin Desktop),\n  --windsurf (legacy Windsurf path), --codex, --opencode\n\nExamples:\n  keenable configure-mcp                  Show status of all detected clients\n  keenable configure-mcp --cursor         Configure Cursor only\n  keenable configure-mcp --all            Configure all detected clients\n  keenable configure-mcp --claude-code --cursor   Configure specific clients\n  keenable configure-mcp --all --yes      Configure without confirmation (CI, agents)\n  keenable configure-mcp --codex --keep-builtin-search   Add Keenable, leave Codex's own web search on\n\nBy default, configure also turns off built-in web tools: WebSearch and WebFetch in\nClaude Code, websearch and webfetch in OpenCode, and web_search in Codex."
     )]
     ConfigureMcp {
         /// Configure all detected clients
@@ -123,6 +123,10 @@ enum Commands {
         /// Configure OpenCode
         #[arg(long)]
         opencode: bool,
+
+        /// Leave the clients' built-in web search and fetch tools on
+        #[arg(long)]
+        keep_builtin_search: bool,
     },
 
     /// Remove Keenable MCP from your AI clients and restore defaults
@@ -781,10 +785,11 @@ async fn run() {
             windsurf,
             codex,
             opencode,
+            keep_builtin_search,
         } => {
             let flags =
                 collect_client_flags(all, claude_code, cursor, devin, windsurf, codex, opencode);
-            commands::configure_mcp::configure_mcp(flags, yes).await;
+            commands::configure_mcp::configure_mcp(flags, yes, keep_builtin_search).await;
         }
         Commands::Reset {
             all,

@@ -455,6 +455,31 @@ pub fn clear_managed_deny_tools() {
     remove_config_value("managed_deny_tools");
 }
 
+// The value Codex's top-level `web_search` key had before configure-mcp set
+// it to "disabled", so reset can put it back. Stored as {"previous": value}
+// with null for "no key". The first record wins: running configure again
+// must not replace the user's original value with our own "disabled".
+
+const CODEX_WEB_SEARCH_RECORD: &str = "codex_web_search";
+
+pub fn record_codex_web_search(previous: Option<Value>) {
+    if get_config().get(CODEX_WEB_SEARCH_RECORD).is_some() {
+        return;
+    }
+    let mut record = serde_json::Map::new();
+    record.insert("previous".to_string(), previous.unwrap_or(Value::Null));
+    set_config_value(CODEX_WEB_SEARCH_RECORD, Value::Object(record));
+}
+
+/// The recorded value, removing the record. None = configure never set the
+/// key; Some(None) = the key was absent before.
+pub fn take_codex_web_search() -> Option<Option<Value>> {
+    let record = get_config().get(CODEX_WEB_SEARCH_RECORD).cloned()?;
+    remove_config_value(CODEX_WEB_SEARCH_RECORD);
+    let previous = record.get("previous").cloned().unwrap_or(Value::Null);
+    Some((!previous.is_null()).then_some(previous))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
