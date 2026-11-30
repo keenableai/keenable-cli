@@ -977,7 +977,7 @@ pub fn reset(selected_flags: Vec<String>, yes: bool) {
         let mut all_ok = true;
         for ide in &targets {
             ui::label(ide.name);
-            all_ok &= reset_ide(ide);
+            all_ok &= reset_ide(ide, restores.as_ref());
         }
 
         eprintln!();
@@ -993,7 +993,10 @@ pub fn reset(selected_flags: Vec<String>, yes: bool) {
     eprintln!();
 }
 
-fn reset_ide(ide: &IDEDef) -> bool {
+/// Reset one client. `claude_plan` is the Claude Code permission plan shown
+/// (and approved) before the prompt: reset makes no permission change
+/// outside it, even if a file changed since.
+fn reset_ide(ide: &IDEDef, claude_plan: Option<&ClaudeResetPlan>) -> bool {
     let Some(mut config) = read_config_for_write(&ide.config_path, "Fix the file and re-run.")
     else {
         return false;
@@ -1062,10 +1065,17 @@ fn reset_ide(ide: &IDEDef) -> bool {
         } else if ide.flag == "opencode" {
             restore_opencode_standard_tools(&mut config, &mut config_changed);
         } else {
-            ok &= restore_standard_tools(&mut config, &mut config_changed, &log);
+            let empty = ClaudeResetPlan::default();
+            let plan = claude_plan.unwrap_or(&empty);
+            ok &= restore_standard_tools(&mut config, &mut config_changed, plan, &log);
             // Allow entries configure-mcp took out of other settings files.
-            let (restored, main_had_record) =
-                restore_allow_lists(&ide.config_path, &mut config, &mut config_changed, &log);
+            let (restored, main_had_record) = restore_allow_lists(
+                &ide.config_path,
+                &mut config,
+                &mut config_changed,
+                plan,
+                &log,
+            );
             ok &= restored;
             main_allow_restored = main_had_record;
         }
@@ -1512,6 +1522,7 @@ fn confirm_configure(yes: bool, changes_claude_code_permissions: bool) -> bool {
 /// The Claude Code permission changes a reset would make: denies to remove
 /// from `~/.claude/settings.json` (and legacy ones from `~/.claude.json`),
 /// and allow entries to put back, by file.
+#[derive(Default)]
 struct ClaudeResetPlan {
     denies: Vec<String>,
     legacy_denies: bool,
@@ -1535,14 +1546,19 @@ fn claude_reset_plan(main: &Path) -> ClaudeResetPlan {
             .map(|t| t.to_string())
             .collect(),
     };
-    let denied_now = claude_code_settings_path()
-        .and_then(|p| read_config(&p).ok())
-        .map(|s| permission_list(&s, "deny"))
-        .unwrap_or_default();
-    let denies = candidates
-        .into_iter()
-        .filter(|t| denied_now.contains(t))
-        .collect();
+    // A settings.json that can't be read lists every recorded deny: the
+    // reset then fails on it and keeps the record for a retry.
+    let denies = match claude_code_settings_path().map(|p| read_config(&p)) {
+        Some(Ok(settings)) => {
+            let denied_now = permission_list(&settings, "deny");
+            candidates
+                .into_iter()
+                .filter(|t| denied_now.contains(t))
+                .collect()
+        }
+        Some(Err(_)) => candidates,
+        None => Vec::new(),
+    };
     let legacy_denies = read_config(&main.to_path_buf())
         .map(|c| !standard_tools_in(&permission_list(&c, "deny")).is_empty())
         .unwrap_or(false);
@@ -1985,22 +2001,26 @@ fn disable_opencode_standard_tools(config: &mut Value, changed: &mut bool) -> bo
 
 /// Undo configure's denies for Claude Code. Returns whether every write
 /// succeeded (on a failure the record is kept, so a re-run can restore).
-fn restore_standard_tools(config: &mut Value, changed: &mut bool, log: &LogCtx) -> bool {
+fn restore_standard_tools(
+    config: &mut Value,
+    changed: &mut bool,
+    plan: &ClaudeResetPlan,
+    log: &LogCtx,
+) -> bool {
     // Legacy cleanup: old versions wrote denies into ~/.claude.json too.
-    let mut legacy_changed = false;
-    remove_from_deny_list(config, &mut legacy_changed, CLAUDE_CODE_STANDARD_TOOLS);
-    if legacy_changed {
-        *changed = true;
-        ui::sub_success("Removed legacy deny entries from .claude.json");
+    if plan.legacy_denies {
+        let mut legacy_changed = false;
+        remove_from_deny_list(config, &mut legacy_changed, CLAUDE_CODE_STANDARD_TOOLS);
+        if legacy_changed {
+            *changed = true;
+            ui::sub_success("Removed legacy deny entries from .claude.json");
+        }
     }
 
-    // settings.json: remove only the denies configure recorded as its own.
-    // No record (pre-record configs) falls back to removing all of them.
-    let managed = config::get_managed_deny_tools();
-    let tools: Vec<&str> = match &managed {
-        Some(list) => list.iter().map(String::as_str).collect(),
-        None => CLAUDE_CODE_STANDARD_TOOLS.to_vec(),
-    };
+    // settings.json: remove only the denies the plan listed: the ones
+    // configure recorded as its own (all of them for pre-record configs)
+    // that were there when the plan was made.
+    let tools: Vec<&str> = plan.denies.iter().map(String::as_str).collect();
 
     if tools.is_empty() {
         ui::sub_done("Standard tools were not disabled by configure — leaving them as-is");
@@ -2071,11 +2091,15 @@ fn restore_allow_lists(
     main: &Path,
     config: &mut Value,
     changed: &mut bool,
+    plan: &ClaudeResetPlan,
     log: &LogCtx,
 ) -> (bool, bool) {
     let mut ok = true;
     let mut main_restored = false;
-    for (path, tools) in config::get_managed_allow_removals() {
+    // Only the files the plan listed; any other record waits for a reset
+    // that shows it.
+    for ToolsInFile { path, tools } in &plan.allows {
+        let (path, tools) = (path.clone(), tools.clone());
         let shown = ui::one_line(&display_path(&path));
         if path == main && !main.exists() {
             ui::sub_warning(&format!(
