@@ -152,7 +152,8 @@ fn all_strings(items: &[Value]) -> bool {
 /// The log's path, for messages: `~/.keenable/changes.jsonl`, or the real
 /// path under a `KEENABLE_HOME` override (as `config::config_file_shown`).
 pub fn display_path() -> String {
-    crate::config::keenable_file_shown(FILE_NAME)
+    // KEENABLE_HOME can hold anything: keep it from driving the terminal.
+    ui::one_line(&crate::config::keenable_file_shown(FILE_NAME))
 }
 
 /// Append one line for `file` when `changes` is not empty. A failure to log

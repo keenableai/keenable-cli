@@ -665,9 +665,12 @@ def test_unreadable_project_file_is_named_and_left_alone(mcp):
     project.write_text("{not json")
 
     res = mcp("configure-mcp", "--claude-code", "--yes", key=False)
-    assert res.code == 0, res.err
+    # It may allow a standard tool, so the setup isn't complete: exit 1.
+    assert res.code == 1, res.err
     assert "~/dev/x/.claude/settings.local.json can't be read or parsed" in res.err
     assert project.read_text() == "{not json"
+    # The rest of the setup is still done.
+    assert "keenable" in read_json(home / ".claude.json")["mcpServers"]
 
 
 @pytest.mark.offline
@@ -741,3 +744,46 @@ def test_keep_run_on_an_older_setup_leaves_resets_fallback(mcp):
     assert mcp("reset", "--claude-code", "--yes", key=False).code == 0
     deny = read_json(home / ".claude" / "settings.json").get("permissions", {}).get("deny", [])
     assert "WebSearch" not in deny and "WebFetch" not in deny
+
+
+@pytest.mark.offline
+def test_inside_claude_code_a_reset_that_changes_no_permission_needs_no_yes(mcp):
+    """After a fresh --keep-builtin-tools setup, reset only removes the MCP
+    entry, so KEENABLE_YES is enough even inside Claude Code."""
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("configure-mcp", "--claude-code", "--yes", "--keep-builtin-tools",
+               key=False).code == 0
+
+    res = mcp("reset", "--claude-code", key=False,
+              env={"CLAUDECODE": "1", "KEENABLE_YES": "1"})
+    assert res.code == 0, res.err
+    assert "keenable" not in read_json(home / ".claude.json").get("mcpServers", {})
+
+
+@pytest.mark.offline
+def test_reset_names_the_allow_entries_it_puts_back(mcp):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    claude_project(home, ["WebFetch"])
+    assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
+
+    res = mcp("reset", "--claude-code", "--yes", key=False)
+    assert res.code == 0, res.err
+    plan = res.err.index("Claude Code permission changes")
+    assert "~/dev/x/.claude/settings.local.json: re-allow WebFetch" in res.err[plan:]
+    assert plan < res.err.index("Re-allowed WebFetch")
+
+
+@pytest.mark.offline
+def test_reset_does_not_recreate_a_deleted_claude_json(mcp):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    (home / ".claude.json").write_text(json.dumps({"permissions": {"allow": ["WebFetch"]}}))
+    assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
+    (home / ".claude.json").unlink()
+
+    res = mcp("reset", "--claude-code", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert "is gone" in res.err
+    assert not (home / ".claude.json").exists()

@@ -633,7 +633,22 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
             }
         } else if ide.flag == "opencode" {
             opencode_deny_added = disable_opencode_standard_tools(&mut config, &mut config_changed);
+        } else if !plan.changes_claude_code_permissions {
+            // The plan (and the confirmation) found nothing to change: make
+            // no permission change now either, even if a file changed since.
+            ui::sub_done(&format!(
+                "Standard tools already disabled: {}",
+                CLAUDE_CODE_STANDARD_TOOLS.join(", ")
+            ));
         } else {
+            for path in &plan.projects.unreadable {
+                // It may allow a standard tool: the setup isn't complete.
+                ok = false;
+                ui::sub_error(&format!(
+                    "{} can't be read or parsed: fix it, then run configure-mcp again",
+                    ui::one_line(&display_path(path))
+                ));
+            }
             let outcome = disable_standard_tools(
                 &mut config,
                 &mut config_changed,
@@ -704,6 +719,7 @@ impl ConfigurePlan {
             Some(ide) => {
                 let projects = scan_project_allow_lists();
                 let changes = !projects.planned.is_empty()
+                    || !projects.unreadable.is_empty()
                     || claude_permissions_need_change(&ide.config_path);
                 (projects, changes)
             }
@@ -818,7 +834,7 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
             }
             for path in &plan.projects.unreadable {
                 ui::sub_warning(&format!(
-                    "{} can't be read or parsed: left untouched",
+                    "{} can't be read or parsed: left untouched, and configure-mcp will exit 1",
                     ui::one_line(&display_path(path))
                 ));
             }
@@ -941,8 +957,13 @@ pub fn reset(selected_flags: Vec<String>, yes: bool) {
         let target_names: Vec<&str> = targets.iter().map(|ide| ide.name).collect();
 
         ui::save_cursor();
-        let resets_claude_code = targets.iter().any(|ide| ide.flag == "claude-code");
-        if !confirm_reset(&target_names, resets_claude_code, yes) {
+        let claude = targets.iter().find(|ide| ide.flag == "claude-code");
+        let restores = claude.map(|ide| claude_reset_plan(&ide.config_path));
+        if let Some(plan) = &restores {
+            print_reset_plan(plan);
+        }
+        let changes_claude_permissions = restores.as_ref().is_some_and(|p| !p.is_empty());
+        if !confirm_reset(&target_names, changes_claude_permissions, yes) {
             eprintln!();
             return;
         }
@@ -1488,6 +1509,83 @@ fn confirm_configure(yes: bool, changes_claude_code_permissions: bool) -> bool {
     }
 }
 
+/// The Claude Code permission changes a reset would make: denies to remove
+/// from `~/.claude/settings.json` (and legacy ones from `~/.claude.json`),
+/// and allow entries to put back, by file.
+struct ClaudeResetPlan {
+    denies: Vec<String>,
+    legacy_denies: bool,
+    allows: Vec<ToolsInFile>,
+}
+
+impl ClaudeResetPlan {
+    fn is_empty(&self) -> bool {
+        self.denies.is_empty() && !self.legacy_denies && self.allows.is_empty()
+    }
+}
+
+/// What reset would change in Claude Code's permissions, from the records
+/// and the files as they are now (`main` is `~/.claude.json`).
+fn claude_reset_plan(main: &Path) -> ClaudeResetPlan {
+    let managed = config::get_managed_deny_tools();
+    let candidates: Vec<String> = match &managed {
+        Some(list) => list.clone(),
+        None => CLAUDE_CODE_STANDARD_TOOLS
+            .iter()
+            .map(|t| t.to_string())
+            .collect(),
+    };
+    let denied_now = claude_code_settings_path()
+        .and_then(|p| read_config(&p).ok())
+        .map(|s| permission_list(&s, "deny"))
+        .unwrap_or_default();
+    let denies = candidates
+        .into_iter()
+        .filter(|t| denied_now.contains(t))
+        .collect();
+    let legacy_denies = read_config(&main.to_path_buf())
+        .map(|c| !standard_tools_in(&permission_list(&c, "deny")).is_empty())
+        .unwrap_or(false);
+    let allows = config::get_managed_allow_removals()
+        .into_iter()
+        .map(|(path, tools)| ToolsInFile { path, tools })
+        .collect();
+    ClaudeResetPlan {
+        denies,
+        legacy_denies,
+        allows,
+    }
+}
+
+/// Name the permission changes before the reset prompt (and under --yes),
+/// so re-allowing a tool is never a surprise.
+fn print_reset_plan(plan: &ClaudeResetPlan) {
+    if plan.is_empty() {
+        return;
+    }
+    eprintln!();
+    ui::label("Claude Code permission changes");
+    if !plan.denies.is_empty()
+        && let Some(settings) = claude_code_settings_path()
+    {
+        ui::sub_info(&format!(
+            "{}: remove {} from the deny list (configure-mcp added them)",
+            display_path(&settings),
+            plan.denies.join(", ")
+        ));
+    }
+    if plan.legacy_denies {
+        ui::sub_info("~/.claude.json: remove legacy WebSearch/WebFetch denies");
+    }
+    for file in &plan.allows {
+        ui::sub_info(&format!(
+            "{}: re-allow {} (configure-mcp removed them)",
+            ui::one_line(&display_path(&file.path)),
+            file.tools.join(", ")
+        ));
+    }
+}
+
 /// configure-mcp's rollback records for Claude Code that reset still has
 /// to apply.
 fn has_pending_claude_records() -> bool {
@@ -1497,9 +1595,9 @@ fn has_pending_claude_records() -> bool {
 
 /// Whether to go ahead with the reset (see `gate`). Unlike configure, the
 /// stored skip_setup_confirmation does not apply: reset is destructive.
-/// Resetting Claude Code re-enables its own tools.
-fn confirm_reset(ide_names: &[&str], resets_claude_code: bool, yes: bool) -> bool {
-    if let Gate::Proceed = gate(yes, resets_claude_code, false) {
+/// `changes_claude_permissions`: the reset re-enables Claude Code tools.
+fn confirm_reset(ide_names: &[&str], changes_claude_permissions: bool, yes: bool) -> bool {
+    if let Gate::Proceed = gate(yes, changes_claude_permissions, false) {
         return true;
     }
 
@@ -1979,6 +2077,14 @@ fn restore_allow_lists(
     let mut main_restored = false;
     for (path, tools) in config::get_managed_allow_removals() {
         let shown = ui::one_line(&display_path(&path));
+        if path == main && !main.exists() {
+            ui::sub_warning(&format!(
+                "{shown} is gone — could not re-allow {}",
+                tools.join(", ")
+            ));
+            config::remove_managed_allow_removal(&path);
+            continue;
+        }
         if path == main {
             let added = add_to_allow_list(config, &tools);
             if !added.is_empty() {

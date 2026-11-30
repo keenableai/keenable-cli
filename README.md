@@ -428,7 +428,7 @@ keenable reset --all                    # Remove Keenable from all clients
 
 By default, for Claude Code and OpenCode, `configure-mcp` also turns off the built-in search tools (`WebSearch` / `WebFetch`, OpenCode's `websearch`). *(next release)* `--keep-builtin-tools` adds Keenable and leaves them, and every allow list, alone; status mode then shows "Built-in search tools kept on" instead of an issue.
 
-*(next release)* Run inside Claude Code (`CLAUDECODE=1`), a `configure-mcp` or `reset` run that would change Claude Code's own tool permissions needs `--yes` on the command line. `KEENABLE_YES` and "don't ask again" don't count for that run, so an agent can't approve changes to its own tools: it has to ask you first.
+*(next release)* Run inside Claude Code (`CLAUDECODE=1`), a `configure-mcp` or `reset` run that would change Claude Code's own tool permissions needs `--yes` on the command line, or an answer at the prompt. `reset` lists those permission changes before it asks. `KEENABLE_YES` and "don't ask again" don't count for that run, so an agent can't approve changes to its own tools: it has to ask you first.
 
 Supported clients: Claude Code, Cursor, Devin Desktop (`--devin`, writes `~/.config/devin/mcp_config.json`), Windsurf (`--windsurf`, writes the legacy `~/.codeium/windsurf/mcp_config.json`), Codex, OpenCode.
 

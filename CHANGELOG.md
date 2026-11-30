@@ -33,15 +33,19 @@ that heading into the version number.
   `reset` leaves any deny you set yourself.
 - Run inside Claude Code (`CLAUDECODE=1`), a `configure-mcp` or `reset` run
   that changes Claude Code's own tool permissions needs `--yes` on the command
-  line: `KEENABLE_YES` and "Proceed and don't ask again" don't count for it. A
-  `configure-mcp` run that changes no permission (Claude Code already set up)
-  is not affected. Without
+  line or an answer at the prompt: `KEENABLE_YES` and "Proceed and don't ask
+  again" don't count for it. A run that changes no permission (Claude Code
+  already set up, or a `reset` after `--keep-builtin-tools`) is not affected.
+- `reset --claude-code` lists the permission changes it will make (denies it
+  removes, allow entries it puts back, by file) before it asks, and under
+  `--yes` too. Without
   a terminal, the refusal's hint says to confirm the changes with the user
   first.
 - `configure-mcp` exits 1 ("Some clients could not be configured") when it
   can't read or write `~/.claude/settings.json` or a project
   `.claude/settings.local.json` it listed. A project file that can't be read
-  at all is named in the list and left alone. Before, it printed "Configuration complete"
+  or parsed is named in the list, left alone, and also makes it exit 1, since
+  it may still allow a built-in tool. Before, it printed "Configuration complete"
   and exited 0 while the built-in tools stayed on.
 
 - **Breaking:** `KEENABLE_YES` no longer approves `keenable monitors delete`;
