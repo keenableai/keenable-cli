@@ -9,9 +9,8 @@ cargo-dist-version = "0.31.0"
 ci = "github"
 # The installers to generate for each app. "npm" builds
 # keenable-cli-npm-package.tar.gz (a release asset; its run.js downloads this
-# release's archive for the platform). It is not published to the npm registry
-# until "npm" is added to publish-jobs, which needs an NPM_TOKEN secret: a
-# publish job without it fails, and a failed publish job skips `announce`.
+# release's archive for the platform), published to the npm registry by the
+# publish-npm job (publish-jobs below), which needs the NPM_TOKEN secret.
 installers = ["shell", "powershell", "homebrew", "npm"]
 # npm package name (`npx keenable-cli`); "keenable" is the TypeScript SDK
 npm-package = "keenable-cli"
@@ -30,8 +29,8 @@ hosting = "github"
 install-updater = false
 # Homebrew tap (must exist as keenableai/homebrew-tap on GitHub)
 tap = "keenableai/homebrew-tap"
-# Publish Homebrew formula on release
-publish-jobs = ["homebrew"]
+# Publish the Homebrew formula and the npm package on release
+publish-jobs = ["homebrew", "npm"]
 # GitHub build provenance for every archive (actions/attest-build-provenance in
 # build-local-artifacts, which gets id-token: write and attestations: write).
 # Check one with: gh attestation verify <archive> --repo keenableai/keenable-cli

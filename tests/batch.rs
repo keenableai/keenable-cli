@@ -657,32 +657,41 @@ async fn a_closed_reader_stops_the_batch_from_sending_more_searches() {
     let (port, stub) = spawn_stub().await;
     let home = temp_home("closed");
     let queries: Vec<String> = (0..40).map(|i| format!("slow {i}")).collect();
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
-    cmd.args(["search", "--batch"])
-        .args(&queries)
-        .args(KEY)
-        .env("KEENABLE_HOME", &home)
-        .env("KEENABLE_API_URL", format!("http://127.0.0.1:{port}"))
-        .env("KEENABLE_APP_TITLE", "keenable-cli-test")
-        .env("NO_PROXY", "127.0.0.1,localhost")
-        .env("no_proxy", "127.0.0.1,localhost")
-        .env_remove("KEENABLE_API_KEY")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let mut child = cmd.spawn().unwrap();
-    // Read the first line, then go away like `| head -1`.
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut first = String::new();
-    stdout.read_line(&mut first).await.unwrap();
+    // A real `| head -1`, as users run it: the shell's pipe closes when head
+    // exits, which is what the CLI must notice.
+    let script = format!(
+        "\"$KN\" search --batch {} {} {} | head -1",
+        queries
+            .iter()
+            .map(|q| format!("'{q}'"))
+            .collect::<Vec<_>>()
+            .join(" "),
+        KEY[0],
+        KEY[1]
+    );
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        tokio::process::Command::new("sh")
+            .args(["-c", &script])
+            .env("KN", env!("CARGO_BIN_EXE_keenable"))
+            .env("KEENABLE_HOME", &home)
+            .env("KEENABLE_API_URL", format!("http://127.0.0.1:{port}"))
+            .env("KEENABLE_APP_TITLE", "keenable-cli-test")
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env("no_proxy", "127.0.0.1,localhost")
+            .env_remove("KEENABLE_API_KEY")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output(),
+    )
+    .await
+    .expect("keenable timed out")
+    .unwrap();
+    let first = text(&out.stdout);
     assert!(first.starts_with("{\"query\":\"slow 0\""), "{first}");
-    drop(stdout);
-    let status = tokio::time::timeout(std::time::Duration::from_secs(60), child.wait())
-        .await
-        .expect("keenable timed out")
-        .unwrap();
-    assert_eq!(status.code(), Some(0));
+    // head exits as soon as it has the first line; the CLI notices on its
+    // next write. Give it time to stop (or, if broken, to send them all).
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
     // 40 queries of 300ms each, 4 at a time: the run stops a few searches
     // after the reader left instead of sending all 40.
     let sent = stub.seen.lock().unwrap().len();

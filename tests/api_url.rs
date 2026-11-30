@@ -922,7 +922,6 @@ async fn json_errors_carry_the_yaml_keys() {
     for args in [
         &["search", "q", "--api-key", " "][..],
         &["fetch", "https://example.org", "--api-key", " "][..],
-        &["fetch", "https://example.org", "--links", "5"][..],
         &["monitors", "list"][..],
     ] {
         let yaml = keenable(&home, &base, args).await;

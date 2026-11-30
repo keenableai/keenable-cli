@@ -63,17 +63,23 @@ fn archives_get_build_provenance() {
     );
 }
 
-/// The npm package is built as a release asset, but publishing it to the
-/// registry needs an NPM_TOKEN secret: a publish job that fails skips the
-/// release's `announce`, so it stays off until the secret exists.
+/// The npm package is built and published to the registry as `keenable-cli`
+/// (needs the NPM_TOKEN secret). `announce` waits for the publish job, and the
+/// job skips a version that is already published, so a re-run is safe.
 #[test]
-fn npm_package_is_built_but_not_published() {
+fn npm_package_is_built_and_published() {
     let dist = dist();
     assert!(strings(&dist["installers"]).contains(&"npm".to_string()));
     assert_eq!(dist["npm-package"].as_str(), Some("keenable-cli"));
-    assert!(!strings(&dist["publish-jobs"]).contains(&"npm".to_string()));
+    assert!(strings(&dist["publish-jobs"]).contains(&"npm".to_string()));
     let release = yaml(".github/workflows/release.yml");
-    assert!(release["jobs"].get("publish-npm").is_none());
+    let job = &release["jobs"]["publish-npm"];
+    let script = format!("{:?}", job["steps"]);
+    assert!(script.contains("npm publish --access public"), "{script}");
+    assert!(script.contains("NPM_TOKEN"), "{script}");
+    assert!(script.contains("npm view"), "{script}");
+    let announce_needs = format!("{:?}", release["jobs"]["announce"]["needs"]);
+    assert!(announce_needs.contains("publish-npm"), "{announce_needs}");
 }
 
 #[test]

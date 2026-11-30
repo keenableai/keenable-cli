@@ -47,10 +47,8 @@ that heading into the version number.
   The key comes from `--api-key`, `KEENABLE_API_KEY` or `keenable login`.
 - **More ways to install.** Releases now include Windows on Arm
   (`aarch64-pc-windows-msvc`, picked by the PowerShell installer) and an npm
-  package, so `npx --yes --package
-  https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-npm-package.tar.gz
-  keenable --version` runs the CLI without installing it (it is not on the npm
-  registry yet). A GitHub Action (`uses: keenableai/keenable-cli@main`, inputs
+  package on the npm registry, `keenable-cli`, so `npx --yes --package
+  keenable-cli keenable --version` runs the CLI without installing it. A GitHub Action (`uses: keenableai/keenable-cli@main`, inputs
   `version` and `api-key`) installs the CLI in a workflow with the official
   installer and can save a key with `keenable login --api-key -`. A
   `Dockerfile` builds a small container image (`docker run --rm keenable search

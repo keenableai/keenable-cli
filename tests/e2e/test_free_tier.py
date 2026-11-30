@@ -131,7 +131,6 @@ def test_free_tier_json_conflicts_with_pretty(kn_fresh):
         assert res.out == ""
 
 
-@pytest.mark.offline
 def test_free_tier_fetch_takes_post_options(kn_fresh):
     # The keyless route takes the same body as the keyed one.
     res = kn_fresh("fetch", "https://example.com", "--links", "5", "--json", key=False)

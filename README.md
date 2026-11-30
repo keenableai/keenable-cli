@@ -37,10 +37,10 @@ irm https://github.com/keenableai/keenable-cli/releases/latest/download/keenable
 
 The PowerShell installer covers Windows on x86_64 and, *(next release)*, on Arm (`aarch64-pc-windows-msvc`).
 
-**npx, no install (Node.js)** *(next release)*: every release carries an npm package that downloads that release's binary for your platform on first run:
+**npx, no install (Node.js)** *(next release)*: the `keenable-cli` npm package downloads the release's binary for your platform on first run:
 
 ```bash
-npx --yes --package https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-npm-package.tar.gz keenable search "rust async runtime"
+npx --yes --package keenable-cli keenable search "rust async runtime"
 ```
 
 **GitHub Actions:**

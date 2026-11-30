@@ -50,8 +50,9 @@ No tokens: the workflow uses the default `GITHUB_TOKEN`, so `release.yml` has a 
 
 The workflow will:
 - Build binaries for macOS (Intel + Apple Silicon), Linux (x86_64 + ARM), Windows (x86_64 + ARM), each archive with GitHub build provenance (`gh attestation verify`)
-- Generate shell and PowerShell installer scripts, and the npm package (`keenable-cli-npm-package.tar.gz`, a release asset; not published to the npm registry)
+- Generate shell and PowerShell installer scripts, and the npm package (`keenable-cli-npm-package.tar.gz`, a release asset)
 - Create a GitHub Release with all artifacts and checksums
+- Publish the npm package `keenable-cli` to the npm registry (`publish-npm`, needs the `NPM_TOKEN` repository secret: an npm automation token allowed to publish `keenable-cli`; without it the job fails with a clear error, and the release notes wait for it. A version already on the registry is skipped, so "Re-run failed jobs" is safe)
 - Push an updated Homebrew formula to a `keenable-cli-vX.Y.Z` branch of `keenableai/homebrew-tap` (the script turns it into a tap PR)
 
 ## Prerelease
