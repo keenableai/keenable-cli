@@ -10,6 +10,15 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Breaking:** `KEENABLE_YES` no longer approves `keenable monitors delete`;
+  only `--yes` on the command line does. A variable set once for CI or for
+  `configure-mcp` could otherwise delete monitors and their results for
+  good, without the delete command showing it. The refusal without a
+  terminal now has `code: confirmation_required` (exit 1 as before), names
+  the monitor (`"EU AI Act enforcement" (mon_123)`), and its hint says to
+  confirm with the user before rerunning with `--yes`. The prompt names the
+  monitor too.
+
 - `keenable config` shows `skip_setup_confirmation`, the setting "Proceed and
   don't ask again" saves at the `configure-mcp` prompt, and
   `keenable config unset skip_setup_confirmation` turns the question back on

@@ -130,7 +130,10 @@ mod tests {
         assert_eq!(stored_value(allowed, "true"), json!(true));
         assert_eq!(stored_value(allowed, "false"), json!(false));
         assert_eq!(shown_value(allowed, &json!(true)).as_deref(), Some("true"));
-        assert_eq!(shown_value(allowed, &json!(false)).as_deref(), Some("false"));
+        assert_eq!(
+            shown_value(allowed, &json!(false)).as_deref(),
+            Some("false")
+        );
         // The CLI reads it with as_bool: a string is not a set value.
         assert_eq!(shown_value(allowed, &json!("true")), None);
     }
@@ -139,7 +142,10 @@ mod tests {
     fn string_keys_stay_strings() {
         let (_, allowed) = find_key("default_search_mode").unwrap();
         assert_eq!(stored_value(allowed, "deep"), json!("deep"));
-        assert_eq!(shown_value(allowed, &json!("deep")).as_deref(), Some("deep"));
+        assert_eq!(
+            shown_value(allowed, &json!("deep")).as_deref(),
+            Some("deep")
+        );
         assert_eq!(shown_value(allowed, &json!(true)), None);
     }
 }
