@@ -41,6 +41,30 @@ irm https://github.com/keenableai/keenable-cli/releases/latest/download/keenable
 cargo install --git https://github.com/keenableai/keenable-cli
 ```
 
+### Shell completions
+
+*(next release)* `keenable completion <shell>` prints a completion script for bash, zsh, fish, PowerShell or elvish, so Tab completes subcommands and flags. Load it from your shell's startup file, or save it once:
+
+```bash
+eval "$(keenable completion bash)"      # bash: add to ~/.bashrc
+source <(keenable completion zsh)       # zsh: add to ~/.zshrc, after compinit
+keenable completion fish | source       # fish: add to ~/.config/fish/config.fish
+```
+
+Or save it once (bash needs the bash-completion package; for zsh, add `fpath=(~/.zfunc $fpath)` to `~/.zshrc` before `compinit`):
+
+```bash
+mkdir -p ~/.local/share/bash-completion/completions && keenable completion bash > ~/.local/share/bash-completion/completions/keenable
+mkdir -p ~/.zfunc && keenable completion zsh > ~/.zfunc/_keenable
+mkdir -p ~/.config/fish/completions && keenable completion fish > ~/.config/fish/completions/keenable.fish
+```
+
+```powershell
+keenable completion powershell | Out-String | Invoke-Expression   # PowerShell: add to $PROFILE
+```
+
+A saved script lists the commands and flags of the version that wrote it: save it again after updating.
+
 ## Quick start
 
 ```bash
@@ -230,7 +254,7 @@ keenable monitors pause mon_123                                         # Stop i
 keenable monitors delete mon_123 --yes                                  # Delete it and its results
 ```
 
-`create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. By default a webhook gets the lifecycle and run events plus `monitor.result.found` and `monitor.result.changed`, and `monitor.page.changed` once a page is attached; `--event` sends only the events you list. `--idempotency-key` makes a retried create return the same monitor. Output is YAML by default, compact JSON with `--json` *(next release)* and readable with `-p`; errors and exit codes are the same as for search and fetch. `delete` asks first, and without a terminal it needs `--yes`.
+`create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. By default a webhook gets the lifecycle and run events plus `monitor.result.found` and `monitor.result.changed`, and `monitor.page.changed` once a page is attached; `--event` sends only the events you list. `--idempotency-key` makes a retried create return the same monitor. Output is YAML by default, compact JSON with `--json` *(next release)* and readable with `-p`; errors and exit codes are the same as for search and fetch. `delete` asks first, and without a terminal it needs `--yes` (or `KEENABLE_YES=1` in the environment, next release).
 
 ### Errors and exit codes in scripts
 
@@ -311,7 +335,7 @@ Agents that can't keep one command running while a person approves can log in in
 {"browser_url":"https://app.keenable.ai/link?code=ABCD-EFGH","verification_code":"ABCD-EFGH","expires_in":600,"interval":5,"next_step":["keenable","login","--complete","<DEVICE_CODE>","--interval","5","--expires-at","<UNIX_TIME>"]}
 ```
 
-Show the person `browser_url` and `verification_code`, then run `next_step` as argv (not through a shell). The device code redeems the key once approved, so it is only in `next_step`, never on stderr. To keep it out of the process list, replace it in `next_step` with `-` and pipe it in: `printf '%s\n' "$DEVICE_CODE" | keenable login --complete - --interval 5 --expires-at <UNIX_TIME>`. `keenable login --complete <DEVICE_CODE>` polls every `--interval` seconds until `--expires-at` (without them: every 5 seconds, at most 10 minutes), saves the key like `keenable login` and prints `{"ok":true}`, plus the `org_id`, `key_id` and `label` of the new key when the API sends them (never the key itself). The device code is short-lived (`expires_in` seconds) and single-use. On failure, both steps print a JSON error with `error`, `message` and `hint` (plus `type`, `code`, `fix` and `docs_url` when the API sent them) on stdout and an `error: …` line on stderr, and exit 1 for an expired, denied or invalid code or a local error, 7 for a network error. `--complete` exits 9 when Keenable's login service keeps failing: the code is still valid, so run the same `--complete` again later. When the API refuses the code request, `--non-interactive` exits with the same codes as search and fetch: 3 authentication, 4 rate limited, 5 out of credits, 6 not found (for example a `KEENABLE_API_URL` with a wrong path), 8 invalid request, 9 server error. Plain `keenable login` still waits for the approval in one command; when stdin isn't a terminal, it points at the two-step flow on stderr.
+Show the person `browser_url` and `verification_code`, then run `next_step` as argv (not through a shell). The device code redeems the key once approved, so it is only in `next_step`, never on stderr. To keep it out of the process list, replace it in `next_step` with `-` and pipe it in: `printf '%s\n' "$DEVICE_CODE" | keenable login --complete - --interval 5 --expires-at <UNIX_TIME>`. `keenable login --complete <DEVICE_CODE>` polls every `--interval` seconds until `--expires-at` (without them: every 5 seconds, at most 10 minutes), saves the key like `keenable login` and prints `{"ok":true}`, plus the `org_id`, `key_id` and `label` of the new key when the API sends them (never the key itself). The device code is short-lived (`expires_in` seconds) and single-use. On failure, both steps print a JSON error with `error`, `message` and `hint` (plus `type`, `code`, `fix` and `docs_url` when the API sent them) on stdout and an `error: …` line on stderr, and exit 1 for an expired, denied or invalid code or a local error, 7 for a network error. `--complete` exits 9 when Keenable's login service keeps failing: the code is still valid, so run the same `--complete` again later. When the API refuses the code request, `--non-interactive` exits with the same codes as search and fetch: 3 authentication, 4 rate limited, 5 out of credits, 6 not found (for example a `KEENABLE_API_URL` with a wrong path), 8 invalid request, 9 server error. Plain `keenable login` still waits for the approval in one command; when stdin isn't a terminal, it points at the two-step flow on stderr. Set `KEENABLE_NON_INTERACTIVE=1` in an agent's environment to make a plain `keenable login` run as `keenable login --non-interactive` (next release); `--api-key` and `--complete` work as before.
 
 Prefer `--api-key -`: a key passed as an argument is visible to other processes on the machine and lands in shell history. The key is stored in `~/.keenable/config.json` (mode 0600, in a 0700 directory). `configure-mcp` also writes it into each configured client's MCP config; `logout` lists those clients, and `keenable reset --all` removes it from them.
 
@@ -384,6 +408,8 @@ keenable configure-mcp --cursor         # Configure a specific client
 keenable configure-mcp --all --yes --verify   # Configure, then check that a search works (next release)
 keenable reset --all                    # Remove Keenable from all clients
 ```
+
+`configure-mcp` and `reset` ask before they change a client's config. `--yes` skips the question; so does `KEENABLE_YES=1` in the environment (next release), which also covers `keenable monitors delete`. `KEENABLE_YES` applies in a terminal too, so set it only where nobody should be asked. Without a terminal on stdin and without either, `configure-mcp` and `reset` stop with exit code 1 instead of changing your clients' configs; the one exception is `configure-mcp` after you chose "Proceed and don't ask again" at its prompt, which it remembers (`reset` always asks).
 
 Supported clients: Claude Code, Cursor, Devin Desktop (`--devin`, writes `~/.config/devin/mcp_config.json`), Windsurf (`--windsurf`, writes the legacy `~/.codeium/windsurf/mcp_config.json`), Codex, OpenCode.
 

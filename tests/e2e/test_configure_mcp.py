@@ -342,3 +342,80 @@ def test_configure_without_yes_non_tty_exits(mcp):
     res = mcp("configure-mcp", "--cursor", key=False)
     assert res.code == 1
     assert "--yes" in res.err or "not a terminal" in res.err.lower()
+
+
+# ── KEENABLE_YES (headless agents, CI) ──────────────────────────────
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("value", ["1", "TRUE", "yes", "On"])
+def test_keenable_yes_configures_without_a_terminal(mcp, value):
+    """KEENABLE_YES acts as --yes: with stdin not a terminal, every detected
+    client is configured without the prompt."""
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    (home / ".codex").mkdir()
+
+    res = mcp("configure-mcp", "--all", key=False, env={"KEENABLE_YES": value})
+    assert res.code == 0, res.err
+
+    assert "keenable" in read_json(cursor_cfg(home))["mcpServers"]
+    assert "[mcp_servers.keenable]" in (home / ".codex" / "config.toml").read_text()
+    assert "warning:" not in res.err
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("value,warns", [("0", False), ("", False), ("maybe", True)])
+def test_keenable_yes_off_still_refuses_without_a_terminal(mcp, value, warns):
+    """Off, empty or unrecognized: still the non-terminal refusal (it writes
+    the user's client configs), whose hint names both ways to skip it. Only
+    an unrecognized value warns."""
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+
+    res = mcp("configure-mcp", "--cursor", key=False, env={"KEENABLE_YES": value})
+    assert res.code == 1, res.err
+    assert "not a terminal" in res.err.lower()
+    assert "--yes" in res.err and "KEENABLE_YES=1" in res.err
+    assert ('warning: ignoring KEENABLE_YES="maybe"' in res.err) == warns, res.err
+    assert not cursor_cfg(home).exists()
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("cmd", ["configure-mcp", "reset"])
+def test_keenable_yes_is_not_read_without_a_prompt(mcp, cmd):
+    """Status-only runs ask nothing, so an unrecognized KEENABLE_YES there
+    prints no warning (it warns only where it would skip a prompt)."""
+    (Path(mcp.home) / ".cursor").mkdir()
+
+    res = mcp(cmd, key=False, env={"KEENABLE_YES": "maybe"})
+    assert res.code == 0, res.err
+    assert "warning:" not in res.err, res.err
+
+
+@pytest.mark.offline
+def test_keenable_yes_is_not_read_when_yes_is_given(mcp):
+    """--yes already skips the prompt: the variable is never read."""
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+
+    res = mcp("configure-mcp", "--cursor", "--yes", key=False, env={"KEENABLE_YES": "maybe"})
+    assert res.code == 0, res.err
+    assert "warning:" not in res.err, res.err
+    assert "keenable" in read_json(cursor_cfg(home))["mcpServers"]
+
+
+@pytest.mark.offline
+def test_saved_dont_ask_again_configures_without_a_terminal(mcp):
+    """Choosing "Proceed and don't ask again" is remembered (skip_setup_confirmation):
+    configure-mcp then runs without a terminal and without --yes."""
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    (home / ".keenable").mkdir(exist_ok=True)
+    (home / ".keenable" / "config.json").write_text(
+        json.dumps({"skip_setup_confirmation": True})
+    )
+
+    res = mcp("configure-mcp", "--cursor", key=False)
+    assert res.code == 0, res.err
+    assert "keenable" in read_json(cursor_cfg(home))["mcpServers"]

@@ -10,25 +10,9 @@ that heading into the version number.
 
 ## Unreleased
 
-- `-p` prints the organization's balance in dollars, exactly as the API
-  sends it: `Balance left: $399.996 (https://keenable.ai/console)`, from the
-  response's `usage.balance`. Servers that send no balance still get
-  `Credits left: N`. Ready for the API's new usage object (one `usage` per
-  fetch call, string amounts, no `credits_remaining`): a single-URL `fetch`
-  then adds the call's `usage` to the page it prints (YAML, `--json` and
-  `-p`), and a fetch of several URLs shows the call's balance.
-- `keenable login --non-interactive` and `keenable login --complete
-  <DEVICE_CODE>` log an agent in in two steps: the first prints the sign-in
-  link, the code and the next command (`next_step`, with the poll interval
-  and the code's expiry) as one line of JSON and exits; the second waits for
-  the approval, saves the key and prints `{"ok":true}` with the new key's
-  `org_id`, `key_id` and `label`. The device code is only in `next_step`,
-  never on stderr; `--complete -` reads it from stdin, out of the process
-  list. Failures are a JSON error on
-  stdout, with the same exit codes as search and fetch; a code that is still
-  valid (network error, login service failing) exits 7 or 9, not 1. Plain
-  `keenable login` is unchanged, and points at the two-step flow on stderr
-  when stdin isn't a terminal.
+- `keenable completion <bash|zsh|fish|powershell|elvish>` prints a shell
+  completion script, so Tab completes subcommands and flags. `keenable
+  completion --help` shows how to install it for each shell.
 - New `keenable doctor`: checks the setup in one run and reports each check
   as ok, warn or fail, with the fix: the CLI version (and whether a newer one
   is out), `KEENABLE_API_URL`, `SSL_CERT_FILE` / `SSL_CERT_DIR`, the proxy in
@@ -54,6 +38,37 @@ that heading into the version number.
 - A Codex `config.toml` that doesn't parse is reported with the line and
   the parser's message, without quoting the line itself (it may hold the
   API key).
+
+## 0.10.0 - 2026-11-30
+
+- `-p` prints the organization's balance in dollars, exactly as the API
+  sends it: `Balance left: $399.996 (https://keenable.ai/console)`, from the
+  response's `usage.balance`. Servers that send no balance still get
+  `Credits left: N`. Ready for the API's new usage object (one `usage` per
+  fetch call, string amounts, no `credits_remaining`): a single-URL `fetch`
+  then adds the call's `usage` to the page it prints (YAML, `--json` and
+  `-p`), and a fetch of several URLs shows the call's balance.
+- `keenable login --non-interactive` and `keenable login --complete
+  <DEVICE_CODE>` log an agent in in two steps: the first prints the sign-in
+  link, the code and the next command (`next_step`, with the poll interval
+  and the code's expiry) as one line of JSON and exits; the second waits for
+  the approval, saves the key and prints `{"ok":true}` with the new key's
+  `org_id`, `key_id` and `label`. The device code is only in `next_step`,
+  never on stderr; `--complete -` reads it from stdin, out of the process
+  list. Failures are a JSON error on
+  stdout, with the same exit codes as search and fetch; a code that is still
+  valid (network error, login service failing) exits 7 or 9, not 1. Plain
+  `keenable login` is unchanged, and points at the two-step flow on stderr
+  when stdin isn't a terminal.
+- `KEENABLE_YES=1` (also `true`, `yes`, `on`, in any case) acts as `--yes` for
+  `configure-mcp`, `reset` and `monitors delete`, and
+  `KEENABLE_NON_INTERACTIVE=1` makes a plain `keenable login` run as
+  `keenable login --non-interactive`. Unset, empty, `0`, `false`, `no` and
+  `off` change nothing; any other value is ignored with a `warning: …` line
+  on stderr. Like `--yes`, the variable applies in a terminal too. Without a
+  terminal, `configure-mcp` and `reset` still refuse unless `--yes` or
+  `KEENABLE_YES` is set (or, for `configure-mcp`, "Proceed and don't ask
+  again" was chosen earlier); their hint now names both.
 
 ## 0.9.0 - 2026-11-29
 
