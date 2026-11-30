@@ -10,6 +10,33 @@ that heading into the version number.
 
 ## Unreleased
 
+- `configure-mcp` lists what it will change before changing it: each client
+  with the files it writes, and each project `.claude/settings.local.json`
+  whose allow list loses `WebSearch` / `WebFetch` (the first 10, then "and N
+  more"). The list is printed under `--yes` too, and the prompt asks "Make
+  the changes above?".
+- Every client config file `configure-mcp` or `reset` changes gets a line in
+  `~/.keenable/changes.jsonl`: `unix_time`, `command`, `client`, `file` and
+  `changes` (`{"op": "add" | "remove" | "set", "key", "value", "previous"}`).
+  MCP server entries are logged by name only, never with their key.
+- `reset --claude-code` (or `--all`) puts back the `WebSearch` / `WebFetch`
+  allow entries `configure-mcp` removed from `~/.claude.json`,
+  `~/.claude/settings.json` and other projects' `.claude/settings.local.json`.
+  A file that is gone or no longer parses is skipped with a warning.
+- New `configure-mcp --keep-builtin-tools`: adds Keenable without turning off
+  the built-in search tools (Claude Code's `WebSearch` / `WebFetch`,
+  OpenCode's `websearch`) and without touching any allow list. Status mode and
+  `doctor` then report the tools as kept by choice, not as an issue.
+- Run inside Claude Code (`CLAUDECODE=1`), a `configure-mcp` run that changes
+  Claude Code's own tool permissions needs `--yes` on the command line:
+  `KEENABLE_YES` and "Proceed and don't ask again" don't count for it. Without
+  a terminal, the refusal's hint says to confirm the changes with the user
+  first.
+- `configure-mcp` exits 1 ("Some clients could not be configured") when it
+  can't read or write `~/.claude/settings.json` or a project
+  `.claude/settings.local.json`. Before, it printed "Configuration complete"
+  and exited 0 while the built-in tools stayed on.
+
 - **Breaking:** `KEENABLE_YES` no longer approves `keenable monitors delete`;
   only `--yes` on the command line does. A variable set once for CI or for
   `configure-mcp` could otherwise delete monitors and their results for

@@ -419,3 +419,172 @@ def test_saved_dont_ask_again_configures_without_a_terminal(mcp):
     res = mcp("configure-mcp", "--cursor", key=False)
     assert res.code == 0, res.err
     assert "keenable" in read_json(cursor_cfg(home))["mcpServers"]
+
+
+# ── Plan, change log, restoring allow lists, --keep-builtin-tools ───
+
+
+def claude_project(home: Path, allow: list) -> Path:
+    """A project under ~/dev whose .claude/settings.local.json allows `allow`."""
+    path = home / "dev" / "x" / ".claude" / "settings.local.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"permissions": {"allow": allow}}))
+    return path
+
+
+def change_log(home: Path) -> list:
+    path = home / ".keenable" / "changes.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+@pytest.mark.offline
+def test_plan_names_clients_files_and_project_files_before_changing(mcp):
+    """#183: the plan names each client, the files it writes and each project
+    file whose allow list changes, before the change, also under --yes."""
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    (home / ".cursor").mkdir()
+    project = claude_project(home, ["WebFetch", "Read"])
+
+    res = mcp("configure-mcp", "--all", "--yes", key=False)
+    assert res.code == 0, res.err
+    plan = res.err.index("Planned changes")
+    for text in ("Claude Code", "Cursor", "~/.claude.json", "~/.claude/settings.json",
+                 "~/.cursor/mcp.json", "~/dev/x/.claude/settings.local.json (WebFetch)"):
+        assert text in res.err[plan:], text
+    # The plan comes before the first change.
+    assert plan < res.err.index("Keenable MCP added")
+    assert read_json(project)["permissions"]["allow"] == ["Read"]
+
+
+@pytest.mark.offline
+def test_reset_puts_back_the_project_allow_entries(mcp):
+    """#182: configure-mcp removes WebFetch from another project's allow
+    list; reset re-adds it."""
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    project = claude_project(home, ["WebFetch", "Read"])
+    settings = home / ".claude" / "settings.json"
+    settings.write_text(json.dumps({"permissions": {"allow": ["WebSearch"]}}))
+
+    assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
+    assert read_json(project)["permissions"]["allow"] == ["Read"]
+    assert "allow" not in read_json(settings)["permissions"]
+
+    res = mcp("reset", "--claude-code", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert sorted(read_json(project)["permissions"]["allow"]) == ["Read", "WebFetch"]
+    assert read_json(settings).get("permissions", {}).get("allow") == ["WebSearch"]
+    assert "managed_allow_removals" not in read_json(home / ".keenable" / "config.json")
+
+
+@pytest.mark.offline
+def test_reset_skips_a_project_file_that_is_gone(mcp):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    project = claude_project(home, ["WebFetch"])
+    assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
+    project.unlink()
+
+    res = mcp("reset", "--claude-code", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert "is gone" in res.err
+    assert not project.exists()
+
+
+@pytest.mark.offline
+def test_keep_builtin_tools_adds_keenable_only(mcp):
+    """#184: the entry is added; permissions and project allow lists are left
+    alone, and status reads the kept tools as a choice, not an issue."""
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    project = claude_project(home, ["WebFetch"])
+
+    res = mcp("configure-mcp", "--claude-code", "--yes", "--keep-builtin-tools", key=False)
+    assert res.code == 0, res.err
+    assert "Built-in search tools stay on" in res.err
+    assert "keenable" in read_json(home / ".claude.json")["mcpServers"]
+    assert not (home / ".claude" / "settings.json").exists()
+    assert read_json(project)["permissions"]["allow"] == ["WebFetch"]
+
+    status = mcp("configure-mcp", key=False)
+    assert status.code == 0, status.err
+    assert "not disabled" not in status.err
+    assert "kept on (--keep-builtin-tools)" in status.err
+
+    # Configuring again without the flag disables them, and status forgets the choice.
+    assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
+    assert "WebFetch" in read_json(home / ".claude" / "settings.json")["permissions"]["deny"]
+    assert "keep_builtin_tools" not in read_json(home / ".keenable" / "config.json")
+
+
+@pytest.mark.offline
+def test_failed_settings_write_exits_1(mcp):
+    """#185: when ~/.claude/settings.json can't be written (a directory there),
+    the run ends with an error and exit 1, not "Configuration complete"."""
+    home = Path(mcp.home)
+    (home / ".claude" / "settings.json").mkdir(parents=True)
+
+    res = mcp("configure-mcp", "--claude-code", "--yes", key=False)
+    assert res.code == 1, res.err
+    assert "Some clients could not be configured" in res.err
+    assert "Configuration complete" not in res.err
+
+
+@pytest.mark.offline
+def test_changes_are_logged_and_never_hold_a_key(mcp):
+    """#181: one change-log line per file written, by configure-mcp and
+    reset; MCP entries by name only."""
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    secret = "keen_" + "s" * 32
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": {
+        "old-keen": {"type": "http", "url": MCP_URL, "headers": {"X-API-Key": secret}}}}))
+
+    assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
+    entries = change_log(home)
+    by_file = {Path(e["file"]).name: e for e in entries}
+    assert set(by_file) == {".claude.json", "settings.json"}, entries
+    assert all(e["command"] == "configure-mcp" and e["client"] == "Claude Code" for e in entries)
+    assert {"op": "remove", "key": "mcpServers.old-keen"} in by_file[".claude.json"]["changes"]
+    assert {"op": "add", "key": "mcpServers.keenable"} in by_file[".claude.json"]["changes"]
+    assert {"op": "add", "key": "permissions.deny", "value": "WebFetch"} in by_file["settings.json"]["changes"]
+    log_text = (home / ".keenable" / "changes.jsonl").read_text()
+    assert secret not in log_text
+
+    assert mcp("reset", "--claude-code", "--yes", key=False).code == 0
+    resets = [e for e in change_log(home) if e["command"] == "reset"]
+    assert any({"op": "remove", "key": "permissions.deny", "value": "WebFetch"} in e["changes"]
+               for e in resets), resets
+
+
+@pytest.mark.offline
+def test_inside_claude_code_only_an_explicit_yes_changes_its_permissions(mcp):
+    """#181: from inside Claude Code (CLAUDECODE=1), KEENABLE_YES and the saved
+    "don't ask again" don't approve changing Claude Code's own tool permissions."""
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    (home / ".cursor").mkdir()
+    agent = {"CLAUDECODE": "1", "KEENABLE_YES": "1"}
+
+    res = mcp("configure-mcp", "--claude-code", key=False, env=agent)
+    assert res.code == 1, res.err
+    assert "Confirm the changes above with the user" in res.err
+    assert "KEENABLE_YES=1" not in res.err.split("Confirmation needed")[1]
+    assert not (home / ".claude.json").exists()
+
+    (home / ".keenable" / "config.json").write_text(json.dumps({"skip_setup_confirmation": True}))
+    res = mcp("configure-mcp", "--claude-code", key=False, env={"CLAUDECODE": "1"})
+    assert res.code == 1, res.err
+    assert not (home / ".claude.json").exists()
+
+    # Other clients, or keeping the built-in tools, change no permissions.
+    assert mcp("configure-mcp", "--cursor", key=False, env=agent).code == 0
+    res = mcp("configure-mcp", "--claude-code", "--keep-builtin-tools", key=False, env=agent)
+    assert res.code == 0, res.err
+
+    res = mcp("configure-mcp", "--claude-code", "--yes", key=False, env={"CLAUDECODE": "1"})
+    assert res.code == 0, res.err
+    assert "WebSearch" in read_json(home / ".claude" / "settings.json")["permissions"]["deny"]

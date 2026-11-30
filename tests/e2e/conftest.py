@@ -145,6 +145,9 @@ class Runner:
         # tests that want them pass them per call.
         env.pop("KEENABLE_YES", None)
         env.pop("KEENABLE_NON_INTERACTIVE", None)
+        # Set when the suite itself runs inside Claude Code; it makes
+        # configure-mcp insist on an explicit --yes for Claude Code changes.
+        env.pop("CLAUDECODE", None)
         # Per-call overrides; None removes the variable.
         for name, value in overrides.items():
             if value is None:

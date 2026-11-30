@@ -12,8 +12,9 @@ use crate::constants::DEFAULT_API_BASE_URL;
 use crate::env;
 use crate::ui;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use super::change_log;
 use super::ide::*;
 
 /// Path to Claude Code's user-level settings file.
@@ -57,6 +58,9 @@ pub struct ProductStatus {
     /// has none.
     pub outdated_url: bool,
     pub standard_tools_disabled: bool,
+    /// Configured with `--keep-builtin-tools`: built-in tools left on by
+    /// choice, so not an issue.
+    pub builtin_tools_kept: bool,
     /// Denies exist in ~/.claude.json but not in ~/.claude/settings.json.
     pub has_legacy_deny_only: bool,
     pub duplicate_entries: Vec<String>,
@@ -212,6 +216,7 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
         uses_legacy_npx,
         outdated_url,
         standard_tools_disabled,
+        builtin_tools_kept: ide.has_standard_tools && config::keeps_builtin_tools(ide.flag),
         has_legacy_deny_only,
         duplicate_entries,
         conflicting_mcps,
@@ -220,7 +225,7 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
 
 // ── Configure flow ──────────────────────────────────────────────────
 
-pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool) {
+pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, keep_builtin: bool) {
     ui::header(&format!("keenable {}", CONFIGURE_CMD));
 
     // Pre-flight: validate API key (optional — unauth flow works without one)
@@ -318,9 +323,13 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool) {
             std::process::exit(1);
         }
 
-        let target_names: Vec<&str> = targets.iter().map(|ide| ide.name).collect();
+        // Everything the run will change, named before anything is written:
+        // shown with the prompt, and also under --yes, so the record is in
+        // the output (an agent's transcript) either way.
+        let plan = ConfigurePlan::new(&targets, keep_builtin);
+        print_plan(&targets, &plan);
 
-        if !confirm_configure(&target_names, yes) {
+        if !confirm_configure(yes, plan.changes_claude_code_permissions(&targets)) {
             eprintln!();
             return;
         }
@@ -328,7 +337,7 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool) {
         let mut all_ok = true;
         for ide in &targets {
             ui::label(ide.name);
-            all_ok &= configure_ide(ide, api_key.as_deref());
+            all_ok &= configure_ide(ide, api_key.as_deref(), &plan);
             show_recommendations(ide);
         }
 
@@ -494,12 +503,16 @@ async fn exit_unless_verified(
     }
 }
 
-fn configure_ide(ide: &IDEDef, api_key: Option<&str>) -> bool {
+fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> bool {
     let Some(mut config) = read_config_for_write(&ide.config_path, "Fix the file and re-run.")
     else {
         return false;
     };
+    let before = config.clone();
+    let log = LogCtx::new(CONFIGURE_CMD, ide);
     let mut config_changed = false;
+    let mut ok = true;
+    let mut main_allow_removed: Vec<String> = Vec::new();
 
     // Step 1: Remove duplicate entries (other names pointing at Keenable's URL)
     let servers = config
@@ -591,24 +604,180 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>) -> bool {
         }
     }
 
-    // Step 3: Disable standard tools where the client has them
+    // Step 3: Disable standard tools where the client has them, unless the
+    // user chose to keep them.
     if ide.has_standard_tools {
-        if ide.flag == "opencode" {
+        if plan.keep_builtin {
+            ui::sub_done(&format!(
+                "Built-in search tools left as they are ({})",
+                "--keep-builtin-tools"
+            ));
+        } else if ide.flag == "opencode" {
             disable_opencode_standard_tools(&mut config, &mut config_changed);
         } else {
-            disable_standard_tools(&mut config, &mut config_changed);
+            let outcome =
+                disable_standard_tools(&mut config, &mut config_changed, &plan.project_files, &log);
+            ok &= outcome.ok;
+            main_allow_removed = outcome.main_allow_removed;
         }
     }
 
-    if config_changed && let Err(e) = write_config(&ide.config_path, &config) {
-        ui::sub_error(&format!(
-            "Failed to write {}: {}",
-            ide.config_path.display(),
-            e
-        ));
-        return false;
+    if config_changed {
+        if let Err(e) = write_logged(&ide.config_path, &before, &config, &log) {
+            ui::sub_error(&format!(
+                "Failed to write {}: {}",
+                ide.config_path.display(),
+                e
+            ));
+            return false;
+        }
+        config::add_managed_allow_removal(&ide.config_path, &main_allow_removed);
     }
-    true
+    if ide.has_standard_tools {
+        config::set_keeps_builtin_tools(ide.flag, plan.keep_builtin);
+    }
+    ok
+}
+
+// ── Plan, change log ────────────────────────────────────────────────
+
+/// What a configure run will change, worked out before the prompt.
+struct ConfigurePlan {
+    /// `--keep-builtin-tools`: add Keenable, leave the built-in tools on.
+    keep_builtin: bool,
+    /// Project `.claude/settings.local.json` files whose allow list holds
+    /// a standard tool, with those tools (Claude Code only).
+    project_files: Vec<(PathBuf, Vec<String>)>,
+}
+
+impl ConfigurePlan {
+    fn new(targets: &[&IDEDef], keep_builtin: bool) -> Self {
+        let project_files = if !keep_builtin && targets.iter().any(|i| i.flag == "claude-code") {
+            scan_project_allow_lists()
+        } else {
+            Vec::new()
+        };
+        Self {
+            keep_builtin,
+            project_files,
+        }
+    }
+
+    /// Whether the run rewrites Claude Code's own tool permissions.
+    fn changes_claude_code_permissions(&self, targets: &[&IDEDef]) -> bool {
+        !self.keep_builtin && targets.iter().any(|i| i.flag == "claude-code")
+    }
+}
+
+/// How many project files the plan lists before "and N more".
+const PLAN_MAX_FILES: usize = 10;
+
+/// A path under the home directory as `~/…`.
+fn display_path(path: &Path) -> String {
+    match config::home_dir().and_then(|h| path.strip_prefix(&h).ok().map(Path::to_path_buf)) {
+        Some(rel) => format!("~/{}", rel.display()),
+        None => path.display().to_string(),
+    }
+}
+
+fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
+    eprintln!();
+    ui::label("Planned changes");
+    for ide in targets {
+        eprintln!("   {}", ide.name.bold());
+        ui::sub_info(&format!(
+            "{}: add or update the {} MCP entry, remove duplicate Keenable entries",
+            display_path(&ide.config_path),
+            ENTRY_NAME
+        ));
+        if !ide.has_standard_tools {
+            continue;
+        }
+        if plan.keep_builtin {
+            ui::sub_info("Built-in search tools stay on (--keep-builtin-tools)");
+        } else if ide.flag == "opencode" {
+            ui::sub_info(&format!(
+                "{}: set {} to \"deny\" (disables the built-in search tool)",
+                display_path(&ide.config_path),
+                OPENCODE_STANDARD_TOOLS
+                    .iter()
+                    .map(|t| format!("permission.{t}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        } else {
+            let tools = CLAUDE_CODE_STANDARD_TOOLS.join(", ");
+            ui::sub_info(&format!(
+                "{}: remove {tools} from its allow list",
+                display_path(&ide.config_path)
+            ));
+            if let Some(settings) = claude_code_settings_path() {
+                ui::sub_info(&format!(
+                    "{}: deny {tools} (built-in search and fetch), and remove them from its allow list",
+                    display_path(&settings)
+                ));
+            }
+            if plan.project_files.is_empty() {
+                ui::sub_info("No project .claude/settings.local.json allows them: none changes");
+            } else {
+                ui::sub_info(&format!(
+                    "Remove them from the allow list of {} project file(s) (reset puts them back):",
+                    plan.project_files.len()
+                ));
+                for (path, tools) in plan.project_files.iter().take(PLAN_MAX_FILES) {
+                    eprintln!(
+                        "            {} ({})",
+                        ui::one_line(&display_path(path)),
+                        tools.join(", ")
+                    );
+                }
+                if plan.project_files.len() > PLAN_MAX_FILES {
+                    eprintln!(
+                        "            and {} more",
+                        plan.project_files.len() - PLAN_MAX_FILES
+                    );
+                }
+            }
+        }
+    }
+    ui::hint(&format!(
+        "Every change is logged in {}; `keenable reset` undoes them",
+        change_log::display_path()
+    ));
+}
+
+/// Who is changing which client, for the change log.
+struct LogCtx {
+    command: &'static str,
+    client: &'static str,
+    servers_key: &'static str,
+}
+
+impl LogCtx {
+    fn new(command: &'static str, ide: &IDEDef) -> Self {
+        Self {
+            command,
+            client: ide.name,
+            servers_key: ide.servers_key,
+        }
+    }
+}
+
+/// Write `after` to `path`, then log what changed from `before`.
+fn write_logged(
+    path: &PathBuf,
+    before: &Value,
+    after: &Value,
+    log: &LogCtx,
+) -> std::io::Result<()> {
+    write_config(path, after)?;
+    change_log::record(
+        log.command,
+        log.client,
+        path,
+        change_log::diff(before, after, log.servers_key),
+    );
+    Ok(())
 }
 
 // ── Reset flow ──────────────────────────────────────────────────────
@@ -717,7 +886,10 @@ fn reset_ide(ide: &IDEDef) -> bool {
     else {
         return false;
     };
+    let before = config.clone();
+    let log = LogCtx::new(RESET_CMD, ide);
     let mut config_changed = false;
+    let mut ok = true;
 
     // Step 1: Remove the Keenable MCP entry
     if let Some(servers) = config
@@ -768,11 +940,16 @@ fn reset_ide(ide: &IDEDef) -> bool {
     }
 
     // Step 3: Restore standard tools where the client has them
+    let mut main_allow_restored = false;
     if ide.has_standard_tools {
         if ide.flag == "opencode" {
             restore_opencode_standard_tools(&mut config, &mut config_changed);
         } else {
-            restore_standard_tools(&mut config, &mut config_changed);
+            ok &= restore_standard_tools(&mut config, &mut config_changed, &log);
+            // Allow entries configure-mcp took out of other settings files.
+            ok &= restore_allow_lists(&ide.config_path, &log);
+            main_allow_restored =
+                restore_allow_list_in(&ide.config_path, &mut config, &mut config_changed);
         }
     }
 
@@ -781,7 +958,7 @@ fn reset_ide(ide: &IDEDef) -> bool {
         clean_codex_apps_cache();
     }
 
-    if config_changed && let Err(e) = write_config(&ide.config_path, &config) {
+    if config_changed && let Err(e) = write_logged(&ide.config_path, &before, &config, &log) {
         ui::sub_error(&format!(
             "Failed to write {}: {}",
             ide.config_path.display(),
@@ -789,7 +966,13 @@ fn reset_ide(ide: &IDEDef) -> bool {
         ));
         return false;
     }
-    true
+    if main_allow_restored {
+        config::remove_managed_allow_removal(&ide.config_path);
+    }
+    if ide.has_standard_tools {
+        config::set_keeps_builtin_tools(ide.flag, false);
+    }
+    ok
 }
 
 // ── Status display ──────────────────────────────────────────────────
@@ -814,7 +997,7 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
             || status.outdated_url
             || !status.duplicate_entries.is_empty()
             || !status.conflicting_mcps.is_empty()
-            || (ide.has_standard_tools && !status.standard_tools_disabled)
+            || standard_tools_issue(ide, &status)
             || status.has_legacy_deny_only;
 
         if !status.has_entry {
@@ -832,6 +1015,9 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
         } else {
             eprintln!("   {} {}", "✓".green(), ide.name.green());
             show_recommendations(ide);
+        }
+        if status.has_entry && status.builtin_tools_kept && !status.standard_tools_disabled {
+            ui::sub_info("Built-in search tools kept on (--keep-builtin-tools)");
         }
     }
 
@@ -857,6 +1043,12 @@ fn show_status_issues(ide: &IDEDef, status: &ProductStatus) {
     for issue in status_issues(ide, status) {
         ui::sub_warning(&issue);
     }
+}
+
+/// Built-in tools still on, and not because the user chose
+/// `--keep-builtin-tools`.
+fn standard_tools_issue(ide: &IDEDef, status: &ProductStatus) -> bool {
+    ide.has_standard_tools && !status.standard_tools_disabled && !status.builtin_tools_kept
 }
 
 /// What is wrong with a configured client's Keenable setup, one message per
@@ -899,7 +1091,7 @@ fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
             status.conflicting_mcps.join(", ")
         ));
     }
-    if ide.has_standard_tools && !status.standard_tools_disabled {
+    if standard_tools_issue(ide, status) {
         let tools = if ide.flag == "opencode" {
             OPENCODE_STANDARD_TOOLS.join(", ")
         } else {
@@ -1078,53 +1270,75 @@ fn warn_unmatched_flags(selected_flags: &[String], all: &[IDEDef], detected: &[&
 }
 
 // dialoguer reads keys from stdin; with piped stdin it errors and we'd
-// silently treat that as "Cancel". Fail loudly with the fix instead.
-fn require_terminal() {
+// silently treat that as "Cancel". Fail loudly with the fix instead. The
+// fix sends an agent to the user first: these commands rewrite the
+// user's client configs and tool permissions. `env_var_works` is false when
+// KEENABLE_YES would not count (an agent changing its own permissions).
+fn require_terminal(env_var_works: bool) {
     if !std::io::stdin().is_terminal() {
         ui::error("Confirmation needed, but stdin is not a terminal");
-        ui::hint(&format!(
-            "Re-run with {} (or set {}) to skip the confirmation prompt",
-            "--yes".cyan(),
-            "KEENABLE_YES=1".cyan()
-        ));
+        if env_var_works {
+            ui::hint(&format!(
+                "Confirm the changes above with the user, then re-run with {} (CI: set {})",
+                "--yes".cyan(),
+                "KEENABLE_YES=1".cyan()
+            ));
+        } else {
+            ui::hint(&format!(
+                "Confirm the changes above with the user, then re-run with {}",
+                "--yes".cyan()
+            ));
+        }
         eprintln!();
         std::process::exit(1);
     }
 }
 
-fn confirm_configure(ide_names: &[&str], yes: bool) -> bool {
-    // KEENABLE_YES is read only here, where a prompt would follow, so the
-    // status-only run never warns about its value.
-    if env::yes_or(yes || config::get_skip_setup_confirmation()) {
+/// The environment variable Claude Code sets in the commands it runs.
+const CLAUDE_CODE_ENV: &str = "CLAUDECODE";
+
+/// Running inside Claude Code: `CLAUDECODE` set to a non-empty value other
+/// than `0` (Claude Code sets `1`).
+fn inside_claude_code() -> bool {
+    std::env::var(CLAUDE_CODE_ENV).is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0")
+}
+
+/// Whether to go ahead. `--yes` always does. When the run changes Claude
+/// Code's own tool permissions from inside Claude Code (an agent changing
+/// its own tools), only `--yes` or an answered prompt counts: the saved
+/// "don't ask again" and `KEENABLE_YES` are ignored for that run.
+fn confirm_configure(yes: bool, changes_claude_code_permissions: bool) -> bool {
+    if yes {
         return true;
     }
-    require_terminal();
+    let self_modifying = changes_claude_code_permissions && inside_claude_code();
+    if self_modifying {
+        ui::warning(
+            "Running inside Claude Code, and this changes Claude Code's own tool permissions: \
+             only --yes on the command line skips the question (not KEENABLE_YES or \"don't ask again\")",
+        );
+    } else if env::yes_or(config::get_skip_setup_confirmation()) {
+        // KEENABLE_YES is read only here, where a prompt would follow, so
+        // the status-only run never warns about its value.
+        return true;
+    }
+    require_terminal(!self_modifying);
 
     eprintln!();
-    let target = if ide_names.len() == 1 {
-        ide_names[0].to_string()
+    eprintln!("   Make the changes above?");
+    eprintln!();
+
+    let choices: &[&str] = if self_modifying {
+        &["Proceed", "Cancel"]
     } else {
-        format!("{} clients", ide_names.len())
+        &["Proceed", "Proceed and don't ask again", "Cancel"]
     };
-
-    eprintln!(
-        "   This will add {} to {} and disable\n   built-in search tools where applicable.",
-        DISPLAY_NAME,
-        target.bold()
-    );
-    eprintln!(
-        "   It also removes {} from allow lists in project-level\n   .claude/settings.local.json files under common dev directories.",
-        CLAUDE_CODE_STANDARD_TOOLS.join("/")
-    );
-    eprintln!();
-
-    let choices = &["Proceed", "Proceed and don't ask again", "Cancel"];
 
     let selection = Select::new().items(choices).default(0).interact_opt();
 
     match selection {
         Ok(Some(0)) => true,
-        Ok(Some(1)) => {
+        Ok(Some(1)) if !self_modifying => {
             config::set_skip_setup_confirmation(true);
             ui::hint(&format!(
                 "Turn the question back on with {}",
@@ -1146,7 +1360,7 @@ fn confirm_reset(ide_names: &[&str], yes: bool) -> bool {
     if env::yes_or(yes) {
         return true;
     }
-    require_terminal();
+    require_terminal(true);
 
     eprintln!();
     let target = if ide_names.len() == 1 {
@@ -1179,7 +1393,22 @@ fn confirm_reset(ide_names: &[&str], yes: bool) -> bool {
 
 // ── Standard tools ──────────────────────────────────────────────────
 
-fn disable_standard_tools(config: &mut Value, changed: &mut bool) {
+/// What `disable_standard_tools` did that the caller finishes.
+struct StandardToolsOutcome {
+    /// Every write it made succeeded.
+    ok: bool,
+    /// Tools taken out of the allow list of the client config itself
+    /// (`~/.claude.json`); recorded once the caller has written it.
+    main_allow_removed: Vec<String>,
+}
+
+fn disable_standard_tools(
+    config: &mut Value,
+    changed: &mut bool,
+    project_files: &[(PathBuf, Vec<String>)],
+    log: &LogCtx,
+) -> StandardToolsOutcome {
+    let mut ok = true;
     // Claude Code reads permissions from ~/.claude/settings.json — denies in
     // ~/.claude.json are ignored. Migrate legacy entries out instead of
     // adding more.
@@ -1193,56 +1422,67 @@ fn disable_standard_tools(config: &mut Value, changed: &mut bool) {
     }
 
     // Remove from allow list in .claude.json
-    remove_from_allow_list(config, changed);
+    let main_allow_removed = remove_from_allow_list(config, changed);
 
     // Add deny + remove from allow list in ~/.claude/settings.json
-    if let Some(settings_path) = claude_code_settings_path()
-        && let Some(mut settings) =
-            read_config_for_write(&settings_path, "Standard tools may still be enabled")
-    {
-        let mut settings_changed = false;
-        let deny_result = add_deny_to_settings_quiet(&mut settings, &mut settings_changed);
-        let allow_msg = remove_from_allow_list_quiet(&mut settings, &mut settings_changed);
-        if settings_changed {
-            match write_config(&settings_path, &settings) {
-                Ok(()) => {
-                    match deny_result {
-                        Some((msg, added)) => {
-                            // Record what we added so reset restores only
-                            // that, not denies the user set themselves.
-                            config::add_managed_deny_tools(&added);
-                            ui::sub_success(&msg);
+    if let Some(settings_path) = claude_code_settings_path() {
+        match read_config_for_write(&settings_path, "Standard tools may still be enabled") {
+            None => ok = false,
+            Some(mut settings) => {
+                let before = settings.clone();
+                let mut settings_changed = false;
+                let deny_result = add_deny_to_settings_quiet(&mut settings, &mut settings_changed);
+                let allow_result =
+                    remove_from_allow_list_quiet(&mut settings, &mut settings_changed);
+                if settings_changed {
+                    match write_logged(&settings_path, &before, &settings, log) {
+                        Ok(()) => {
+                            match deny_result {
+                                Some((msg, added)) => {
+                                    // Record what we added so reset restores
+                                    // only that, not denies the user set.
+                                    config::add_managed_deny_tools(&added);
+                                    ui::sub_success(&msg);
+                                }
+                                None => config::add_managed_deny_tools(&[]),
+                            }
+                            if let Some((msg, removed)) = allow_result {
+                                config::add_managed_allow_removal(&settings_path, &removed);
+                                ui::sub_success(&msg);
+                            }
                         }
-                        None => config::add_managed_deny_tools(&[]),
+                        Err(e) => {
+                            ok = false;
+                            ui::sub_error(&format!(
+                                "Failed to write {}: {}. Standard tools may still be enabled",
+                                settings_path.display(),
+                                e
+                            ));
+                        }
                     }
-                    if let Some(msg) = allow_msg {
-                        ui::sub_success(&msg);
-                    }
-                }
-                Err(e) => {
-                    ui::sub_error(&format!(
-                        "Failed to write {}: {}. Standard tools may still be enabled",
-                        settings_path.display(),
-                        e
+                } else {
+                    config::add_managed_deny_tools(&[]);
+                    ui::sub_done(&format!(
+                        "Standard tools already disabled: {}",
+                        CLAUDE_CODE_STANDARD_TOOLS.join(", ")
                     ));
                 }
             }
-        } else {
-            config::add_managed_deny_tools(&[]);
-            ui::sub_done(&format!(
-                "Standard tools already disabled: {}",
-                CLAUDE_CODE_STANDARD_TOOLS.join(", ")
-            ));
         }
     }
 
-    // Scan project-level .claude/settings.local.json files and remove from allow lists
-    remove_from_project_allow_lists();
+    // Project-level .claude/settings.local.json files the plan listed.
+    ok &= remove_from_project_allow_lists(project_files, log);
+
+    StandardToolsOutcome {
+        ok,
+        main_allow_removed,
+    }
 }
 
-/// Remove standard tools from a `permissions.allow` list.
-/// Returns a description of what was removed, if anything.
-fn remove_from_allow_list(config: &mut Value, changed: &mut bool) {
+/// Remove standard tools from a `permissions.allow` list, printing what was
+/// removed. Returns the removed tools.
+fn remove_from_allow_list(config: &mut Value, changed: &mut bool) -> Vec<String> {
     let allow_list = config
         .pointer("/permissions/allow")
         .and_then(|v| v.as_array())
@@ -1282,6 +1522,7 @@ fn remove_from_allow_list(config: &mut Value, changed: &mut bool) {
         *changed = true;
         ui::sub_success(&format!("Removed {} from allow list", found.join(", ")));
     }
+    found.iter().map(|t| t.to_string()).collect()
 }
 
 /// Add standard tools to the `permissions.deny` list in a settings file.
@@ -1320,16 +1561,16 @@ fn add_deny_to_settings_quiet(
     }
 }
 
-/// Scan project-level `.claude/settings.local.json` files and remove standard
-/// tools from their allow lists. Walks common project directories to find these
-/// files.
-fn remove_from_project_allow_lists() {
-    let home = match crate::config::home_dir() {
-        Some(h) => h,
-        None => return,
+/// Project-level `.claude/settings.local.json` files whose allow list holds
+/// a standard tool, with those tools. Walks common project directories
+/// (`~/dev`, `~/projects`, `~/src`, `~/repos`, `~/work`, `~/code`, 3 levels
+/// deep) and the home directory itself. Unparseable files are left out
+/// (and left untouched).
+fn scan_project_allow_lists() -> Vec<(PathBuf, Vec<String>)> {
+    let Some(home) = crate::config::home_dir() else {
+        return Vec::new();
     };
 
-    // Walk common dev directories looking for .claude/settings.local.json
     let search_dirs = ["dev", "projects", "src", "repos", "work", "code"];
     let mut settings_files: Vec<PathBuf> = Vec::new();
 
@@ -1342,32 +1583,61 @@ fn remove_from_project_allow_lists() {
 
     // Also check home directory itself (for projects directly under ~)
     find_claude_settings(&home, &mut settings_files, 0, 1);
+    settings_files.sort();
+    settings_files.dedup();
 
-    for path in settings_files {
-        let Ok(mut config) = read_config(&path) else {
-            continue; // unparseable project settings — leave untouched
+    settings_files
+        .into_iter()
+        .filter_map(|path| {
+            let config = read_config(&path).ok()?;
+            let tools = allowed_standard_tools(&config);
+            (!tools.is_empty()).then_some((path, tools))
+        })
+        .collect()
+}
+
+/// The standard tools in a config's `permissions.allow` list.
+fn allowed_standard_tools(config: &Value) -> Vec<String> {
+    let allow = config
+        .pointer("/permissions/allow")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    CLAUDE_CODE_STANDARD_TOOLS
+        .iter()
+        .filter(|tool| allow.iter().any(|a| a.as_str() == Some(**tool)))
+        .map(|t| t.to_string())
+        .collect()
+}
+
+/// Remove the standard tools from the allow list of each project file the
+/// plan listed, recording each removal so `reset` can put it back. Returns
+/// whether every write succeeded.
+fn remove_from_project_allow_lists(files: &[(PathBuf, Vec<String>)], log: &LogCtx) -> bool {
+    let mut ok = true;
+    for (path, _) in files {
+        let shown = ui::one_line(&display_path(path));
+        let Ok(mut config) = read_config(path) else {
+            ui::sub_warning(&format!("{shown} no longer parses — left untouched"));
+            continue;
         };
+        let before = config.clone();
         let mut changed = false;
-        let removed_msg = remove_from_allow_list_quiet(&mut config, &mut changed);
-        if changed {
-            let display_path = path
-                .strip_prefix(&home)
-                .map(|p| format!("~/{}", p.display()))
-                .unwrap_or_else(|_| path.display().to_string());
-            match write_config(&path, &config) {
-                Ok(()) => {
-                    ui::sub_success(&format!(
-                        "{} in {}",
-                        removed_msg.unwrap_or_else(|| "Updated allow list".to_string()),
-                        display_path
-                    ));
-                }
-                Err(e) => {
-                    ui::sub_error(&format!("Failed to write {}: {}", display_path, e));
-                }
+        let Some((msg, removed)) = remove_from_allow_list_quiet(&mut config, &mut changed) else {
+            continue; // changed since the scan: nothing to remove now
+        };
+        match write_logged(path, &before, &config, log) {
+            Ok(()) => {
+                config::add_managed_allow_removal(path, &removed);
+                ui::sub_success(&format!("{msg} in {shown}"));
+            }
+            Err(e) => {
+                ok = false;
+                ui::sub_error(&format!("Failed to write {shown}: {e}"));
             }
         }
     }
+    ok
 }
 
 /// Recursively find `.claude/settings.local.json` files.
@@ -1408,8 +1678,12 @@ fn find_claude_settings(
 }
 
 /// Like `remove_from_allow_list` but without printing — returns a message
-/// string if changes were made (caller prints after confirming write).
-fn remove_from_allow_list_quiet(config: &mut Value, changed: &mut bool) -> Option<String> {
+/// and the removed tools if changes were made (caller prints and records
+/// after confirming the write).
+fn remove_from_allow_list_quiet(
+    config: &mut Value,
+    changed: &mut bool,
+) -> Option<(String, Vec<String>)> {
     let allow_list = config
         .pointer("/permissions/allow")
         .and_then(|v| v.as_array())
@@ -1447,7 +1721,10 @@ fn remove_from_allow_list_quiet(config: &mut Value, changed: &mut bool) -> Optio
             config["permissions"]["allow"] = json!(filtered);
         }
         *changed = true;
-        Some(format!("Removed {} from allow list", found.join(", ")))
+        Some((
+            format!("Removed {} from allow list", found.join(", ")),
+            found.iter().map(|t| t.to_string()).collect(),
+        ))
     } else {
         None
     }
@@ -1486,7 +1763,9 @@ fn disable_opencode_standard_tools(config: &mut Value, changed: &mut bool) {
     }
 }
 
-fn restore_standard_tools(config: &mut Value, changed: &mut bool) {
+/// Undo configure's denies for Claude Code. Returns whether every write
+/// succeeded (on a failure the record is kept, so a re-run can restore).
+fn restore_standard_tools(config: &mut Value, changed: &mut bool, log: &LogCtx) -> bool {
     // Legacy cleanup: old versions wrote denies into ~/.claude.json too.
     let mut legacy_changed = false;
     remove_from_deny_list(config, &mut legacy_changed, CLAUDE_CODE_STANDARD_TOOLS);
@@ -1509,12 +1788,13 @@ fn restore_standard_tools(config: &mut Value, changed: &mut bool) {
         let Some(mut settings) =
             read_config_for_write(&settings_path, "Standard tools may still be disabled")
         else {
-            return; // keep the record so a re-run can still restore
+            return false; // keep the record so a re-run can still restore
         };
+        let before = settings.clone();
         let mut settings_changed = false;
         remove_from_deny_list(&mut settings, &mut settings_changed, &tools);
         if settings_changed {
-            match write_config(&settings_path, &settings) {
+            match write_logged(&settings_path, &before, &settings, log) {
                 Ok(()) => {
                     ui::sub_success(&format!("Re-enabled standard tools: {}", tools.join(", ")));
                 }
@@ -1524,7 +1804,7 @@ fn restore_standard_tools(config: &mut Value, changed: &mut bool) {
                         settings_path.display(),
                         e
                     ));
-                    return; // keep the record
+                    return false; // keep the record
                 }
             }
         } else {
@@ -1532,6 +1812,99 @@ fn restore_standard_tools(config: &mut Value, changed: &mut bool) {
         }
     }
     config::clear_managed_deny_tools();
+    true
+}
+
+/// Add `tools` back to a config's `permissions.allow` list. Returns the
+/// tools that were missing (and are now added).
+fn add_to_allow_list(config: &mut Value, tools: &[String]) -> Vec<String> {
+    if !config.is_object() {
+        *config = json!({});
+    }
+    ensure_object(config, "permissions");
+    let perms = &mut config["permissions"];
+    if !perms["allow"].is_array() {
+        perms["allow"] = json!([]);
+    }
+    let allow = perms["allow"].as_array_mut().expect("just made an array");
+    let mut added = Vec::new();
+    for t in tools {
+        if !allow.iter().any(|a| a.as_str() == Some(t)) {
+            allow.push(json!(t));
+            added.push(t.clone());
+        }
+    }
+    added
+}
+
+/// Put back the allow entries configure-mcp removed from settings files
+/// other than the client config `main` (which the caller restores in memory
+/// with `restore_allow_list_in`). A file that is gone or no longer parses is
+/// skipped with a warning and forgotten; on a failed write the record is
+/// kept. Returns whether every write succeeded.
+fn restore_allow_lists(main: &Path, log: &LogCtx) -> bool {
+    let mut ok = true;
+    for (path, tools) in config::get_managed_allow_removals() {
+        if path == main {
+            continue;
+        }
+        let shown = ui::one_line(&display_path(&path));
+        if !path.is_file() {
+            ui::sub_warning(&format!(
+                "{shown} is gone — could not re-allow {}",
+                tools.join(", ")
+            ));
+            config::remove_managed_allow_removal(&path);
+            continue;
+        }
+        let Ok(mut settings) = read_config(&path) else {
+            ui::sub_warning(&format!(
+                "{shown} no longer parses — could not re-allow {}",
+                tools.join(", ")
+            ));
+            config::remove_managed_allow_removal(&path);
+            continue;
+        };
+        let before = settings.clone();
+        let added = add_to_allow_list(&mut settings, &tools);
+        if added.is_empty() {
+            config::remove_managed_allow_removal(&path);
+            continue;
+        }
+        match write_logged(&path, &before, &settings, log) {
+            Ok(()) => {
+                config::remove_managed_allow_removal(&path);
+                ui::sub_success(&format!("Re-allowed {} in {shown}", added.join(", ")));
+            }
+            Err(e) => {
+                ok = false;
+                ui::sub_error(&format!("Failed to write {shown}: {e}"));
+            }
+        }
+    }
+    ok
+}
+
+/// `restore_allow_lists` for the client config itself, already read into
+/// `config`. Returns whether there was a record for it (the caller forgets
+/// it once `config` is written).
+fn restore_allow_list_in(main: &Path, config: &mut Value, changed: &mut bool) -> bool {
+    let Some((_, tools)) = config::get_managed_allow_removals()
+        .into_iter()
+        .find(|(p, _)| p == main)
+    else {
+        return false;
+    };
+    let added = add_to_allow_list(config, &tools);
+    if !added.is_empty() {
+        *changed = true;
+        ui::sub_success(&format!(
+            "Re-allowed {} in {}",
+            added.join(", "),
+            ui::one_line(&display_path(main))
+        ));
+    }
+    true
 }
 
 /// Remove the given tools from a `permissions.deny` list.
@@ -1821,13 +2194,27 @@ mod tests {
     // ── Claude Code allow list ──────────────────────────────────────
 
     #[test]
+    fn allow_add_restores_entries_without_duplicates() {
+        let mut config = json!({ "model": "x" });
+        let tools = vec!["WebFetch".to_string()];
+        assert_eq!(add_to_allow_list(&mut config, &tools), tools);
+        assert_eq!(
+            config,
+            json!({ "model": "x", "permissions": { "allow": ["WebFetch"] } })
+        );
+        assert!(add_to_allow_list(&mut config, &tools).is_empty());
+        assert_eq!(config["permissions"]["allow"], json!(["WebFetch"]));
+    }
+
+    #[test]
     fn allow_remove_keeps_the_users_own_entries() {
         let mut config =
             json!({ "permissions": { "allow": ["WebSearch", "Bash(ls)", "WebFetch"] } });
         let mut changed = false;
-        let msg = remove_from_allow_list_quiet(&mut config, &mut changed).unwrap();
+        let (msg, removed) = remove_from_allow_list_quiet(&mut config, &mut changed).unwrap();
         assert!(changed);
         assert_eq!(msg, "Removed WebSearch, WebFetch from allow list");
+        assert_eq!(removed, ["WebSearch", "WebFetch"]);
         assert_eq!(config, json!({ "permissions": { "allow": ["Bash(ls)"] } }));
     }
 
