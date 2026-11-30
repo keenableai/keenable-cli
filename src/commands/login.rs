@@ -195,10 +195,23 @@ async fn request_code(client: &Client, label: &str) -> Result<DeviceCode, Box<Ap
         if !body.as_ref().is_some_and(|b| b["error"].is_string()) {
             err.error = format!("HTTP {status}");
         }
-        if let Some(desc) = body.as_ref().and_then(|b| b["error_description"].as_str()) {
-            err.message = Some(desc.to_string());
-        } else if body.is_none() {
-            err.message = plain_text_reason(&text);
+        // The reason: an OAuth `error_description`, else the body's `message`
+        // (already set), else a `detail` (FastAPI, RFC 7807), else the first
+        // line of a body that isn't JSON.
+        let field = |key: &str| {
+            body.as_ref()
+                .and_then(|b| b[key].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        if let Some(desc) = field("error_description") {
+            err.message = Some(desc);
+        } else if err.message.as_deref().is_none_or(|m| m.trim().is_empty()) {
+            err.message = match body {
+                Some(_) => field("detail"),
+                None => plain_text_reason(&text),
+            };
         }
         return Err(Box::new(err));
     }

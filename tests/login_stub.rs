@@ -658,6 +658,23 @@ async fn a_plain_text_refusal_keeps_its_reason() {
 }
 
 #[tokio::test]
+async fn a_json_refusal_with_only_a_detail_keeps_its_reason() {
+    let stub = Stub::start(vec![(
+        CODE,
+        vec![(
+            403,
+            json!({"detail": "Logins from this network are blocked."}),
+        )],
+    )])
+    .await;
+    let home = Home::new("agent-detail");
+    let out = keenable(&home, &stub.base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert_eq!(v["message"], "Logins from this network are blocked.", "{v}");
+}
+
+#[tokio::test]
 async fn non_interactive_network_failure_exits_7() {
     let home = Home::new("agent-net");
 
