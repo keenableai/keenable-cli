@@ -69,7 +69,8 @@ agents. Without \-\-agent, every detected agent; without \-\-project, the user\-
   Devin        devin         ~/.config/devin/skills        .devin/skills
   Copilot      copilot       ~/.copilot/skills             .agents/skills
 
-CLAUDE_CONFIG_DIR moves Claude Code\*(Aqs folder, XDG_CONFIG_HOME OpenCode\*(Aqs and Devin\*(Aqs (~/.config).
+An absolute CLAUDE_CONFIG_DIR moves Claude Code\*(Aqs user\-level folder, and XDG_CONFIG_HOME
+OpenCode\*(Aqs and Devin\*(Aqs (~/.config), unless KEENABLE_HOME is set; \-\-project folders don\*(Aqt move.
 
 Before changing anything it lists every folder it writes. A skill folder that exists but was
 not installed by this command (for example by `npx skills add`) is left alone unless \-\-force.

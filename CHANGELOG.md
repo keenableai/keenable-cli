@@ -23,12 +23,17 @@ that heading into the version number.
   so they always match the installed CLI: for every detected agent (Claude
   Code, Codex, Cursor, Gemini CLI, OpenCode, Windsurf, Devin, GitHub
   Copilot) or the ones named with `--agent`, at user level or with
-  `--project`. `CLAUDE_CONFIG_DIR` and `XDG_CONFIG_HOME` move the Claude
-  Code, OpenCode and Devin folders. It lists what it writes and asks first
-  (`--yes`, `KEENABLE_YES=1`; inside Claude Code only `--yes`; `--dry-run`
-  changes nothing), leaves folders it did not install alone unless
-  `--force`, never writes or deletes through a link, records each file it
-  writes in `~/.keenable/config.json` and logs it in `changes.jsonl`, and
+  `--project`. An absolute `CLAUDE_CONFIG_DIR` (Claude Code) or
+  `XDG_CONFIG_HOME` (OpenCode, Devin) moves the user-level folder when
+  `KEENABLE_HOME` is not set; project folders stay in the project. It lists
+  what it writes and asks first (`--yes` or `KEENABLE_YES=1` skips the
+  question, except that installing into Claude Code from inside Claude Code
+  needs `--yes`; `--dry-run` changes nothing), leaves folders it did not
+  install alone unless `--force`, never writes or deletes through a link at
+  or inside a skill folder (a linked skills folder, such as
+  `~/.claude/skills`, is followed, and the plan shows where it leads),
+  records each file it writes in `~/.keenable/config.json` and logs it in
+  `changes.jsonl`, and
   `--remove` deletes exactly those files. Run it again after `keenable
   update` to update the skills. `keenable setup` shows whether each agent
   (and each project it installed into) has the skills and whether they are
