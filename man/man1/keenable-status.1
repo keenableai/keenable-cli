@@ -1,0 +1,45 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-status 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-status \- Show who the CLI calls the API as: account, key, balance
+.SH SYNOPSIS
+\fBkeenable status\fR [\fB\-\-json\fR] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+.SH DESCRIPTION
+Show who the CLI calls the API as: account, key, balance
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Print compact JSON on stdout instead of text
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key to check (overrides the stored key)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH EXTRA
+.nf
+Shows where the API key comes from (\-\-api\-key, KEENABLE_API_KEY or the saved key), the
+user and organization it belongs to, the organization\*(Aqs balance, the API address and the
+search mode set in keenable config. Keys are shown masked (keen_…wxyz). Without a key, says so
+and exits 0 without calling the API. The key is checked with GET /v1/auth/user and the balance
+read with GET /v1/billing (both free). The report goes to stdout, warnings and hints to stderr.
+
+Examples:
+  keenable status                         Account at a glance (for humans)
+  keenable status \-\-json                  The same as compact JSON (for scripts and agents)
+  KEENABLE_API_KEY="$KEY" keenable status   Check a specific key (or \-\-api\-key)
+  keenable status \-v                      Show proxy, trusted CAs and full errors
+
+Not logged in? Run: keenable login
+
+Exit codes:
+  0 success, also without a key   1 other error   2 invalid arguments
+  3 the key was rejected   4 rate limited   5 out of credits   6 not found (check
+  KEENABLE_API_URL)   7 network   8 invalid request   9 server error (retry later)
+If only the balance can\*(Aqt be read, it is left out with a warning, and the exit code is 0.
+With \-\-json, an error is printed as JSON on stdout plus a one\-line summary on stderr.
+.fi

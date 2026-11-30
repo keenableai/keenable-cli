@@ -1,0 +1,58 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-reset 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-reset \- Remove Keenable MCP from your AI clients and restore defaults
+.SH SYNOPSIS
+\fBkeenable reset\fR [\fB\-\-all\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-claude\-code\fR] [\fB\-\-cursor\fR] [\fB\-\-devin\fR] [\fB\-\-windsurf\fR] [\fB\-\-codex\fR] [\fB\-\-opencode\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+.SH DESCRIPTION
+Remove Keenable MCP from your AI clients and restore defaults
+.SH OPTIONS
+.TP
+\fB\-\-all\fR
+Reset all configured clients
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Skip the confirmation prompt (for CI and non\-interactive use; KEENABLE_YES=1 does the same)
+.TP
+\fB\-\-claude\-code\fR
+Reset Claude Code
+.TP
+\fB\-\-cursor\fR
+Reset Cursor
+.TP
+\fB\-\-devin\fR
+Reset Devin Desktop (~/.config/devin/mcp_config.json)
+.TP
+\fB\-\-windsurf\fR
+Reset Windsurf (legacy ~/.codeium/windsurf/mcp_config.json)
+.TP
+\fB\-\-codex\fR
+Reset Codex
+.TP
+\fB\-\-opencode\fR
+Reset OpenCode
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH EXTRA
+.nf
+Without flags, shows which clients have Keenable configured.
+With client flags, removes Keenable MCP and restores default settings.
+
+Supported clients:
+  \-\-claude\-code, \-\-cursor, \-\-devin (Devin Desktop),
+  \-\-windsurf (legacy Windsurf path), \-\-codex, \-\-opencode
+
+Examples:
+  keenable reset                  Show which clients can be reset
+  keenable reset \-\-cursor         Reset Cursor only
+  keenable reset \-\-all            Reset all configured clients
+  keenable reset \-\-all \-\-yes      Reset without confirmation (CI, agents)
+  KEENABLE_YES=1 keenable reset \-\-all   Same, set once in the environment
+
+Without a terminal on stdin it needs \-\-yes or KEENABLE_YES=1.
+.fi

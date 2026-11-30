@@ -176,6 +176,48 @@ fn refuses_base(req_base: Option<&str>, daemon_base: &str) -> bool {
     }
 }
 
+/// What `keenable doctor` sees of this API base's daemon. Probing starts,
+/// stops and cleans up nothing. Windows only ever builds `Unsupported`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
+pub enum DaemonProbe {
+    /// No daemon is used here (Windows, or a socket path over the OS limit).
+    Unsupported(&'static str),
+    NotRunning,
+    /// A socket file is left over, but nothing accepts connections on it.
+    /// The next search or fetch cleans it up.
+    StaleSocket,
+    /// A daemon accepted the connection but did not answer the handshake.
+    Unresponsive {
+        pid: Option<u32>,
+    },
+    /// Running; `identity` is what it reported (None: too old to report it).
+    Running {
+        pid: Option<u32>,
+        identity: Option<DaemonIdentity>,
+    },
+}
+
+impl DaemonProbe {
+    /// Classify a handshake answer: `answer` is the daemon's reply line,
+    /// None when it never answered. Only a daemon response (an object with
+    /// a boolean `ok`, tagged or, from an older daemon, not) counts as
+    /// running. Pure for unit tests.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn from_answer(answer: Option<&str>, pid: Option<u32>) -> Self {
+        let response = answer
+            .and_then(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|value| value["ok"].is_boolean());
+        match response {
+            Some(value) => DaemonProbe::Running {
+                pid,
+                identity: DaemonIdentity::from_tagged(&value),
+            },
+            None => DaemonProbe::Unresponsive { pid },
+        }
+    }
+}
+
 /// A daemon round-trip failed. Every command the daemon proxies is a read, so
 /// callers always retry directly — whether the failure happened before or
 /// after the request may have reached the API.
@@ -216,6 +258,12 @@ mod platform {
 
     /// sun_path size, including the trailing NUL.
     const MAX_SOCKET_PATH: usize = if cfg!(target_os = "macos") { 104 } else { 108 };
+
+    /// Whether this base's socket path is too long to bind: commands go
+    /// direct then.
+    fn socket_path_too_long() -> bool {
+        socket_path().as_os_str().len() >= MAX_SOCKET_PATH
+    }
 
     /// Serialize a response as one protocol line, tagged with the daemon's
     /// identity so clients can tell who served it. Older daemons omit the
@@ -663,6 +711,55 @@ mod platform {
         }
     }
 
+    /// Look at this base's daemon without changing anything: unlike
+    /// `is_daemon_running`, a stale socket file is reported, not removed.
+    /// A live daemon is asked for its identity (the handshake every
+    /// request starts with), which counts as activity for its idle timer.
+    pub fn probe_daemon() -> DaemonProbe {
+        if socket_path_too_long() {
+            return DaemonProbe::Unsupported("its socket path is too long, so commands go direct");
+        }
+        let sock = socket_path();
+        if !sock.exists() {
+            return DaemonProbe::NotRunning;
+        }
+        let pid = fs::read_to_string(pid_path())
+            .ok()
+            .and_then(|p| p.trim().parse().ok());
+        // One deadline for connect, write and read: a wedged daemon (a full
+        // listen queue blocks connect) is unresponsive, not a hang.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(handshake(&sock)).ok());
+        match rx.recv_timeout(PROBE_DEADLINE) {
+            Ok(Err(())) => DaemonProbe::StaleSocket,
+            Ok(Ok(answer)) => DaemonProbe::from_answer(answer.as_deref(), pid),
+            Err(_) => DaemonProbe::Unresponsive { pid },
+        }
+    }
+
+    /// How long `probe_daemon` waits for the whole handshake.
+    const PROBE_DEADLINE: Duration = Duration::from_secs(2);
+
+    /// The longest identity answer `probe_daemon` reads.
+    const MAX_PROBE_ANSWER: u64 = 64 * 1024;
+
+    /// Send the `identity` handshake on `sock`: Err when nothing accepts the
+    /// connection, else the answer line (None without one).
+    fn handshake(sock: &std::path::Path) -> Result<Option<String>, ()> {
+        use std::io::{BufRead, Read, Write};
+        let mut stream = std::os::unix::net::UnixStream::connect(sock).map_err(drop)?;
+        stream.set_write_timeout(Some(PROBE_DEADLINE)).ok();
+        stream.set_read_timeout(Some(PROBE_DEADLINE)).ok();
+        let request = serde_json::json!({ "command": HANDSHAKE_COMMAND }).to_string() + "\n";
+        if stream.write_all(request.as_bytes()).is_err() {
+            return Ok(None);
+        }
+        let mut line = String::new();
+        let read = std::io::BufReader::new((&stream).take(MAX_PROBE_ANSWER)).read_line(&mut line);
+        // A line cut off at the cap has no newline: not an answer.
+        Ok((read.is_ok_and(|n| n > 0) && line.ends_with('\n')).then_some(line))
+    }
+
     pub fn start_daemon() -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| format!("Cannot find executable: {}", e))?;
 
@@ -691,7 +788,7 @@ mod platform {
     pub fn ensure_daemon() -> Result<(), String> {
         // bind() would fail on an over-long path; go direct right away
         // instead of waiting for a daemon that can never start.
-        if socket_path().as_os_str().len() >= MAX_SOCKET_PATH {
+        if socket_path_too_long() {
             return Err("Daemon socket path is too long".to_string());
         }
         if !is_daemon_running() {
@@ -841,6 +938,10 @@ mod platform {
     }
 
     pub fn kill_daemon() {}
+
+    pub fn probe_daemon() -> DaemonProbe {
+        DaemonProbe::Unsupported("the background daemon is not used on Windows")
+    }
 
     pub fn ensure_daemon() -> Result<(), String> {
         Err("Daemon is not supported on Windows".to_string())
@@ -1029,5 +1130,43 @@ mod tests {
                 .fetch_request(&client, "https://api.example", false)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn probe_classifies_the_handshake_answer() {
+        let tagged = r#"{"ok":true,"data":null,"error":null,"api_base":"https://api.keenable.ai","cli_version":"9.9.9","build":"1-2"}"#;
+        assert_eq!(
+            DaemonProbe::from_answer(Some(tagged), Some(42)),
+            DaemonProbe::Running {
+                pid: Some(42),
+                identity: Some(DaemonIdentity {
+                    api_base: "https://api.keenable.ai".into(),
+                    cli_version: "9.9.9".into(),
+                    build: "1-2".into(),
+                }),
+            }
+        );
+        // An older daemon answers the handshake untagged: running, identity unknown.
+        let untagged = r#"{"ok":false,"data":null,"error":"Unknown command: identity"}"#;
+        assert_eq!(
+            DaemonProbe::from_answer(Some(untagged), None),
+            DaemonProbe::Running {
+                pid: None,
+                identity: None
+            }
+        );
+        // No answer, or garbage: it accepted the connection but isn't serving.
+        assert_eq!(
+            DaemonProbe::from_answer(None, Some(7)),
+            DaemonProbe::Unresponsive { pid: Some(7) }
+        );
+        // Valid JSON that is not a daemon response doesn't count either.
+        for answer in ["not json", "null", "{}", "[]", r#"{"ok":"yes"}"#] {
+            assert_eq!(
+                DaemonProbe::from_answer(Some(answer), None),
+                DaemonProbe::Unresponsive { pid: None },
+                "{answer}"
+            );
+        }
     }
 }

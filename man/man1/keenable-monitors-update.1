@@ -1,0 +1,89 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-monitors-update 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-monitors\-update \- Change a monitor\*(Aqs name, query, schedule, sites or webhook
+.SH SYNOPSIS
+\fBkeenable monitors update\fR [\fB\-\-query\fR <\fIQUERY\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-max\-results\fR <\fIMAX_RESULTS\fR>] [\fB\-\-include\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-text\fR] [\fB\-\-every\fR <\fIINTERVAL\fR>] [\fB\-\-cron\fR <\fIEXPR\fR>] [\fB\-\-timezone\fR <\fITZ\fR>] [\fB\-\-once\fR <\fIWHEN\fR>] [\fB\-\-webhook\fR <\fIURL\fR>] [\fB\-\-event\fR <\fIEVENT\fR>]... [\fB\-\-metadata\fR <\fIKEY=VALUE\fR>]... [\fB\-\-no\-schedule\fR] [\fB\-\-no\-webhook\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
+.SH DESCRIPTION
+Change a monitor\*(Aqs name, query, schedule, sites or webhook
+.SH OPTIONS
+.TP
+\fB\-\-query\fR \fI<QUERY>\fR
+A new topic
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-\-name\fR \fI<NAME>\fR
+A name for the monitor
+.TP
+\fB\-\-max\-results\fR \fI<MAX_RESULTS>\fR
+Results a run returns at most (1\-100, default 10)
+.TP
+\fB\-\-include\-domain\fR \fI<DOMAIN>\fR
+Only results on these sites. Repeatable, or a comma list
+.TP
+\fB\-\-exclude\-domain\fR \fI<DOMAIN>\fR
+Never results on these sites. Repeatable, or a comma list
+.TP
+\fB\-\-text\fR
+Also return each result\*(Aqs page text (first 6,000 characters, kept 3 days)
+.TP
+\fB\-\-every\fR \fI<INTERVAL>\fR
+Run at this interval, from 1h to 90d (e.g. 6h, 1d, 7d)
+.TP
+\fB\-\-cron\fR \fI<EXPR>\fR
+Run on this five\-field cron expression, at most hourly (e.g. "0 9 * * 1\-5")
+.TP
+\fB\-\-timezone\fR \fI<TZ>\fR
+IANA time zone for \-\-cron (default UTC)
+.TP
+\fB\-\-once\fR \fI<WHEN>\fR
+Run once: "now", a delay such as 2h, or a timestamp such as 2026\-12\-01T12:00:00Z
+.TP
+\fB\-\-webhook\fR \fI<URL>\fR
+Send events to this public HTTPS address
+.TP
+\fB\-\-event\fR \fI<EVENT>\fR
+Webhook events to send (default: the monitor.* and monitor.run.* events, monitor.result.found and monitor.result.changed, and monitor.page.changed once a page is attached; listing events sends only those). Repeatable, or a comma list
+.TP
+\fB\-\-metadata\fR \fI<KEY=VALUE>\fR
+Your own tag, echoed in every webhook (key=value, repeatable)
+.TP
+\fB\-\-no\-schedule\fR
+Remove the schedule: runs happen only with `keenable monitors trigger`
+.TP
+\fB\-p\fR, \fB\-\-pretty\fR
+Pretty\-print output for humans instead of YAML
+.TP
+\fB\-\-json\fR
+Print compact JSON on stdout instead of YAML
+.TP
+\fB\-\-no\-webhook\fR
+Remove the webhook
+.TP
+\fB\-\-fields\fR \fI<FIELDS>\fR
+Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+.TP
+\fB\-\-jq\fR \fI<EXPR>\fR
+Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key (overrides stored key)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIID\fR>
+The monitor\*(Aqs id (mon_...)
+.SH EXTRA
+.nf
+Only the flags you pass change; the rest stays.
+
+Examples:
+  keenable monitors update mon_123 \-\-query "open\-weights LLM releases and benchmarks"
+  keenable monitors update mon_123 \-\-every 6h
+  keenable monitors update mon_123 \-\-no\-schedule            Run only when triggered
+  keenable monitors update mon_123 \-\-no\-webhook             Stop sending events
+.fi

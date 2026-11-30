@@ -1,0 +1,42 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-config 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-config \- View or modify CLI configuration
+.SH SYNOPSIS
+\fBkeenable config\fR [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIcommand\fR]
+.SH DESCRIPTION
+View or modify CLI configuration
+.SH OPTIONS
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+keenable\-config\-set(1)
+Set a config value
+.TP
+keenable\-config\-get(1)
+Get a config value
+.TP
+keenable\-config\-unset(1)
+Remove a config value
+.SH EXTRA
+.nf
+View all settings:
+  keenable config
+
+Set a value:
+  keenable config set <key> <value>
+
+Get a single value:
+  keenable config get <key>
+
+Remove a value:
+  keenable config unset <key>
+
+Run `keenable config` to see the available keys and their allowed values.
+.fi

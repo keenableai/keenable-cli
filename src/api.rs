@@ -200,6 +200,14 @@ impl ApiError {
         self
     }
 
+    /// `with_v1_fields` when a JSON body was parsed; unchanged otherwise.
+    pub fn with_v1_fields_opt(self, body: Option<&Value>) -> Self {
+        match body {
+            Some(body) => self.with_v1_fields(body),
+            None => self,
+        }
+    }
+
     /// Structured YAML output for agent consumption. The v1 fields are only
     /// present when the server sent them.
     pub fn to_yaml_value(&self) -> Value {
@@ -239,8 +247,14 @@ impl ApiError {
     /// (`hint`) and, where adding credits or getting a key is the fix,
     /// `billing_url`. YAML and JSON carry the same keys, in this order.
     pub fn to_machine_value(&self, authenticated: bool) -> Value {
+        self.to_machine_value_with_hint(authenticated, self.hint(authenticated))
+    }
+
+    /// `to_machine_value` with the caller's own `hint` (the agent login
+    /// steps name their own next step).
+    pub fn to_machine_value_with_hint(&self, authenticated: bool, hint: Option<String>) -> Value {
         let mut val = self.to_yaml_value();
-        if let Some(hint) = self.hint(authenticated) {
+        if let Some(hint) = hint {
             val["hint"] = Value::String(hint);
         }
         if let Some(url) = self.billing_url(authenticated) {
@@ -718,12 +732,17 @@ pub fn api_base() -> &'static str {
     }
 }
 
+/// The fix for an invalid `KEENABLE_API_URL`.
+pub fn invalid_api_base_hint() -> String {
+    format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}.")
+}
+
 /// Report an invalid `KEENABLE_API_URL` with the fix and exit 1: as a
 /// structured YAML or JSON error on stdout for machine output (agent-facing
 /// commands without `-p`), otherwise as human text on stderr.
 /// `output` is the tool command's mode; None prints human text.
 pub fn exit_invalid_api_base(msg: &str, output: Option<crate::output::Output>) -> ! {
-    let hint = format!("Fix {API_URL_ENV} or unset it to use {DEFAULT_API_BASE_URL}.");
+    let hint = invalid_api_base_hint();
     if let Some(output) = output.filter(|o| o.is_machine()) {
         let out = serde_json::json!({
             "error": format!("Invalid {API_URL_ENV}"),
@@ -755,15 +774,8 @@ pub fn api_url_at(base: &str, path: &str) -> String {
 /// `Result` small as ApiError grows.
 pub async fn handle_response(resp: reqwest::Response) -> Result<Value, Box<ApiError>> {
     let status = resp.status();
-    let request_id = resp
-        .headers()
-        .get("x-request-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
-
     if status.is_success() {
+        let request_id = request_id(&resp);
         return resp.json::<Value>().await.map_err(|e| {
             Box::new(ApiError {
                 status: status.as_u16(),
@@ -774,7 +786,26 @@ pub async fn handle_response(resp: reqwest::Response) -> Result<Value, Box<ApiEr
             })
         });
     }
+    Err(Box::new(error_response(resp).await.0))
+}
 
+/// The API's `X-Request-Id`, for support.
+fn request_id(resp: &reqwest::Response) -> Option<String> {
+    resp.headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+/// The error a non-2xx response carries: the body's `error`, `message`,
+/// v1 fields and retry time, plus `X-Request-Id` (`request_id`) and, on a
+/// 429, `X-RateLimit-Reset`. Also returns the body when it was JSON, for
+/// callers that read more of it.
+pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>, String) {
+    let status = resp.status();
+    let request_id = request_id(&resp);
     // The API sends X-RateLimit-* on other statuses too (e.g. 400s); it is
     // only a retry time on a 429.
     let rate_limit_reset = resp
@@ -827,14 +858,15 @@ pub async fn handle_response(resp: reqwest::Response) -> Result<Value, Box<ApiEr
         request_id,
         ..Default::default()
     };
-    Err(Box::new(match &body_json {
-        Some(body) => err.with_v1_fields(body),
-        None => err,
-    }))
+    (
+        err.with_v1_fields_opt(body_json.as_ref()),
+        body_json,
+        body_text,
+    )
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1570,7 +1602,7 @@ mod tests {
         "api_error",
     ];
 
-    fn catalog() -> Vec<Value> {
+    pub(crate) fn catalog() -> Vec<Value> {
         serde_json::from_str::<Value>(ERROR_CATALOG)
             .expect("catalog is JSON")
             .as_array()
@@ -1777,10 +1809,8 @@ mod tests {
             );
             assert!(e["status"].as_u64().is_some(), "{code}: status");
             assert!(e["retryable"].is_boolean(), "{code}: retryable");
-            assert_eq!(
-                e["docs_url"].as_str().unwrap(),
-                format!("https://docs.keenable.ai/errors#{}", code.replace('_', "-"))
-            );
+            // Each docs_url is checked against `keenable docs errors <code>`
+            // in commands::docs (every_catalog_code_links_to_its_docs_url).
         }
     }
 

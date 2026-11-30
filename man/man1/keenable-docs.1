@@ -1,0 +1,81 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-docs 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-docs \- Open the docs page for a topic, or print its URL
+.SH SYNOPSIS
+\fBkeenable docs\fR [\fB\-\-print\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [<\fITOPIC\fR>] [<\fICODE\fR>]
+.SH DESCRIPTION
+Open the docs page for a topic, or print its URL
+.SH OPTIONS
+.TP
+\fB\-\-print\fR
+Print the URL on stdout instead of opening a browser
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+[\fITOPIC\fR]
+What to read about (case\-insensitive; default: the CLI reference)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+cli: The CLI reference (the default)
+.IP \(bu 2
+install: Install the CLI
+.IP \(bu 2
+login: keenable login / logout and API keys
+.IP \(bu 2
+mcp: keenable configure\-mcp / reset
+.IP \(bu 2
+search: keenable search
+.IP \(bu 2
+fetch: keenable fetch
+.IP \(bu 2
+monitors: keenable monitors
+.IP \(bu 2
+config: keenable config (default and forced search mode)
+.IP \(bu 2
+status: keenable status: the account, key and balance in use
+.IP \(bu 2
+session: \-\-session\-id
+.IP \(bu 2
+errors: API errors; add an error code for its section
+.IP \(bu 2
+exit\-codes: Exit codes of search, fetch and monitors
+.IP \(bu 2
+update: keenable update
+.IP \(bu 2
+proxy: Proxies, CA certificates and \-v
+.IP \(bu 2
+api\-url: KEENABLE_API_URL
+.IP \(bu 2
+api: The HTTP API reference
+.IP \(bu 2
+rate\-limits: Rate limits with and without a key
+.RE
+.TP
+[\fICODE\fR]
+An error code, after the `errors` topic (e.g. invalid_api_key)
+.SH EXTRA
+.nf
+Opens the page in your browser when stdout is a terminal. With \-\-print, or when stdout is
+piped, prints only the URL on stdout, so scripts and agents can use it. No API call.
+An error code that isn\*(Aqt in this CLI\*(Aqs catalog still gets a link, with a warning on stderr.
+
+Examples:
+  keenable docs                                   The CLI reference
+  keenable docs search                            The search section
+  keenable docs errors                            All API errors
+  keenable docs errors invalid_api_key            One error code\*(Aqs section
+  keenable docs errors invalid_api_key \-\-print    Print the URL instead of opening it
+  keenable docs exit\-codes \-\-print | pbcopy       Copy a link
+
+An unknown topic exits 2 and lists the topics. For a command\*(Aqs flags, run `keenable <command> \-\-help`.
+.fi

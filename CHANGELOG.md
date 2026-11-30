@@ -10,6 +10,75 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.11.0 - 2026-11-30
+
+- `keenable completion <bash|zsh|fish|powershell|elvish>` prints a shell
+  completion script, so Tab completes subcommands and flags. `keenable
+  completion --help` shows how to install it for each shell.
+- `keenable docs [TOPIC] [CODE]` opens the docs page for a topic, such as
+  `keenable docs fetch` or `keenable docs errors invalid_api_key`. With
+  `--print`, or when stdout is piped, it prints only the URL. An unknown topic
+  exits 2 and lists the topics.
+- New `keenable doctor`: checks the setup in one run and reports each check
+  as ok, warn or fail, with the fix: the CLI version (and whether a newer one
+  is out), `KEENABLE_API_URL`, `SSL_CERT_FILE` / `SSL_CERT_DIR`, the proxy in
+  use, whether the API answers (keyless `GET /v1/billing`), the API key
+  (`GET /v1/auth/user`), the background daemon, and the MCP setup of each
+  detected AI client. `--json` prints `{"ok": bool, "checks": [...]}` on
+  stdout. Exits 1 when a check fails. It changes nothing: no config (not
+  even the update-check cache) is written, and the daemon is neither started
+  nor stopped.
+- `keenable configure-mcp --verify` runs one search against
+  `https://api.keenable.ai` after configuring, with the key the clients get,
+  and prints `Verify: search ok (87 ms)`; a failed search makes
+  `configure-mcp` exit 1. On its own, `--verify` checks without configuring,
+  with each key the configured clients hold (`Verify (Cursor): search ok`),
+  so a revoked key in any client fails it. A client whose entry points at
+  another server, or whose config can't be read, fails it without its key
+  being sent.
+- The `X-API-Key` header in client MCP configs is found whatever its case
+  (`x-api-key`), by `configure-mcp`, `reset`, `logout` and `doctor`.
+- `configure-mcp` (and `doctor`) report a keyed client entry whose MCP URL
+  is not the one `configure-mcp` writes, or that has none ("Points at an
+  older endpoint"); before, only keyless entries were checked.
+- A Codex `config.toml` that doesn't parse is reported with the line and
+  the parser's message, without quoting the line itself (it may hold the
+  API key).
+- Release archives include man pages (`man/man1/keenable.1` and one page per
+  subcommand, such as `keenable-search.1`), generated from the same
+  definitions as `--help`: `man -M "$PWD/man" keenable` in an unpacked archive.
+
+## 0.10.0 - 2026-11-30
+
+- `-p` prints the organization's balance in dollars, exactly as the API
+  sends it: `Balance left: $399.996 (https://keenable.ai/console)`, from the
+  response's `usage.balance`. Servers that send no balance still get
+  `Credits left: N`. Ready for the API's new usage object (one `usage` per
+  fetch call, string amounts, no `credits_remaining`): a single-URL `fetch`
+  then adds the call's `usage` to the page it prints (YAML, `--json` and
+  `-p`), and a fetch of several URLs shows the call's balance.
+- `keenable login --non-interactive` and `keenable login --complete
+  <DEVICE_CODE>` log an agent in in two steps: the first prints the sign-in
+  link, the code and the next command (`next_step`, with the poll interval
+  and the code's expiry) as one line of JSON and exits; the second waits for
+  the approval, saves the key and prints `{"ok":true}` with the new key's
+  `org_id`, `key_id` and `label`. The device code is only in `next_step`,
+  never on stderr; `--complete -` reads it from stdin, out of the process
+  list. Failures are a JSON error on
+  stdout, with the same exit codes as search and fetch; a code that is still
+  valid (network error, login service failing) exits 7 or 9, not 1. Plain
+  `keenable login` is unchanged, and points at the two-step flow on stderr
+  when stdin isn't a terminal.
+- `KEENABLE_YES=1` (also `true`, `yes`, `on`, in any case) acts as `--yes` for
+  `configure-mcp`, `reset` and `monitors delete`, and
+  `KEENABLE_NON_INTERACTIVE=1` makes a plain `keenable login` run as
+  `keenable login --non-interactive`. Unset, empty, `0`, `false`, `no` and
+  `off` change nothing; any other value is ignored with a `warning: …` line
+  on stderr. Like `--yes`, the variable applies in a terminal too. Without a
+  terminal, `configure-mcp` and `reset` still refuse unless `--yes` or
+  `KEENABLE_YES` is set (or, for `configure-mcp`, "Proceed and don't ask
+  again" was chosen earlier); their hint now names both.
+
 ## 0.9.0 - 2026-11-29
 
 - New `keenable status`: the account, key and balance the CLI uses, at a

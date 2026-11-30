@@ -26,7 +26,7 @@ const KEY_PREFIX: &str = "keen_";
 
 /// Where the key `status` reports comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeySource {
+pub(crate) enum KeySource {
     /// `--api-key`.
     Flag,
     /// `KEENABLE_API_KEY`.
@@ -46,7 +46,7 @@ impl KeySource {
     }
 
     /// Where the key comes from, for people.
-    fn shown(self) -> String {
+    pub(crate) fn shown(self) -> String {
         match self {
             KeySource::Flag => "--api-key".into(),
             KeySource::Env => "KEENABLE_API_KEY".into(),
@@ -57,7 +57,7 @@ impl KeySource {
 
 /// The key `status` would use, the same way search and fetch pick it.
 #[derive(Debug, PartialEq)]
-enum Resolved {
+pub(crate) enum Resolved {
     Key {
         key: String,
         source: KeySource,
@@ -99,15 +99,65 @@ fn resolve(
     }
 }
 
+/// The key search and fetch would use against `base`, and the config it
+/// came from (`Value::Null` when there is none to read). `override_key` is
+/// the `--api-key` / `KEENABLE_API_KEY` key (blank ones already handled).
+/// Without an override, no home directory or a config that can't be read
+/// is an error, not "no key".
+pub(crate) fn resolve_key(
+    flag_given: bool,
+    override_key: Option<String>,
+    base: &str,
+) -> Result<(Resolved, Value), Box<ApiError>> {
+    let has_home = config::home_dir().is_some();
+    if override_key.is_none() && !has_home {
+        return Err(Box::new(ApiError::no_home()));
+    }
+    let cfg = match (has_home, override_key.is_some()) {
+        (false, _) => Value::Null,
+        (true, true) => config::get_config(),
+        (true, false) => config::read_config_checked()
+            .map_err(|(path, why)| Box::new(unreadable_config(&path, &why)))?,
+    };
+    let (stored, saved_elsewhere) = if override_key.is_some() {
+        (StoredKey::None, Vec::new())
+    } else {
+        (
+            config::stored_key_in(&cfg),
+            config::bases_with_keys_other_than(&cfg, base),
+        )
+    };
+    let resolved = resolve(flag_given, override_key, stored, saved_elsewhere);
+    Ok((resolved, cfg))
+}
+
+/// `GET /v1/auth/user` with `key`: the user and organization, with any copy
+/// of the key in the answer or the error masked. A 200 without `org_id` is
+/// not a confirmed key.
+pub(crate) async fn fetch_user(
+    client: &reqwest::Client,
+    base: &str,
+    key: &str,
+) -> Result<Value, Box<ApiError>> {
+    match api::get_json_at(client, base, "/v1/auth/user", TIMEOUT).await {
+        Ok(mut user) if text(&user["org_id"]).is_some() => {
+            Scrubber::new(key).value(&mut user);
+            Ok(user)
+        }
+        Ok(_) => Err(Box::new(unconfirmed_key())),
+        Err(e) => Err(Box::new(redact(*e, key))),
+    }
+}
+
 /// Replaces every copy of a key in text with the masked key: server text
 /// (an error, a URL in an answer) that echoes the key must not print it.
-struct Scrubber {
+pub(crate) struct Scrubber {
     key: String,
     masked: String,
 }
 
 impl Scrubber {
-    fn new(key: &str) -> Self {
+    pub(crate) fn new(key: &str) -> Self {
         let key = key.trim();
         Self {
             key: key.to_string(),
@@ -115,7 +165,7 @@ impl Scrubber {
         }
     }
 
-    fn text(&self, text: &mut String) {
+    pub(crate) fn text(&self, text: &mut String) {
         if !self.key.is_empty() && text.contains(&self.key) {
             *text = text.replace(&self.key, &self.masked);
         }
@@ -144,7 +194,7 @@ impl Scrubber {
 }
 
 /// `err` with every copy of `key` in its text masked.
-fn redact(mut err: ApiError, key: &str) -> ApiError {
+pub(crate) fn redact(mut err: ApiError, key: &str) -> ApiError {
     let scrubber = Scrubber::new(key);
     let scrub = |text: &mut String| scrubber.text(text);
     scrub(&mut err.error);
@@ -157,6 +207,7 @@ fn redact(mut err: ApiError, key: &str) -> ApiError {
         &mut err.rate_limit_reset,
         &mut err.request_id,
         &mut err.transport_hint,
+        &mut err.server_billing_url,
     ]
     .into_iter()
     .flatten()
@@ -196,7 +247,7 @@ fn unconfirmed_key() -> ApiError {
 /// `key` safe to show: the `keen_` prefix (when the key has it) and the
 /// last 4 characters, e.g. `keen_…wxyz`. A key too short to hide most of
 /// it shows no characters of its own at all.
-fn mask_key(key: &str) -> String {
+pub(crate) fn mask_key(key: &str) -> String {
     let key = key.trim();
     let (prefix, rest) = match key.strip_prefix(KEY_PREFIX) {
         Some(rest) => (KEY_PREFIX, rest),
@@ -355,14 +406,14 @@ fn not_logged_in(output: Output, data: &Value, modes: &Modes, warning: &str, hin
 }
 
 /// The fix when keys are saved only for other API bases.
-fn other_base_hint(base: &str) -> String {
+pub(crate) fn other_base_hint(base: &str) -> String {
     format!(
         "Pass a key for {base} with KEENABLE_API_KEY or --api-key, or run `keenable login` to save one for it. To use a saved key, set {API_URL_ENV} to its address (unset, it is {DEFAULT_API_BASE_URL})."
     )
 }
 
 /// "Logged in to <org> as <email>", with what the API knows of each.
-fn logged_in_line(user: &Value) -> String {
+pub(crate) fn logged_in_line(user: &Value) -> String {
     let who = text(&user["email"])
         .or_else(|| text(&user["display_name"]))
         .or_else(|| text(&user["user_id"]));
@@ -383,37 +434,18 @@ fn login_hint_shown() -> String {
 /// Run `keenable status`.
 pub async fn status(output: Output, api_key: Option<&str>) {
     let override_key = key_override_or_exit(api_key, output);
-    let has_home = config::home_dir().is_some();
-    if override_key.is_none() && !has_home {
-        handle_api_error((ApiError::no_home(), false), output);
-    }
-    // Without a home directory there is no config to read: only reached
-    // with a key override. Without one, a config that can't be read is an
-    // error, not "no key".
-    let cfg = match (has_home, override_key.is_some()) {
-        (false, _) => Value::Null,
-        (true, true) => config::get_config(),
-        (true, false) => match config::read_config_checked() {
-            Ok(cfg) => cfg,
-            Err((path, why)) => handle_api_error((unreadable_config(&path, &why), false), output),
-        },
-    };
-    let (stored, saved_elsewhere) = if override_key.is_some() {
-        (StoredKey::None, Vec::new())
-    } else {
-        (
-            config::stored_key_in(&cfg),
-            config::bases_with_keys_other_than(&cfg, api::api_base()),
-        )
-    };
     let base = api::api_base();
+    let (resolved, cfg) = match resolve_key(api_key.is_some(), override_key, base) {
+        Ok(found) => found,
+        Err(e) => handle_api_error((*e, false), output),
+    };
     let modes = Modes::of(&cfg);
 
     if output.is_human() {
         ui::header("keenable status");
     }
 
-    let (key, source) = match resolve(api_key.is_some(), override_key, stored, saved_elsewhere) {
+    let (key, source) = match resolved {
         Resolved::Key { key, source } => (key, source),
         Resolved::Keyless => {
             let data = unauthenticated_json(base, ("tier", json!("keyless")), LOGIN_HINT, &modes);
@@ -450,20 +482,13 @@ pub async fn status(output: Output, api_key: Option<&str>) {
         Err(e) => handle_api_error((e.into(), true), output),
     };
     let (user, billing) = tokio::join!(
-        api::get_json_at(&client, base, "/v1/auth/user", TIMEOUT),
+        fetch_user(&client, base, &key),
         api::get_json_at(&client, base, "/v1/billing", TIMEOUT),
     );
+    let user = user.unwrap_or_else(|e| handle_api_error((*e, true), output));
     // Server text can echo the key, in an error or an answer: it is masked
     // before any of it is shown.
     let scrubber = Scrubber::new(&key);
-    let user = match user {
-        Ok(mut user) if text(&user["org_id"]).is_some() => {
-            scrubber.value(&mut user);
-            user
-        }
-        Ok(_) => handle_api_error((unconfirmed_key(), true), output),
-        Err(e) => handle_api_error((redact(*e, &key), true), output),
-    };
     let (balance, billing_url, balance_problem) = match billing {
         Ok(mut b) => {
             scrubber.value(&mut b);
