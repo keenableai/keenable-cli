@@ -10,22 +10,37 @@ that heading into the version number.
 
 ## Unreleased
 
-- Agent skills: the new `skills/` folder holds five skills that teach coding
+- **Agent skills**, built on the skills @elliottwaves-20 proposed in #147
+  (thank you!). The new `skills/` folder holds five skills that teach coding
   agents to use the CLI: `keenable` (a router for any live-web task),
   `keenable-search` (`keenable search`), `keenable-fetch` (`keenable fetch`),
   `keenable-research` (multi-source research with citations) and
-  `keenable-docs-lookup` (current docs before writing code). They build on
-  the skills @elliottwaves-20 proposed in #147. Install them with
-  `npx skills add keenableai/keenable-cli`, or with the new `keenable setup
-  skills`: it installs the skills built into the binary for every detected
-  agent (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Windsurf, Devin,
-  GitHub Copilot), or the ones named with `--agent`, at user level or with
-  `--project`. It lists what it writes and asks first (`--yes`,
-  `KEENABLE_YES=1`, `--dry-run`), leaves folders it did not install alone
-  unless `--force`, records and logs every folder, and `--remove` deletes
-  exactly the files it wrote. `keenable setup` shows whether each agent has
-  the skills and whether they are up to date. `keenable setup mcp` is
-  `keenable configure-mcp`. `keenable docs skills` opens the docs.
+  `keenable-docs-lookup` (current docs before writing code). They pre-approve
+  only read-only commands (`keenable search` / `fetch`, and `status`,
+  `doctor` in the router), never `configure-mcp`, `reset` or `monitors`.
+  Install them with `npx skills add keenableai/keenable-cli`, or with the new
+  `keenable setup skills`, which installs the skills built into the binary,
+  so they always match the installed CLI: for every detected agent (Claude
+  Code, Codex, Cursor, Gemini CLI, OpenCode, Windsurf, Devin, GitHub
+  Copilot) or the ones named with `--agent`, at user level or with
+  `--project`. An absolute `CLAUDE_CONFIG_DIR` (Claude Code) or
+  `XDG_CONFIG_HOME` (OpenCode, Devin) moves the user-level folder when
+  `KEENABLE_HOME` is not set; project folders stay in the project. It lists
+  what it writes and asks first (`--yes` or `KEENABLE_YES=1` skips the
+  question, except that installing into Claude Code from inside Claude Code
+  needs `--yes`; `--dry-run` changes nothing), leaves folders it did not
+  install alone unless `--force`, never writes or deletes through a link at
+  or inside a skill folder (a linked skills folder, such as
+  `~/.claude/skills`, is followed, and the plan shows where it leads),
+  records each skill file it owns (writes, or takes over with `--force`) in
+  `~/.keenable/config.json`, logs each file it changes in `changes.jsonl`,
+  and
+  `--remove` deletes exactly those files. After `keenable update`, run the
+  same install command again (same `--agent` / `--project`) to update the
+  skills. `keenable setup` shows whether each agent
+  (and each project it installed into) has the skills and whether they are
+  up to date. `keenable setup mcp` is `keenable configure-mcp`. `keenable
+  docs skills` opens the docs.
 - `configure-mcp` lists what it will change before changing it: each client
   with the files it writes, and each project `.claude/settings.local.json`
   whose allow list loses `WebSearch` / `WebFetch` (the first 10, then "and N
