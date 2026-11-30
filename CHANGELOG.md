@@ -10,6 +10,13 @@ that heading into the version number.
 
 ## Unreleased
 
+- `-p` prints the organization's balance in dollars, exactly as the API
+  sends it: `Balance left: $399.996 (https://keenable.ai/console)`, from the
+  response's `usage.balance`. Servers that send no balance still get
+  `Credits left: N`. Ready for the API's new usage object (one `usage` per
+  fetch call, string amounts, no `credits_remaining`): a single-URL `fetch`
+  then adds the call's `usage` to the page it prints (YAML, `--json` and
+  `-p`), and a fetch of several URLs shows the call's balance.
 - `keenable login --non-interactive` and `keenable login --complete
   <DEVICE_CODE>` log an agent in in two steps: the first prints the sign-in
   link, the code and the next command (`next_step`, with the poll interval
