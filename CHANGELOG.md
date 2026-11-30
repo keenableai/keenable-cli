@@ -39,6 +39,12 @@ that heading into the version number.
   keyless per-second limit and each URL once toward the hourly limit. Needs
   the API with keyless 20-URL fetch; an older API answers more than 10 URLs
   with its own `invalid_parameter` error (exit 8).
+- **`keenable mcp`**: a local stdio MCP server for clients that only start
+  stdio servers (Claude Desktop and others), without Node.js. It forwards
+  each JSON-RPC message on stdin to Keenable's hosted MCP server (`/mcp` with
+  an API key, `/mcp-public` without) and writes the answers to stdout, one
+  JSON line each. Client config: `{"command": "keenable", "args": ["mcp"]}`.
+  The key comes from `--api-key`, `KEENABLE_API_KEY` or `keenable login`.
 - **Retries and timeouts** for `search` and `fetch`. A rate limit (429), a
   server error (5xx) or a network error is now retried twice by default, with
   backoff (1s, 2s, 4s, up to 8s); a 429 waits for its `Retry-After` when that
