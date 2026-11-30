@@ -271,9 +271,15 @@ fn has_id(m: &Value) -> bool {
 }
 
 /// The ids of the requests in `message` (a notification or a response to
-/// the server has none): each needs an answer on stdout.
+/// the server has none): each needs an answer on stdout. A message with an
+/// id that is not a response counts even without a `method`: the server
+/// rejects it (a JSON-RPC error with a null id), and the client still waits
+/// for an answer to that id.
 fn request_ids(message: &Value) -> Vec<Value> {
-    let one = |m: &Value| (m.get("method").is_some() && has_id(m)).then(|| m["id"].clone());
+    let one = |m: &Value| {
+        (has_id(m) && m.get("result").is_none() && m.get("error").is_none())
+            .then(|| m["id"].clone())
+    };
     match message {
         Value::Array(items) => items.iter().filter_map(one).collect(),
         m => one(m).into_iter().collect(),
@@ -636,6 +642,11 @@ mod tests {
             {"jsonrpc":"2.0","id":null,"method":"m"}
         ]);
         assert_eq!(request_ids(&batch), vec![json!(1)]);
+        // An id without a method still waits for an answer.
+        assert_eq!(
+            request_ids(&json!({"jsonrpc":"2.0","id":7})),
+            vec![json!(7)]
+        );
         assert!(request_ids(&json!({"jsonrpc":"2.0","method":"n"})).is_empty());
         assert!(is_initialize(&json!({"id":0,"method":"initialize"})));
         assert!(!is_initialize(&json!({"method":"initialize"})));

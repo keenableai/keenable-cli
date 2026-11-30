@@ -134,6 +134,14 @@ async fn serve(stream: TcpStream, seen: Log) -> std::io::Result<()> {
                 r#"{"error":"requires_auth","message":"Invalid API key","code":"invalid_api_key"}"#,
             ),
             (Some("tools/call"), Some("empty")) => respond("200 OK", "application/json", "", ""),
+            // Like the MCP SDK: a message it can't read as JSON-RPC is a 400
+            // with a null id.
+            (None, _) => respond(
+                "400 Bad Request",
+                "application/json",
+                "",
+                r#"{"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error: Invalid JSON-RPC message"},"id":null}"#,
+            ),
             _ => respond(
                 "200 OK",
                 "application/json",
@@ -229,6 +237,7 @@ async fn keyed_session_round_trip() {
         call(3, "server_error"),
         call(4, "unauthorized"),
         call(5, "empty"),
+        r#"{"jsonrpc":"2.0","id":6}"#.to_string(),
         "{not json".to_string(),
     ];
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
@@ -274,14 +283,16 @@ async fn keyed_session_round_trip() {
     );
     // A 200 without a body still answers the request.
     assert_eq!(by_id(&messages, json!(5))["error"]["code"], -32000);
+    // An id without a method: the server's null-id error, with that id.
+    assert_eq!(by_id(&messages, json!(6))["error"]["code"], -32700);
     // A line that isn't JSON: a parse error with a null id.
     assert_eq!(by_id(&messages, Value::Null)["error"]["code"], -32700);
     // Nothing answers the notification; one line per message.
-    assert_eq!(messages.len(), 8, "{messages:?}");
+    assert_eq!(messages.len(), 9, "{messages:?}");
 
     let log = log.lock().unwrap().clone();
     let posts: Vec<&Req> = log.iter().filter(|r| r.method == "POST").collect();
-    assert_eq!(posts.len(), 7);
+    assert_eq!(posts.len(), 8);
     for req in &posts {
         assert_eq!(req.path, "/mcp");
         assert_eq!(req.header("x-api-key"), Some(KEY));
