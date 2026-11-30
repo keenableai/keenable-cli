@@ -39,10 +39,18 @@ expect pass 'gh pr merge "$pr" --admin --squash'
 expect pass 'git push origin HEAD:release/v1.0.0'
 expect pass 'git push -u origin "$branch"'
 expect pass 'gh api -X DELETE "repos/$repo/actions/caches/$id"'
-expect fail 'git push origin \\
+expect fail 'git push origin \
   --delete "$branch"'
-expect fail 'gh pr merge "$pr" --squash \\
+expect fail 'gh pr merge "$pr" --squash \
   -d'
+
+expect fail 'git push origin --de\
+lete "$branch"'
+expect fail 'gh pr merge "$pr" --delete-bra\
+nch'
+# File names are taken as they are: spaces and glob characters included.
+expect fail 'git push origin --delete "$branch"' 'with space.sh'
+expect fail 'git push origin --delete "$branch"' '[ab]*.sh'
 
 # The marker exempts only the tap's merge, and only in the tap script and its test.
 tap_merge='gh pr merge "$pr" --repo "$tap" --squash --delete-branch # release-branches-kept: other-branch'

@@ -33,25 +33,32 @@ pattern=$(IFS='|'; echo "${patterns[*]}")
 read -r -a paths <<<"${CHECK_PATHS:-tools .github}"
 
 # One logical command per output line, as file:line:text: a line ending in a
-# backslash is joined with the next, so a command split across lines is
-# matched whole and reported at its first line.
+# backslash is joined with the next as the shell does (backslash and newline
+# removed, nothing added), so a command split across lines, even inside a
+# word, is matched whole and reported at its first line.
 logical_lines() {
-  local files rc=0
-  files=$(find "${paths[@]}" -type f ! -name check-release-branches-kept.sh \
-    ! -name test-check-release-branches-kept.sh) || return 2
-  [ -n "$files" ] || return 0
-  # shellcheck disable=SC2086 # tooling paths contain no spaces
+  local list rc=0
+  local -a files
+  list=$(mktemp)
+  if ! find "${paths[@]}" -type f ! -name check-release-branches-kept.sh \
+    ! -name test-check-release-branches-kept.sh -print0 >"$list"; then
+    rm -f "$list"
+    return 2
+  fi
+  mapfile -d '' -t files <"$list"
+  rm -f "$list"
+  [ "${#files[@]}" -gt 0 ] || return 0
   awk '
     FNR == 1 && buf != "" { print prev ":" start ":" buf; buf = "" }
     {
       if (buf == "") start = FNR
       line = $0
-      if (sub(/\\$/, "", line)) { buf = buf line " "; prev = FILENAME; next }
+      if (sub(/\\$/, "", line)) { buf = buf line; prev = FILENAME; next }
       print FILENAME ":" start ":" buf line
       buf = ""
     }
     END { if (buf != "") print prev ":" start ":" buf }
-  ' $files || rc=$?
+  ' "${files[@]}" || rc=$?
   return "$rc"
 }
 
