@@ -182,6 +182,14 @@ pub fn check_config_writable() -> Result<(), ConfigError> {
         .map_err(|e| ConfigError::Write(target, e))
 }
 
+/// Exit 1 now unless config.json can take a write (`check_config_writable`):
+/// before a command changes files whose rollback records go there.
+pub fn ensure_config_can_be_written() {
+    if let Err(e) = check_config_writable() {
+        e.exit();
+    }
+}
+
 pub const CONFIG_ERROR_HINT: &str = "Fix the file, or delete it and run keenable login again.";
 
 fn config_error_message(path: &Path, why: &str) -> String {
@@ -584,8 +592,29 @@ pub fn add_managed_deny_tools(tools: &[String]) {
     set_config_value("managed_deny_tools", Value::from(all));
 }
 
+/// Replace the record with exactly `tools` (`[]`: configure owns no deny).
+pub fn set_managed_deny_tools(tools: &[String]) {
+    set_config_value("managed_deny_tools", Value::from(tools.to_vec()));
+}
+
 pub fn clear_managed_deny_tools() {
     remove_config_value("managed_deny_tools");
+}
+
+// Whether configure-mcp wrote OpenCode's `permission.websearch: "deny"`:
+// true when it did, false for a fresh --keep-builtin-tools setup (a deny is
+// the user's), none for setups from before the record (reset removes it).
+
+pub fn get_opencode_deny_managed() -> Option<bool> {
+    get_config()["opencode_deny_managed"].as_bool()
+}
+
+pub fn set_opencode_deny_managed(managed: bool) {
+    set_config_value("opencode_deny_managed", Value::Bool(managed));
+}
+
+pub fn clear_opencode_deny_managed() {
+    remove_config_value("opencode_deny_managed");
 }
 
 // Allow entries configure-mcp removed from Claude Code settings files (the

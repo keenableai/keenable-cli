@@ -668,3 +668,76 @@ def test_unreadable_project_file_is_named_and_left_alone(mcp):
     assert res.code == 0, res.err
     assert "~/dev/x/.claude/settings.local.json can't be read or parsed" in res.err
     assert project.read_text() == "{not json"
+
+
+@pytest.mark.offline
+def test_reset_undoes_an_opencode_deny_after_a_later_keep_run(mcp):
+    """configure wrote the deny; a later --keep-builtin-tools run leaves it;
+    reset still removes it, since configure made it."""
+    home = Path(mcp.home)
+    cfg = home / ".config" / "opencode" / "opencode.json"
+    cfg.parent.mkdir(parents=True)
+    assert mcp("configure-mcp", "--opencode", "--yes", key=False).code == 0
+    assert read_json(cfg)["permission"]["websearch"] == "deny"
+    assert mcp("configure-mcp", "--opencode", "--yes", "--keep-builtin-tools",
+               key=False).code == 0
+
+    res = mcp("reset", "--opencode", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert "websearch" not in read_json(cfg).get("permission", {})
+
+
+@pytest.mark.offline
+def test_reset_keeps_a_users_opencode_deny_after_a_fresh_keep_run(mcp):
+    home = Path(mcp.home)
+    cfg = home / ".config" / "opencode" / "opencode.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(json.dumps({"permission": {"websearch": "deny"}}))
+    assert mcp("configure-mcp", "--opencode", "--yes", "--keep-builtin-tools",
+               key=False).code == 0
+
+    res = mcp("reset", "--opencode", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert read_json(cfg)["permission"]["websearch"] == "deny"
+
+
+@pytest.mark.offline
+def test_a_retried_reset_keeps_the_users_own_deny(mcp):
+    """The first reset undoes configure's deny and then fails on a project
+    file; the retry must not fall back to removing every deny."""
+    home = Path(mcp.home)
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"permissions": {"deny": ["WebFetch"]}}))
+    project = claude_project(home, ["WebSearch"])
+    assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
+
+    good = project.read_text()
+    project.write_text("{not json")
+    assert mcp("reset", "--claude-code", "--yes", key=False).code == 1
+    assert read_json(settings)["permissions"]["deny"] == ["WebFetch"]
+
+    project.write_text(good)
+    assert mcp("reset", "--claude-code", "--yes", key=False).code == 0
+    assert read_json(settings)["permissions"]["deny"] == ["WebFetch"]
+    assert "managed_deny_tools" not in read_json(home / ".keenable" / "config.json")
+
+
+@pytest.mark.offline
+def test_keep_run_on_an_older_setup_leaves_resets_fallback(mcp):
+    """A setup from before the deny record (configured, no record): a keep
+    run must not record "configure owns no deny", so reset still removes
+    the denies configure made."""
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
+    cfg_path = home / ".keenable" / "config.json"
+    cfg = read_json(cfg_path)
+    cfg.pop("managed_deny_tools")
+    cfg_path.write_text(json.dumps(cfg))
+
+    assert mcp("configure-mcp", "--claude-code", "--yes", "--keep-builtin-tools",
+               key=False).code == 0
+    assert mcp("reset", "--claude-code", "--yes", key=False).code == 0
+    deny = read_json(home / ".claude" / "settings.json").get("permissions", {}).get("deny", [])
+    assert "WebSearch" not in deny and "WebFetch" not in deny

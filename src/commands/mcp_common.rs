@@ -331,7 +331,7 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
         // The rollback records (managed_deny_tools, managed_allow_removals)
         // go to config.json after each client write: make sure it can take
         // them before anything is changed.
-        config::ensure_config_writable();
+        config::ensure_config_can_be_written();
         let plan = ConfigurePlan::new(&targets, keep_builtin);
         print_plan(&targets, &plan);
 
@@ -519,6 +519,7 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
     let mut config_changed = false;
     let mut ok = true;
     let mut main_allow_removed: Vec<String> = Vec::new();
+    let mut opencode_deny_added = false;
 
     // Step 1: Remove duplicate entries (other names pointing at Keenable's URL)
     let servers = config
@@ -618,13 +619,20 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
                 "Built-in search tools left as they are ({})",
                 "--keep-builtin-tools"
             ));
-            // An empty record, so reset knows configure added no denies and
-            // leaves the user's own alone (no record means "remove both").
-            if ide.flag == "claude-code" && config::get_managed_deny_tools().is_none() {
-                config::add_managed_deny_tools(&[]);
+            // A fresh setup: record that configure owns no deny, so reset
+            // leaves the user's own. An existing entry without a record is
+            // an older setup whose denies configure made: leave it
+            // unrecorded, so reset removes them as before.
+            if existing.is_none() {
+                if ide.flag == "claude-code" && config::get_managed_deny_tools().is_none() {
+                    config::add_managed_deny_tools(&[]);
+                }
+                if ide.flag == "opencode" && config::get_opencode_deny_managed().is_none() {
+                    config::set_opencode_deny_managed(false);
+                }
             }
         } else if ide.flag == "opencode" {
-            disable_opencode_standard_tools(&mut config, &mut config_changed);
+            opencode_deny_added = disable_opencode_standard_tools(&mut config, &mut config_changed);
         } else {
             let outcome = disable_standard_tools(
                 &mut config,
@@ -647,6 +655,9 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
             return false;
         }
         config::add_managed_allow_removal(&ide.config_path, &main_allow_removed);
+        if opencode_deny_added {
+            config::set_opencode_deny_managed(true);
+        }
     }
     if ide.has_standard_tools {
         config::set_keeps_builtin_tools(ide.flag, plan.keep_builtin);
@@ -1022,9 +1033,11 @@ fn reset_ide(ide: &IDEDef) -> bool {
     // Step 3: Restore standard tools where the client has them
     let mut main_allow_restored = false;
     if ide.has_standard_tools {
-        if ide.flag == "opencode" && config::keeps_builtin_tools(ide.flag) {
-            // configure left the tools as they were: a deny is the user's.
-            ui::sub_done("Built-in search tools were left as they are by configure");
+        if ide.flag == "opencode" && config::get_opencode_deny_managed() == Some(false) {
+            // configure never wrote the deny: it is the user's.
+            ui::sub_done(
+                "Built-in search tools were not disabled by configure — leaving them as-is",
+            );
         } else if ide.flag == "opencode" {
             restore_opencode_standard_tools(&mut config, &mut config_changed);
         } else {
@@ -1052,6 +1065,14 @@ fn reset_ide(ide: &IDEDef) -> bool {
     }
     if main_allow_restored {
         config::remove_managed_allow_removal(&ide.config_path);
+    }
+    if ide.flag == "opencode" {
+        config::clear_opencode_deny_managed();
+    }
+    // The denies are undone; forget the record once nothing is left to
+    // restore (until then `[]` keeps a retry from removing the user's).
+    if ide.flag == "claude-code" && config::get_managed_allow_removals().is_empty() {
+        config::clear_managed_deny_tools();
     }
     if ide.has_standard_tools {
         config::set_keeps_builtin_tools(ide.flag, false);
@@ -1827,7 +1848,9 @@ fn remove_from_allow_list_quiet(
     }
 }
 
-fn disable_opencode_standard_tools(config: &mut Value, changed: &mut bool) {
+/// Deny OpenCode's built-in search tools. Returns whether it added a deny
+/// (the caller records that once the file is written).
+fn disable_opencode_standard_tools(config: &mut Value, changed: &mut bool) -> bool {
     let already_denied: Vec<&&str> = OPENCODE_STANDARD_TOOLS
         .iter()
         .filter(|tool| {
@@ -1843,6 +1866,7 @@ fn disable_opencode_standard_tools(config: &mut Value, changed: &mut bool) {
             "Standard tools already disabled: {}",
             OPENCODE_STANDARD_TOOLS.join(", ")
         ));
+        false
     } else {
         let mut missing = Vec::new();
         ensure_object(config, "permission");
@@ -1857,6 +1881,7 @@ fn disable_opencode_standard_tools(config: &mut Value, changed: &mut bool) {
         }
         *changed = true;
         ui::sub_success(&format!("Disabled standard tools: {}", missing.join(", ")));
+        true
     }
 }
 
@@ -1908,7 +1933,9 @@ fn restore_standard_tools(config: &mut Value, changed: &mut bool, log: &LogCtx) 
             ui::sub_done("Standard tools were not disabled");
         }
     }
-    config::clear_managed_deny_tools();
+    // Nothing left to undo here. `[]`, not no record: no record means
+    // "remove both", which a retried reset would apply to the user's denies.
+    config::set_managed_deny_tools(&[]);
     true
 }
 
