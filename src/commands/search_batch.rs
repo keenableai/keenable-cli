@@ -86,7 +86,17 @@ pub async fn search_batch(
     let mut errors = Vec::new();
     // Await in input order: each result is printed as soon as it and every
     // one before it are in.
-    for (i, (query, task)) in queries.iter().zip(tasks).enumerate() {
+    let mut tasks = tasks.into_iter();
+    for (i, query) in queries.iter().enumerate() {
+        if ui::stdout_closed() {
+            // The reader went away (`| head -1`): send no more searches,
+            // which would each be billed for output nobody reads.
+            for task in tasks.by_ref() {
+                task.abort();
+            }
+            break;
+        }
+        let task = tasks.next().expect("one task per query");
         let result = task.await.unwrap_or_else(|e| Err(join_failure(e)));
         match result {
             Ok(mut data) => {
@@ -138,9 +148,15 @@ pub async fn search_batch(
         );
     }
     if successes.is_empty() {
+        if ui::stdout_closed() && errors.len() < total {
+            // Stopped early: not every query ran, so don't say they all failed.
+            std::process::exit(dominant_exit_code(&errors));
+        }
         if output.is_human() {
-            ui::error(&format!("All {total} {} failed.", plural(total)));
-            eprintln!();
+            if total > 1 {
+                ui::error(&format!("All {total} queries failed."));
+                eprintln!();
+            }
         } else if total > 1 {
             ui::error_line(&format!("all {total} queries failed"));
         }

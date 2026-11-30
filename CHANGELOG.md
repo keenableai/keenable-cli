@@ -16,7 +16,8 @@ that heading into the version number.
   skipped). Output is JSON Lines, one object per query in input order:
   `{"query": ..., plus the response}` or `{"query": ..., "error": {...}}`;
   `--fields` / `--jq` apply per line, and `-p` prints each query's results
-  under its own label. The run fails only when every query failed. `--jsonl`
+  under its own label. The run fails only when every query failed, and stops
+  sending searches once the reader of stdout goes away (`| head -1`). `--jsonl`
   prints a single search as such a line. `keenable search a b` without
   `--batch` is still refused, now with a tip naming `--batch`.
 - `keenable search -` with several lines on stdin still joins them into one
