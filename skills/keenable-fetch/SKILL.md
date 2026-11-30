@@ -1,6 +1,6 @@
 ---
 name: keenable-fetch
-description: Reads web pages as clean markdown with the Keenable CLI (keenable fetch), up to 20 URLs in one call. Use whenever the user gives a URL and wants its content, a summary or a fact from it, or when a search result has to be read in full before relying on it. Can return only what a prompt asks for, read the live page rather than the stored copy, and return a page's links. One URL works without an API key.
+description: Reads web pages as clean markdown with the Keenable CLI (keenable fetch), up to 20 URLs in one call. Use whenever the user gives a URL and wants its content, a summary or a fact from it, or when a search result has to be read in full before relying on it. Can return only what a prompt asks for, read the live page rather than the stored copy, and return a page's links. Works without an API key.
 allowed-tools: Bash(keenable fetch *)
 ---
 
@@ -60,7 +60,7 @@ keenable fetch https://example.com --jq .content > page.md
 keenable fetch https://example.com/changelog --max-age-hours 0 --max-chars 20000
 ```
 
-## Structured data (API key needed)
+## Structured data
 
 - `--schema @plans.json` (or inline JSON, root type object) returns a typed answer in
   `structured`.

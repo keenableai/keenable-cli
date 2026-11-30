@@ -20,8 +20,7 @@ exit codes are in the keenable skill. Read them first if they are not loaded.
    once. Narrow with `--site` and `--published-after` where they fit. When coverage is
    thin, search again from a different angle.
 3. **Read the strongest sources.** Fetch the best results in one call instead of
-   trusting snippets (several URLs need an API key; without one, fetch them one at a
-   time). Pass `--prompt` to pull only the facts you need from long pages, and
+   trusting snippets (up to 20 URLs per call, with or without an API key). Pass `--prompt` to pull only the facts you need from long pages, and
    `--links` to follow a page to its primary source.
    Check each search's exit code before you read its output: on exit 5 stop, on exit 4
    wait, as the keenable skill says.
