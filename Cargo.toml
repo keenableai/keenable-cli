@@ -1,6 +1,6 @@
 [package]
 name = "keenable-cli"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 description = "Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP"
 license = "MIT"
@@ -19,7 +19,7 @@ name = "keenable"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "string"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 rustls-native-certs = "0.8"
@@ -40,6 +40,7 @@ axoupdater = "0.10.2"
 jaq-core = "3.1.2"
 jaq-std = "3.0.4"
 jaq-json = { version = "2.0.3", features = ["serde"] }
+clap_complete = "4.6"
 
 # The profile that 'dist' will build with
 [profile.dist]

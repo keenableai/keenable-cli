@@ -9,6 +9,7 @@ use std::io::IsTerminal;
 use crate::api::{KeyCheck, validate_api_key_at};
 use crate::config;
 use crate::constants::DEFAULT_API_BASE_URL;
+use crate::env;
 use crate::ui;
 
 use std::path::PathBuf;
@@ -852,8 +853,9 @@ fn require_terminal() {
     if !std::io::stdin().is_terminal() {
         ui::error("Confirmation needed, but stdin is not a terminal");
         ui::hint(&format!(
-            "Re-run with {} to skip the confirmation prompt",
-            "--yes".cyan()
+            "Re-run with {} (or set {}) to skip the confirmation prompt",
+            "--yes".cyan(),
+            "KEENABLE_YES=1".cyan()
         ));
         eprintln!();
         std::process::exit(1);
@@ -861,7 +863,9 @@ fn require_terminal() {
 }
 
 fn confirm_configure(ide_names: &[&str], yes: bool) -> bool {
-    if yes || config::get_skip_setup_confirmation() {
+    // KEENABLE_YES is read only here, where a prompt would follow, so the
+    // status-only run never warns about its value.
+    if env::yes_or(yes || config::get_skip_setup_confirmation()) {
         return true;
     }
     require_terminal();
@@ -904,8 +908,8 @@ fn confirm_configure(ide_names: &[&str], yes: bool) -> bool {
 
 fn confirm_reset(ide_names: &[&str], yes: bool) -> bool {
     // Unlike configure, the stored skip_setup_confirmation does not apply:
-    // reset is destructive, so only an explicit --yes skips the prompt.
-    if yes {
+    // reset is destructive, so only --yes or KEENABLE_YES skips the prompt.
+    if env::yes_or(yes) {
         return true;
     }
     require_terminal();

@@ -169,6 +169,17 @@ impl Drop for Home {
 }
 
 async fn keenable(home: &Home, api_url: &str, args: &[&str], stdin: &str) -> Output {
+    keenable_with_env(home, api_url, args, stdin, &[]).await
+}
+
+/// `keenable` with extra environment variables set.
+async fn keenable_with_env(
+    home: &Home,
+    api_url: &str,
+    args: &[&str],
+    stdin: &str,
+    envs: &[(&str, &str)],
+) -> Output {
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
     cmd.args(args)
         .env("KEENABLE_HOME", &home.0)
@@ -184,6 +195,8 @@ async fn keenable(home: &Home, api_url: &str, args: &[&str], stdin: &str) -> Out
         .kill_on_drop(true);
     for var in [
         "KEENABLE_API_KEY",
+        "KEENABLE_YES",
+        "KEENABLE_NON_INTERACTIVE",
         "HTTPS_PROXY",
         "https_proxy",
         "HTTP_PROXY",
@@ -196,6 +209,7 @@ async fn keenable(home: &Home, api_url: &str, args: &[&str], stdin: &str) -> Out
     ] {
         cmd.env_remove(var);
     }
+    cmd.envs(envs.iter().copied());
     let mut child = cmd.spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     input.write_all(stdin.as_bytes()).await.unwrap();
@@ -576,6 +590,62 @@ async fn non_interactive_prints_the_handshake_and_exits_without_polling() {
     assert_eq!(stub.seen(CODE).len(), 1);
     assert!(stub.seen(TOKEN).is_empty());
     assert!(home.config().get("api_keys").is_none());
+}
+
+#[tokio::test]
+async fn keenable_non_interactive_makes_plain_login_print_the_handshake() {
+    let stub = Stub::start(vec![(CODE, vec![agent_code(None)])]).await;
+    let home = Home::new("env-agent-start");
+
+    let out = keenable_with_env(
+        &home,
+        &stub.base,
+        &["login"],
+        "",
+        &[("KEENABLE_NON_INTERACTIVE", "True")],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert_eq!(v["verification_code"], "ABCD-EFGH");
+    // The same handshake as --non-interactive (its shape is tested there).
+    assert_eq!(
+        v["next_step"].as_array().unwrap()[..4],
+        json!(["keenable", "login", "--complete", "dev_123"])
+            .as_array()
+            .unwrap()[..]
+    );
+
+    // Step 1 only: one code request, no polling, nothing saved.
+    assert_eq!(stub.seen(CODE).len(), 1);
+    assert!(stub.seen(TOKEN).is_empty());
+    assert!(home.config().get("api_keys").is_none());
+}
+
+#[tokio::test]
+async fn keenable_non_interactive_leaves_login_api_key_alone() {
+    // --api-key is already non-interactive: it checks and saves the key as
+    // usual and never asks for a device code.
+    let stub = Stub::start(vec![
+        (USER, vec![(200, json!({"id": "u_1"}))]),
+        (CODE, vec![agent_code(None)]),
+    ])
+    .await;
+    let home = Home::new("env-agent-key");
+
+    let out = keenable_with_env(
+        &home,
+        &stub.base,
+        &["login", "--api-key", "keen_test"],
+        "",
+        &[("KEENABLE_NON_INTERACTIVE", "1")],
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(out.stdout.is_empty(), "stdout: {}", text(&out.stdout));
+    assert_eq!(stub.seen(USER).len(), 1);
+    assert!(stub.seen(CODE).is_empty());
+    assert_eq!(home.saved_key(&stub.base).as_deref(), Some("keen_test"));
 }
 
 #[tokio::test]
