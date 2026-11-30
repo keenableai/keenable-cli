@@ -435,7 +435,10 @@ keenable config set default_search_mode realtime  # Mode when --mode isn't given
 keenable config set forced_search_mode pro        # Mode for every search, even with --mode (a different --mode warns on stderr)
 keenable config get default_search_mode
 keenable config unset default_search_mode
+keenable config unset skip_setup_confirmation    # Ask again before configure-mcp changes client configs
 ```
+
+`skip_setup_confirmation` (`true` / `false`, next release) is what "Proceed and don't ask again" at the `configure-mcp` prompt saves.
 
 Settings live in `~/.keenable/config.json`. An unknown key or a value that isn't allowed is a usage error, exit code 2 (next release; 0.6.1 and older exit 1).
 

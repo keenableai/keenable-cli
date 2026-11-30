@@ -232,7 +232,7 @@ enum Commands {
 
     /// View or modify CLI configuration
     #[command(
-        after_help = "View all settings:\n  keenable config\n\nSet a value:\n  keenable config set <key> <value>\n\nGet a single value:\n  keenable config get <key>\n\nRemove a value:\n  keenable config unset <key>\n\nRun `keenable config` to see the available keys and their allowed values."
+        after_help = "View all settings:\n  keenable config\n\nSet a value:\n  keenable config set <key> <value>\n\nGet a single value:\n  keenable config get <key>\n\nRemove a value:\n  keenable config unset <key>\n\nRun `keenable config` to see the available keys and their allowed values.\n\nskip_setup_confirmation (true/false) is set when you pick \"Proceed and don't ask again\" at the\nconfigure-mcp prompt; turn the question back on with:\n  keenable config unset skip_setup_confirmation"
     )]
     Config {
         #[command(subcommand)]

@@ -48,6 +48,36 @@ def test_unknown_key_is_usage_error(kn_offline):
         assert "default_search_mode" in res.err
 
 
+@pytest.mark.offline
+def test_skip_setup_confirmation_is_shown_and_can_be_unset(kn_offline):
+    """ "Proceed and don't ask again" stores a boolean; `config` shows it and
+    `config unset` turns the configure-mcp question back on."""
+    import json
+    from pathlib import Path
+
+    cfg = Path(kn_offline.home) / ".keenable" / "config.json"
+    cfg.write_text(json.dumps({"skip_setup_confirmation": True}))
+
+    res = kn_offline("config", key=False)
+    assert res.code == 0, res.err
+    assert "skip_setup_confirmation = true" in res.err
+
+    res = kn_offline("config", "get", "skip_setup_confirmation", key=False)
+    assert res.code == 0 and res.out.strip() == "true"
+
+    res = kn_offline("config", "unset", "skip_setup_confirmation", key=False)
+    assert res.code == 0, res.err
+    assert "skip_setup_confirmation" not in json.loads(cfg.read_text())
+
+    res = kn_offline("config", "set", "skip_setup_confirmation", "false", key=False)
+    assert res.code == 0, res.err
+    assert json.loads(cfg.read_text())["skip_setup_confirmation"] is False
+
+    res = kn_offline("config", "set", "skip_setup_confirmation", "yes", key=False)
+    assert res.code == 2
+    assert "Allowed: true, false" in res.err
+
+
 # A closed local port: the search fails after the mode is chosen, so only
 # stderr matters and no key or network is needed. No proxy, so nothing
 # leaves the machine.

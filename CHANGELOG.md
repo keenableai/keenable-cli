@@ -10,6 +10,12 @@ that heading into the version number.
 
 ## Unreleased
 
+- `keenable config` shows `skip_setup_confirmation`, the setting "Proceed and
+  don't ask again" saves at the `configure-mcp` prompt, and
+  `keenable config unset skip_setup_confirmation` turns the question back on
+  (`config set skip_setup_confirmation true|false` works too). Before, it was
+  an unknown key. Picking "don't ask again" now prints how to undo it.
+
 ## 0.11.0 - 2026-11-30
 
 - `keenable completion <bash|zsh|fish|powershell|elvish>` prints a shell

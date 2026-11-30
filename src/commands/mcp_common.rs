@@ -1126,6 +1126,10 @@ fn confirm_configure(ide_names: &[&str], yes: bool) -> bool {
         Ok(Some(0)) => true,
         Ok(Some(1)) => {
             config::set_skip_setup_confirmation(true);
+            ui::hint(&format!(
+                "Turn the question back on with {}",
+                "keenable config unset skip_setup_confirmation".cyan()
+            ));
             true
         }
         _ => {
