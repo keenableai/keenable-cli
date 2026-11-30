@@ -422,9 +422,10 @@ fn proxy_value_usable(value: &str) -> bool {
 /// names: a value may hold a password.
 pub fn unusable_proxy_vars(url: &str, get: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
     let https = url.parse::<http::Uri>().map_or(true, |u| is_https(&u));
+    // Like the lookup, only the first present name of each pair counts.
     proxy_env_vars(https)
         .into_iter()
-        .flatten()
+        .filter_map(|names| names.into_iter().find(|n| get(n).is_some()))
         .filter(|name| get(name).is_some_and(|v| !v.trim().is_empty() && !proxy_value_usable(&v)))
         .collect()
 }
@@ -889,6 +890,13 @@ mod tests {
             unusable_proxy_vars("https://api.keenable.ai", &get),
             ["HTTPS_PROXY"]
         );
+        // A malformed lowercase name behind a valid uppercase one is never
+        // read, so it is not reported.
+        let get = env_of(&[
+            ("HTTP_PROXY", "http://p:8080"),
+            ("http_proxy", "http://a b"),
+        ]);
+        assert!(unusable_proxy_vars("http://127.0.0.1:8080", &get).is_empty());
     }
 
     #[test]

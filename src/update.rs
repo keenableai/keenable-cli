@@ -259,7 +259,11 @@ pub async fn fetch_latest_release() -> Result<String, Box<ApiError>> {
 /// says why it is unknown.
 pub async fn latest_version_readonly() -> Result<String, Box<ApiError>> {
     if let Some(cache_file) = config::update_check_file()
-        && let (true, Some(cached)) = read_cache(&cache_file)
+        && let CacheState {
+            fresh: true,
+            fetched: true,
+            version: Some(cached),
+        } = read_cache(&cache_file)
     {
         return Ok(cached);
     }
@@ -304,26 +308,42 @@ async fn fetch_latest(explicit: bool) -> Result<String, Box<ApiError>> {
         .map_err(|failure| Box::new(err(failure)))
 }
 
-/// The update-check cache: whether it is fresh, and the version it holds.
-fn read_cache(cache_file: &std::path::Path) -> (bool, Option<String>) {
+/// What the update-check cache holds.
+#[derive(Debug, Default, PartialEq)]
+struct CacheState {
+    /// Written less than an hour ago.
+    fresh: bool,
+    /// The last check fetched `version` from GitHub; false when it failed
+    /// and carried an older version over (or for a cache from a CLI that
+    /// didn't record it), so the version is not confirmed.
+    fetched: bool,
+    version: Option<String>,
+}
+
+/// Read the update-check cache.
+fn read_cache(cache_file: &std::path::Path) -> CacheState {
     let Ok(cache) = fs::read_to_string(cache_file)
         .map_err(drop)
         .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).map_err(drop))
     else {
-        return (false, None);
+        return CacheState::default();
     };
     let last_check = cache["last_check"].as_u64().unwrap_or(0);
-    // saturating: a clock step backwards must not wrap into "stale"
-    let fresh = now_epoch().saturating_sub(last_check) < UPDATE_CHECK_INTERVAL_SECONDS;
-    (fresh, cache["latest_version"].as_str().map(String::from))
+    CacheState {
+        // saturating: a clock step backwards must not wrap into "stale"
+        fresh: now_epoch().saturating_sub(last_check) < UPDATE_CHECK_INTERVAL_SECONDS,
+        fetched: cache["fetched"].as_bool().unwrap_or(false),
+        version: cache["latest_version"].as_str().map(String::from),
+    }
 }
 
-/// Save a check's outcome for `check_for_update`: `latest` when the fetch
-/// worked, else the previously cached version.
-fn write_cache(cache_file: &std::path::Path, latest: Option<&str>) {
+/// Save a check's outcome for `check_for_update`: `latest` is the fetched
+/// version when `fetched`, else the previously cached version.
+fn write_cache(cache_file: &std::path::Path, latest: Option<&str>, fetched: bool) {
     let cache = json!({
         "last_check": now_epoch(),
         "latest_version": latest,
+        "fetched": fetched,
     });
     if config::ensure_private_config_dir().is_ok() {
         config::atomic_write(
@@ -339,7 +359,7 @@ fn write_cache(cache_file: &std::path::Path, latest: Option<&str>) {
 /// next notification check doesn't fetch it again.
 pub fn record_latest_version(latest: &str) {
     if let Some(cache_file) = config::update_check_file() {
-        write_cache(&cache_file, Some(latest));
+        write_cache(&cache_file, Some(latest), true);
     }
 }
 
@@ -348,7 +368,11 @@ pub fn record_latest_version(latest: &str) {
 pub async fn check_for_update() -> Option<String> {
     let cache_file = config::update_check_file()?;
 
-    let (fresh, cached_version) = read_cache(&cache_file);
+    let CacheState {
+        fresh,
+        version: cached_version,
+        ..
+    } = read_cache(&cache_file);
     if fresh {
         let cached = cached_version?;
         return is_newer(&cached, current_version()).then_some(cached);
@@ -358,7 +382,11 @@ pub async fn check_for_update() -> Option<String> {
 
     // Record the attempt even on failure — otherwise an unreachable GitHub
     // (firewall, rate limit) re-adds the 5s fetch to every single command.
-    write_cache(&cache_file, latest.as_deref().or(cached_version.as_deref()));
+    write_cache(
+        &cache_file,
+        latest.as_deref().or(cached_version.as_deref()),
+        latest.is_some(),
+    );
 
     let latest = latest?;
     if is_newer(&latest, current_version()) {
@@ -371,6 +399,30 @@ pub async fn check_for_update() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_fetched_version_is_confirmed() {
+        let dir = std::env::temp_dir().join(format!(
+            "keenable-update-cache-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(".update_check");
+        let write = |body: serde_json::Value| fs::write(&file, body.to_string()).unwrap();
+        let now = now_epoch();
+        write(json!({"last_check": now, "latest_version": "1.2.3", "fetched": true}));
+        let state = read_cache(&file);
+        assert!(state.fresh && state.fetched);
+        assert_eq!(state.version.as_deref(), Some("1.2.3"));
+        // A failed fetch carries the old version over: fresh, not confirmed.
+        write(json!({"last_check": now, "latest_version": "1.2.3", "fetched": false}));
+        assert!(!read_cache(&file).fetched);
+        // A cache from an older CLI doesn't say: not confirmed either.
+        write(json!({"last_check": now, "latest_version": "1.2.3"}));
+        assert!(!read_cache(&file).fetched);
+        fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn parses_plain_and_v_prefixed() {

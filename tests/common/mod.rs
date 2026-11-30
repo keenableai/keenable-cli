@@ -177,7 +177,7 @@ pub fn seed_update_cache(home: &Path) {
         .as_secs();
     std::fs::write(
         keen.join(".update_check"),
-        format!(r#"{{"last_check":{now},"latest_version":"0.0.0"}}"#),
+        format!(r#"{{"last_check":{now},"latest_version":"0.0.0","fetched":true}}"#),
     )
     .unwrap();
 }
