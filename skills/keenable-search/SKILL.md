@@ -72,13 +72,18 @@ keenable search "OpenSSL security advisory" --jq '.results[].url'
 keenable search "which hosted vector databases support hybrid search" --objective "Compare managed services only; earlier searches covered Pinecone and Weaviate" --session-id research-1
 ```
 
-Independent searches can run in parallel. Send at most 5 calls at once:
+Independent searches can run in parallel. Send at most 5 calls at once, and check each
+call's exit code before you use its output (a bare `wait` returns 0 even when the calls
+failed):
 
 ```bash
-keenable search "Postgres 17 release notes" --fields title,url > pg.json &
-keenable search "MySQL 9 release notes" --fields title,url > mysql.json &
-wait
+keenable search "Postgres 17 release notes" --fields title,url > pg.json & pg=$!
+keenable search "MySQL 9 release notes" --fields title,url > mysql.json & my=$!
+wait "$pg"; echo "pg: exit $?"
+wait "$my"; echo "mysql: exit $?"
 ```
+
+A non-zero exit leaves the error object in that file: stop on exit 5, wait on exit 4.
 
 ## After the search
 

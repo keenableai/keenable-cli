@@ -23,6 +23,8 @@ exit codes are in the keenable skill. Read them first if they are not loaded.
    trusting snippets (several URLs need an API key; without one, fetch them one at a
    time). Pass `--prompt` to pull only the facts you need from long pages, and
    `--links` to follow a page to its primary source.
+   Check each search's exit code before you read its output: on exit 5 stop, on exit 4
+   wait, as the keenable skill says.
 4. **Cross-check.** Confirm each claim that affects the conclusion against a second,
    independent source. When sources disagree, say so.
 5. **Write the report.** Use the format in
@@ -30,9 +32,10 @@ exit codes are in the keenable skill. Read them first if they are not loaded.
    another.
 
 ```bash
-keenable search "managed Postgres providers with point-in-time recovery" --session-id research-1 --fields title,url,snippet > s1.json &
-keenable search "managed Postgres pricing comparison" --published-after 1y --session-id research-1 --fields title,url,snippet > s2.json &
-wait
+keenable search "managed Postgres providers with point-in-time recovery" --session-id research-1 --fields title,url,snippet > s1.json & s1=$!
+keenable search "managed Postgres pricing comparison" --published-after 1y --session-id research-1 --fields title,url,snippet > s2.json & s2=$!
+wait "$s1"; echo "s1: exit $?"
+wait "$s2"; echo "s2: exit $?"
 keenable fetch https://example.com/a https://example.com/b --prompt "What backup and restore options does this provider offer, and at what price?" --session-id research-1
 ```
 

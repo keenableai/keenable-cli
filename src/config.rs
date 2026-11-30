@@ -700,7 +700,13 @@ pub struct SkillRecord {
 /// caller refuses it rather than skipping it silently.
 pub fn managed_skills_checked() -> Result<Vec<SkillRecord>, (PathBuf, String)> {
     let config = read_config_checked()?;
-    Ok(skill_records_of(config.get("managed_skills")))
+    match config.get("managed_skills") {
+        Some(v) if !v.is_array() => Err((
+            config_file(),
+            "its managed_skills is not a list".to_string(),
+        )),
+        v => Ok(skill_records_of(v)),
+    }
 }
 
 fn skill_records_of(record: Option<&Value>) -> Vec<SkillRecord> {
@@ -730,6 +736,11 @@ fn skill_records_of(record: Option<&Value>) -> Vec<SkillRecord> {
 /// Replace the record for `record.dir` (`files` empty: forget it).
 pub fn set_skill_record(record: &SkillRecord) {
     update_config(|map| {
+        // Never replace a value that isn't a list (callers check first with
+        // managed_skills_checked, which refuses it).
+        if map.get("managed_skills").is_some_and(|v| !v.is_array()) {
+            return;
+        }
         let mut all = skill_records_of(map.get("managed_skills"));
         all.retain(|r| r.dir != record.dir);
         if !record.files.is_empty() {

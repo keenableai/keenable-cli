@@ -19,8 +19,11 @@ keenable-fetch skills have the full call syntax.
    and name the version in the query.
 3. **Read the page.** Fetch the best result. Pass `--prompt` to pull out only the
    function, option or migration step you need.
-4. **For errors,** search the exact error text in quotes. Prefer the project's issue
-   tracker, changelog and docs over forums.
+4. **For errors,** search the stable part of the message in quotes, such as the error
+   code and its fixed wording. Queries are stored by Keenable, so first remove
+   credentials, tokens, signed URLs, internal host names, local paths, user names and
+   anything else private. Prefer the project's issue tracker, changelog and docs over
+   forums.
 5. **Write the code** from what the page says, and tell the user which page and version
    you followed.
 

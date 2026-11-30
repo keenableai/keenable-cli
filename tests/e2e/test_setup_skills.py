@@ -302,3 +302,30 @@ def test_status_reports_drift_in_a_project(mcp, tmp_path):
     assert res.code == 0, res.err
     assert "Project" in res.err and "From another CLI version: keenable-search" in res.err
     assert "--project" in res.err
+
+
+def test_a_relative_keenable_home_round_trips(mcp, tmp_path):
+    work = tmp_path / "work"
+    (work / "sandbox" / ".codex").mkdir(parents=True)
+    env = {"KEENABLE_HOME": "sandbox", "HOME": str(work / "sandbox")}
+    res = mcp("setup", "skills", "--agent", "codex", "--yes", key=False, env=env, cwd=str(work))
+    assert res.code == 0, res.err
+    assert (work / "sandbox" / ".agents" / "skills" / "keenable" / "SKILL.md").is_file()
+    removed = mcp("setup", "skills", "--remove", "--yes", key=False, env=env, cwd=str(work))
+    assert removed.code == 0, removed.err
+    assert "No skills installed" not in removed.err
+    assert not (work / "sandbox" / ".agents" / "skills" / "keenable").exists()
+
+
+def test_a_managed_skills_value_that_is_not_a_list_is_an_error(mcp):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("setup", "skills", "--yes", key=False).code == 0
+    cfg_path = home / ".keenable" / "config.json"
+    cfg = json.loads(cfg_path.read_text())
+    cfg["managed_skills"] = cfg["managed_skills"][0]
+    cfg_path.write_text(json.dumps(cfg))
+    res = mcp("setup", "skills", "--remove", "--yes", key=False)
+    assert res.code == 1
+    assert "not a list" in res.err
+    assert (home / ".claude" / "skills" / "keenable" / "SKILL.md").is_file()
