@@ -602,18 +602,89 @@ fn daemon_error(resp: daemon::DaemonResponse) -> ApiError {
     }
 }
 
-/// Pretty-mode line with the organization's credits left after this
-/// request (`usage.credits_remaining`), when the API sent it. Keyless
+/// A Money value's `amount` as exact decimal text: a string `amount`
+/// (backend #947 on), else `amount_decimal` (older servers, which send the
+/// amount as a number next to it), else a whole-number `amount`, which JSON
+/// decoding keeps exactly. A fractional numeric `amount` alone is not read:
+/// it is decoded through f64, so its digits may no longer be the ones the
+/// server sent. None for anything that isn't a plain decimal, so server text
+/// never reaches the terminal unchecked.
+fn money_amount(money: &Value) -> Option<String> {
+    let text = match (&money["amount"], &money["amount_decimal"]) {
+        (Value::String(s), _) | (_, Value::String(s)) => s.clone(),
+        (Value::Number(n), _) if !n.is_f64() => n.to_string(),
+        _ => return None,
+    };
+    let digits = text.strip_prefix('-').unwrap_or(&text);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, "0"));
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (all_digits(int) && all_digits(frac)).then_some(text)
+}
+
+/// Orders two plain decimals (as `money_amount` returns them) exactly.
+fn cmp_decimal(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    // (negative, integer digits without leading zeros, fraction without
+    // trailing zeros); zero is never negative.
+    fn parts(s: &str) -> (bool, &str, &str) {
+        let neg = s.starts_with('-');
+        let s = s.trim_start_matches('-');
+        let (int, frac) = s.split_once('.').unwrap_or((s, ""));
+        let int = int.trim_start_matches('0');
+        let frac = frac.trim_end_matches('0');
+        (neg && !(int.is_empty() && frac.is_empty()), int, frac)
+    }
+    let magnitude = |(ai, af): (&str, &str), (bi, bf): (&str, &str)| {
+        ai.len().cmp(&bi.len()).then(ai.cmp(bi)).then(af.cmp(bf))
+    };
+    let (an, ai, af) = parts(a);
+    let (bn, bi, bf) = parts(b);
+    match (an, bn) {
+        (false, true) => Ordering::Greater,
+        (true, false) => Ordering::Less,
+        (false, false) => magnitude((ai, af), (bi, bf)),
+        (true, true) => magnitude((bi, bf), (ai, af)),
+    }
+}
+
+/// A balance as shown: `$399.996` in US dollars, `-$3.5` below zero, the
+/// amount and currency code for any other currency.
+fn format_money(amount: &str, currency: Option<&str>) -> String {
+    match currency {
+        Some(code) if !code.eq_ignore_ascii_case("usd") => {
+            if code.bytes().all(|b| b.is_ascii_alphabetic()) {
+                format!("{amount} {}", code.to_ascii_uppercase())
+            } else {
+                amount.to_string()
+            }
+        }
+        _ => match amount.strip_prefix('-') {
+            Some(abs) => format!("-${abs}"),
+            None => format!("${amount}"),
+        },
+    }
+}
+
+/// Pretty-mode line with what the organization has left after this call.
+/// Prefers `usage.balance` (dollars, printed exactly as sent) and falls back
+/// to `usage.credits_remaining` from servers before backend #951. Keyless
 /// requests carry no usage, so nothing is printed for them.
-fn credits_remaining_line(data: &Value) -> Option<String> {
-    let left = data["usage"]["credits_remaining"].as_f64()?;
-    let shown = if left.fract() == 0.0 {
-        format!("{}", left as i64)
+fn balance_line(data: &Value) -> Option<String> {
+    let usage = &data["usage"];
+    let (what, shown) = if let Some(amount) = money_amount(&usage["balance"]) {
+        let currency = usage["balance"]["currency"].as_str();
+        ("Balance", format_money(&amount, currency))
     } else {
-        format!("{left:.2}")
+        let left = usage["credits_remaining"].as_f64()?;
+        let shown = if left.fract() == 0.0 {
+            format!("{}", left as i64)
+        } else {
+            format!("{left:.2}")
+        };
+        ("Credits", shown)
     };
     Some(format!(
-        "Credits left: {shown} ({})",
+        "{what} left: {shown} ({})",
         crate::api::CONSOLE_URL
     ))
 }
@@ -829,7 +900,7 @@ pub async fn search(
                     ui::info("No results found.");
                     eprintln!();
                 }
-                if let Some(line) = credits_remaining_line(&data) {
+                if let Some(line) = balance_line(&data) {
                     ui::hint(&line);
                     eprintln!();
                 }
@@ -1098,16 +1169,28 @@ fn dominant_exit_code(errors: &[ApiError]) -> i32 {
         .unwrap_or(crate::api::exit_code::ERROR)
 }
 
-/// Pretty-mode credits line for a batch: the lowest balance any page reported.
-fn lowest_credits_line(pages: &[Value]) -> Option<String> {
-    pages
+/// Pretty-mode balance line for a batch. Servers from backend #951 on send
+/// one call-level `usage`; older ones put a `usage` on each page, so take the
+/// lowest balance any page reported, then the lowest credits left, and only
+/// then any call-level credits.
+fn batch_balance_line(data: &Value, pages: &[Value]) -> Option<String> {
+    if money_amount(&data["usage"]["balance"]).is_some() {
+        return balance_line(data);
+    }
+    let lowest_balance = pages
         .iter()
-        .filter(|p| p["usage"]["credits_remaining"].is_number())
-        .min_by(|a, b| {
-            let left = |v: &Value| v["usage"]["credits_remaining"].as_f64().unwrap_or(0.0);
-            left(a).total_cmp(&left(b))
-        })
-        .and_then(credits_remaining_line)
+        .filter_map(|p| Some((money_amount(&p["usage"]["balance"])?, p)))
+        .min_by(|(a, _), (b, _)| cmp_decimal(a, b));
+    let lowest_credits = || {
+        pages
+            .iter()
+            .filter_map(|p| Some((p["usage"]["credits_remaining"].as_f64()?, p)))
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+    };
+    let page = lowest_balance
+        .map(|(_, p)| p)
+        .or_else(|| lowest_credits().map(|(_, p)| p));
+    page.and_then(balance_line).or_else(|| balance_line(data))
 }
 
 /// One fetched page in pretty mode: the page itself (title, URL, dates,
@@ -1177,18 +1260,40 @@ fn print_single_page(page: &Value, output: Output) {
     }
     ui::header("keenable fetch");
     print_page(page);
-    if let Some(line) = credits_remaining_line(page) {
+    if let Some(line) = balance_line(page) {
         ui::hint(&line);
         eprintln!();
     }
 }
 
-fn missing_results() -> ApiError {
+/// The only page of a single-URL fetch answer, with the call-level `usage`
+/// (backend #951 on) added when the page has none of its own (older servers
+/// sent one per page), so YAML and `-p` still show the usage when only the
+/// page is printed. None when that result is not a page object.
+fn single_page_with_call_usage(mut data: Value) -> Option<Value> {
+    let mut page = data["results"][0].take();
+    let call_usage = data["usage"].take();
+    let fields = page.as_object_mut()?;
+    if !fields.contains_key("usage") && call_usage.is_object() {
+        fields.insert("usage".into(), call_usage);
+    }
+    Some(page)
+}
+
+fn malformed_response(message: &str) -> ApiError {
     ApiError {
         error: "Failed to parse response".into(),
-        message: Some("The response has no `results` list.".into()),
+        message: Some(message.into()),
         ..Default::default()
     }
+}
+
+fn missing_results() -> ApiError {
+    malformed_response("The response has no `results` list.")
+}
+
+fn not_a_page() -> ApiError {
+    malformed_response("The fetched result is not a page object.")
 }
 
 pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_key: Option<&str>) {
@@ -1219,6 +1324,9 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
         if is_page_error(page) {
             handle_api_error((page_error(page), false), output);
         }
+        if !page.is_object() {
+            handle_api_error((not_a_page(), false), output);
+        }
         normalize_page(page);
         print_single_page(page, output);
         return;
@@ -1240,7 +1348,10 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
         if is_page_error(only) {
             handle_api_error((page_error(only), true), output);
         }
-        print_single_page(only, output);
+        let Some(page) = single_page_with_call_usage(data) else {
+            handle_api_error((not_a_page(), true), output);
+        };
+        print_single_page(&page, output);
         return;
     }
 
@@ -1273,7 +1384,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
                 print_page(entry);
             }
         }
-        if let Some(line) = lowest_credits_line(results) {
+        if let Some(line) = batch_balance_line(&data, results) {
             ui::hint(&line);
             eprintln!();
         }
@@ -1300,6 +1411,8 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CONSOLE: &str = "(https://keenable.ai/console)";
 
     #[test]
     fn an_empty_query_is_refused_and_any_other_kept_as_given() {
@@ -1370,8 +1483,8 @@ mod tests {
     }
 
     #[test]
-    fn credits_remaining_line_shows_the_balance_only_when_sent() {
-        let line = |v: Value| credits_remaining_line(&v);
+    fn credits_left_shows_on_servers_without_a_balance() {
+        let line = |v: Value| balance_line(&v);
         assert_eq!(
             line(json!({"usage": {"credits_remaining": 99120}})).as_deref(),
             Some("Credits left: 99120 (https://keenable.ai/console)")
@@ -1392,6 +1505,104 @@ mod tests {
             line(json!({"results": [], "usage": {"credits_remaining": 5}})).as_deref(),
             Some("Credits left: 5 (https://keenable.ai/console)")
         );
+    }
+
+    #[test]
+    fn balance_line_reads_every_usage_shape() {
+        let line = |v: Value| balance_line(&v);
+        let want = |amount: &str| Some(format!("Balance left: {amount} {CONSOLE}"));
+        // A: today's server, numeric amount with amount_decimal.
+        let a = json!({"usage": {
+            "sku": "search.pro", "amount": 1, "credits": 1, "paid": true,
+            "credits_remaining": 99999,
+            "cost": {"amount": 0.004, "amount_decimal": "0.004", "currency": "usd"},
+            "balance": {"amount": 399.996, "amount_decimal": "399.996", "currency": "usd"},
+        }});
+        assert_eq!(line(a), want("$399.996"));
+        // A whole-number amount is exact, so it is read without amount_decimal.
+        let whole: Value =
+            serde_json::from_str(r#"{"usage": {"balance": {"amount": 12}}}"#).unwrap();
+        assert_eq!(line(whole), want("$12"));
+        // A fractional numeric amount alone is not read: decoded through f64,
+        // its digits may not be the server's (0.30000000000000001 reads as 0.3).
+        let raw = r#"{"usage": {"balance": {"amount": 0.30000000000000001, "currency": "usd"}}}"#;
+        let bare: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(line(bare), None);
+        let raw =
+            r#"{"usage": {"credits_remaining": 75, "balance": {"amount": 0.30000000000000001}}}"#;
+        let with_credits: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            line(with_credits),
+            Some(format!("Credits left: 75 {CONSOLE}"))
+        );
+        // B: backend #947, string amount, credits_remaining still sent.
+        let b = json!({"usage": {
+            "sku": "search.pro", "amount": 1, "credits": 1, "paid": true,
+            "credits_remaining": 99999,
+            "cost": {"amount": "0.004", "currency": "usd"},
+            "balance": {"amount": "399.996", "currency": "usd"},
+        }});
+        assert_eq!(line(b), want("$399.996"));
+        // C: backend #951, items/total/balance, no credits_remaining.
+        let c = json!({"usage": {
+            "items": [{"sku": "search.pro", "quantity": 1,
+                       "price": {"amount": "0.004", "currency": "usd"}}],
+            "total": {"amount": "0.004", "currency": "usd"},
+            "balance": {"amount": "396.48", "currency": "usd"},
+        }});
+        assert_eq!(line(c), want("$396.48"));
+        // Exact strings are printed as sent: no float rounding or padding.
+        let exact = json!({"usage": {"balance": {"amount": "0.1000000000000000055511151231257827", "currency": "usd"}}});
+        assert_eq!(line(exact), want("$0.1000000000000000055511151231257827"));
+        let negative = json!({"usage": {"balance": {"amount": "-3.5", "currency": "usd"}}});
+        assert_eq!(line(negative), want("-$3.5"));
+        let eur = json!({"usage": {"balance": {"amount": "7", "currency": "eur"}}});
+        assert_eq!(line(eur), want("7 EUR"));
+        // C without a balance (it couldn't be read): no line.
+        let unread =
+            json!({"usage": {"items": [], "total": {"amount": "0.004", "currency": "usd"}}});
+        assert_eq!(line(unread), None);
+        // Keyless: no usage, no line.
+        assert_eq!(line(json!({"results": []})), None);
+    }
+
+    #[test]
+    fn a_malformed_balance_falls_back_to_credits_left() {
+        for amount in [
+            json!("1e3"),
+            json!("$5"),
+            json!("5\u{1b}[31m"),
+            json!(""),
+            json!(null),
+            json!(true),
+        ] {
+            let data = json!({"usage": {
+                "balance": {"amount": amount, "currency": "usd"},
+                "credits_remaining": 4,
+            }});
+            assert_eq!(
+                balance_line(&data).as_deref(),
+                Some("Credits left: 4 (https://keenable.ai/console)"),
+                "{amount}"
+            );
+        }
+    }
+
+    #[test]
+    fn decimals_compare_exactly() {
+        use std::cmp::Ordering::*;
+        for (a, b, want) in [
+            ("1", "1.0", Equal),
+            ("0.0", "-0", Equal),
+            ("10", "9.999", Greater),
+            ("0.1", "0.09", Greater),
+            ("-1", "0", Less),
+            ("-2.5", "-2.25", Less),
+            ("007.5", "7.50", Equal),
+            ("0.30000000000000001", "0.3", Greater),
+        ] {
+            assert_eq!(cmp_decimal(a, b), want, "{a} vs {b}");
+        }
     }
 
     fn filters() -> SearchFilters {
@@ -2340,11 +2551,100 @@ mod tests {
             json!({"url": "u", "error": {"status": 404}}),
             json!({"usage": {"credits_remaining": 7}}),
         ];
+        let data = json!({"results": pages});
         assert_eq!(
-            lowest_credits_line(&pages).as_deref(),
+            batch_balance_line(&data, &pages).as_deref(),
             Some("Credits left: 7 (https://keenable.ai/console)")
         );
-        assert_eq!(lowest_credits_line(&[json!({"url": "u"})]), None);
+        let none = [json!({"url": "u"})];
+        assert_eq!(batch_balance_line(&json!({"results": none}), &none), None);
+    }
+
+    #[test]
+    fn batch_balance_reads_every_usage_shape() {
+        let want = |amount: &str| Some(format!("Balance left: {amount} {CONSOLE}"));
+        // A: per-page usage, numeric amounts; the lowest balance wins.
+        let a = [
+            json!({"usage": {"credits_remaining": 1000, "balance": {"amount": 4.0, "amount_decimal": "4", "currency": "usd"}}}),
+            json!({"url": "u", "error": {"status": 404}}),
+            json!({"usage": {"credits_remaining": 999, "balance": {"amount": 3.996, "amount_decimal": "3.996", "currency": "usd"}}}),
+        ];
+        assert_eq!(
+            batch_balance_line(&json!({"results": a}), &a),
+            want("$3.996")
+        );
+        // B: per-page usage, string amounts, compared as decimals (10 > 9.5).
+        let b = [
+            json!({"usage": {"credits_remaining": 2500, "balance": {"amount": "10", "currency": "usd"}}}),
+            json!({"usage": {"credits_remaining": 2375, "balance": {"amount": "9.5", "currency": "usd"}}}),
+        ];
+        assert_eq!(batch_balance_line(&json!({"results": b}), &b), want("$9.5"));
+        // C: one call-level usage, pages carry none.
+        let c = [
+            json!({"url": "a", "content": "x"}),
+            json!({"url": "b", "content": "y"}),
+        ];
+        let data = json!({
+            "results": c,
+            "usage": {
+                "items": [{"sku": "fetch", "quantity": 2, "price": {"amount": "0.001", "currency": "usd"}}],
+                "total": {"amount": "0.002", "currency": "usd"},
+                "balance": {"amount": "399.996", "currency": "usd"},
+            },
+        });
+        assert_eq!(batch_balance_line(&data, &c), want("$399.996"));
+        // Keyless or unbilled: no usage anywhere, no line.
+        assert_eq!(batch_balance_line(&json!({"results": c}), &c), None);
+        // Call-level credits never hide a page's balance or credits; they
+        // are used only when no page reports either.
+        let pages = [
+            json!({"usage": {"credits_remaining": 50, "balance": {"amount": "3.996", "currency": "usd"}}}),
+            json!({"usage": {"credits_remaining": 40}}),
+        ];
+        let data = json!({"results": pages, "usage": {"credits_remaining": 100}});
+        assert_eq!(batch_balance_line(&data, &pages), want("$3.996"));
+        let credits_only = [json!({"usage": {"credits_remaining": 40}})];
+        let data = json!({"results": credits_only, "usage": {"credits_remaining": 100}});
+        assert_eq!(
+            batch_balance_line(&data, &credits_only),
+            Some(format!("Credits left: 40 {CONSOLE}"))
+        );
+        let data = json!({"results": c, "usage": {"credits_remaining": 100}});
+        assert_eq!(
+            batch_balance_line(&data, &c),
+            Some(format!("Credits left: 100 {CONSOLE}"))
+        );
+    }
+
+    #[test]
+    fn a_single_fetched_page_takes_the_call_usage() {
+        let usage = json!({
+            "items": [{"sku": "fetch", "quantity": 1, "price": {"amount": "0.001", "currency": "usd"}}],
+            "total": {"amount": "0.001", "currency": "usd"},
+            "balance": {"amount": "399.996", "currency": "usd"},
+        });
+        let page = json!({"url": "u", "content": "x"});
+        let data = json!({"results": [page], "usage": usage});
+        let shown = single_page_with_call_usage(data.clone()).unwrap();
+        assert_eq!(shown["usage"], usage);
+        assert_eq!(
+            balance_line(&shown).as_deref(),
+            Some("Balance left: $399.996 (https://keenable.ai/console)")
+        );
+        // A page's own usage (older servers) is kept as sent.
+        let own = json!({"url": "u", "usage": {"credits_remaining": 3}});
+        let with_own = json!({"results": [own], "usage": usage});
+        assert_eq!(single_page_with_call_usage(with_own), Some(own));
+        // Keyless: nothing to add.
+        assert_eq!(
+            single_page_with_call_usage(json!({"results": [page]})),
+            Some(page)
+        );
+        // A result that isn't a page object is a malformed answer, not a panic.
+        for bad in [json!("invalid page"), json!(null), json!([1])] {
+            let data = json!({"results": [bad], "usage": {}});
+            assert_eq!(single_page_with_call_usage(data), None, "{bad}");
+        }
     }
 
     #[test]

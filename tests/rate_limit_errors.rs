@@ -1,6 +1,7 @@
 //! Rate-limit and out-of-credits errors end to end: the built binary against
 //! a loopback stub API (`KEENABLE_API_URL`) that answers every request with
-//! one canned error. No request leaves the machine.
+//! one canned answer (an error, or a malformed or billed 200). No request
+//! leaves the machine.
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -333,5 +334,48 @@ async fn out_of_credits_uses_the_billing_url_the_server_sent() {
         "{stderr}"
     );
     assert!(!stderr.contains(CONSOLE_URL), "{stderr}");
+    cleanup(&home, port).await;
+}
+
+#[tokio::test]
+async fn a_fetched_result_that_is_not_a_page_is_a_parse_error() {
+    let body = r#"{"results":["invalid page"],"usage":{}}"#;
+    let port = spawn_stub("200 OK", "", body.into()).await;
+    let home = temp_home("notapage");
+    for key in [None, Some("keen_test")] {
+        let mut args = vec!["fetch", "https://example.com", "--json"];
+        if let Some(key) = key {
+            args.extend(["--api-key", key]);
+        }
+        let out = keenable(&home, port, &args).await;
+        assert_eq!(out.status.code(), Some(1), "{key:?}: {}", text(&out.stderr));
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["error"], "Failed to parse response", "{key:?}");
+        assert_eq!(json["message"], "The fetched result is not a page object.");
+        assert_eq!(
+            text(&out.stderr),
+            "error: Failed to parse response: The fetched result is not a page object.\n"
+        );
+    }
+    cleanup(&home, port).await;
+}
+
+#[tokio::test]
+async fn pretty_search_prints_a_whole_dollar_balance() {
+    let body = r#"{"results":[],"usage":{"balance":{"amount":12,"currency":"usd"}}}"#;
+    let port = spawn_stub("200 OK", "", body.into()).await;
+    let home = temp_home("balance");
+    let out = keenable(
+        &home,
+        port,
+        &["search", "q", "-p", "--api-key", "keen_test"],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stderr = unwrapped(&out.stderr);
+    assert!(
+        stderr.contains(&format!("Balance left: $12 ({CONSOLE_URL})")),
+        "{stderr}"
+    );
     cleanup(&home, port).await;
 }
