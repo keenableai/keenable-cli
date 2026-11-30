@@ -32,7 +32,8 @@ pub const NO_HOME_HINT: &str =
 pub fn require_home_dir() -> PathBuf {
     home_dir().unwrap_or_else(|| {
         crate::ui::error(NO_HOME);
-        crate::ui::hint(NO_HOME_HINT);
+        // The error's fix: `-q` never drops it.
+        crate::ui::loud(|| crate::ui::hint(NO_HOME_HINT));
         eprintln!();
         std::process::exit(1);
     })
@@ -198,7 +199,8 @@ fn config_error_message(path: &Path, why: &str) -> String {
 
 fn exit_config_error(path: &Path, why: &str) -> ! {
     crate::ui::error(&config_error_message(path, why));
-    crate::ui::hint(CONFIG_ERROR_HINT);
+    // The error's fix: `-q` never drops it.
+    crate::ui::loud(|| crate::ui::hint(CONFIG_ERROR_HINT));
     eprintln!();
     std::process::exit(1);
 }
