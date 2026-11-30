@@ -177,14 +177,15 @@ async fn request_code(client: &Client, label: &str) -> Result<DeviceCode, Box<Ap
     if !resp.status().is_success() {
         // The same error search and fetch get (the body's `error`, v1 fields,
         // retry time, request id), so `--non-interactive` exits and reports
-        // like them; the OAuth `error_description` fills in the message.
+        // like them; an OAuth `error_description` fills in the message. The
+        // body's `fix` stays in `fix` only, not repeated in `message`.
         let status = resp.status();
         let (mut err, body) = crate::api::error_response(resp).await;
         if !body.as_ref().is_some_and(|b| b["error"].is_string()) {
             err.error = format!("HTTP {status}");
         }
-        if let Some(detail) = body.as_ref().and_then(error_detail) {
-            err.message = Some(detail);
+        if let Some(desc) = body.as_ref().and_then(|b| b["error_description"].as_str()) {
+            err.message = Some(desc.to_string());
         }
         return Err(Box::new(err));
     }
@@ -699,6 +700,9 @@ pub async fn login(api_key: Option<&str>) {
 
     let fail = |e: ApiError| -> ! {
         ui::error(&format!("Failed to start login: {}", e.display()));
+        if let Some(fix) = &e.fix {
+            ui::hint(&ui::printable(fix));
+        }
         e.print_details();
         eprintln!();
         std::process::exit(1);

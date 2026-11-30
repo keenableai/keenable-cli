@@ -397,10 +397,9 @@ async fn a_failed_code_request_shows_the_servers_reason() {
         stderr.contains("Failed to start login: HTTP 503"),
         "{stderr}"
     );
-    assert!(
-        stderr.contains("Login is paused. Try again later."),
-        "{stderr}"
-    );
+    assert!(stderr.contains("Login is paused."), "{stderr}");
+    assert!(stderr.contains("Try again later."), "{stderr}");
+    assert_eq!(stderr.matches("Try again later.").count(), 1, "{stderr}");
 }
 
 #[tokio::test]
@@ -610,6 +609,24 @@ async fn non_interactive_reports_a_refused_code_request_as_json() {
     let v = json_line(&out);
     assert_eq!(v["code"], "rate_limited");
     assert!(v["hint"].is_string(), "{v}");
+}
+
+#[tokio::test]
+async fn non_interactive_keeps_the_fix_out_of_the_message() {
+    let body = json!({
+        "error": "Service unavailable",
+        "type": "api_error",
+        "error_description": "Login is paused.",
+        "fix": "Try again later.",
+    });
+    let stub = Stub::start(vec![(CODE, vec![(503, body)])]).await;
+    let home = Home::new("agent-fix-once");
+
+    let out = keenable(&home, &stub.base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(9), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert_eq!(v["message"], "Login is paused.", "{v}");
+    assert_eq!(v["fix"], "Try again later.", "{v}");
 }
 
 #[tokio::test]
