@@ -36,7 +36,8 @@ printf 'https://example.com/a\nhttps://example.com/b\n' | keenable fetch -
 - `--prompt "List every plan with its price"` has an LLM read the page and return only
   what you asked for (at most 2000 characters of instruction). Prefer it over raising
   `--max-chars` on a long page.
-- `--max-chars 10000` truncates the content (default 50000).
+- `--max-chars 10000` truncates the content (default 50000). `truncated: true` in the
+  output means the page had more; raise `--max-chars` or pass `--prompt` if you need it.
 - `--jq .content` prints only the page text.
 - For many pages, save the output to a file and read it with `head` or `grep`, so a long
   page does not fill your context.

@@ -5,6 +5,7 @@ Local file work under an isolated KEENABLE_HOME; no API calls.
 """
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -157,3 +158,41 @@ def test_setup_mcp_is_configure_mcp(mcp):
 def test_unknown_agent_is_a_usage_error(mcp):
     res = mcp("setup", "skills", "--agent", "notepad", key=False)
     assert res.code == 2
+
+
+def test_remove_never_follows_a_tampered_record(mcp, tmp_path):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("setup", "skills", "--yes", "--agent", "claude-code", key=False).code == 0
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    cfg_path = home / ".keenable" / "config.json"
+    cfg = json.loads(cfg_path.read_text())
+    cfg["managed_skills"][0]["files"].append(str(Path("..") / ".." / ".." / ".." / victim))
+    cfg["managed_skills"].append({"dir": str(tmp_path), "files": ["victim.txt"]})
+    cfg_path.write_text(json.dumps(cfg))
+    res = mcp("setup", "skills", "--remove", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert victim.read_text() == "keep me"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks need no privilege on Unix")
+def test_remove_never_deletes_through_a_symlink(mcp, tmp_path):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("setup", "skills", "--yes", "--agent", "claude-code", key=False).code == 0
+    skill = home / ".claude" / "skills" / "keenable-fetch"
+    shared = tmp_path / "shared" / "keenable-fetch"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").write_text("theirs")
+    for p in sorted(skill.rglob("*"), reverse=True):
+        p.unlink() if p.is_file() else p.rmdir()
+    skill.rmdir()
+    skill.symlink_to(shared, target_is_directory=True)
+
+    status = mcp("setup", key=False)
+    assert "keenable-fetch" in status.err
+    res = mcp("setup", "skills", "--remove", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert (shared / "SKILL.md").read_text() == "theirs"
+    assert "link that keenable didn't make" in res.err

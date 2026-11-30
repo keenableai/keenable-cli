@@ -216,6 +216,39 @@ enum State {
     Foreign { same: bool },
 }
 
+/// A recorded file path is used only when it stays inside its skill folder:
+/// relative, no `..`. The record lives in config.json, which a person (or a
+/// program) can edit, and `--remove` deletes what it names.
+fn is_safe_rel(rel: &str) -> bool {
+    let path = Path::new(rel);
+    !rel.is_empty()
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// A recorded skill folder is used only when its name is a Keenable skill
+/// name (`keenable` or `keenable-…`), for the same reason.
+fn is_skill_dir(dir: &Path) -> bool {
+    dir.is_absolute()
+        && dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "keenable" || n.starts_with("keenable-"))
+}
+
+/// The `managed_skills` records that pass `is_skill_dir` and `is_safe_rel`.
+fn managed_skills() -> Vec<(PathBuf, Vec<String>)> {
+    config::get_managed_skills()
+        .into_iter()
+        .filter(|(dir, _)| is_skill_dir(dir))
+        .map(|(dir, files)| {
+            let files = files.into_iter().filter(|f| is_safe_rel(f)).collect();
+            (dir, files)
+        })
+        .collect()
+}
+
 /// Whether every file of `skill` in `dir` equals this build's.
 fn files_match(skill: &str, dir: &Path) -> bool {
     files_of(skill)
@@ -224,10 +257,14 @@ fn files_match(skill: &str, dir: &Path) -> bool {
 }
 
 fn state_of(skill: &str, dir: &Path, recorded: Option<&[String]>) -> State {
-    if dir.symlink_metadata().is_err() {
+    let Ok(meta) = dir.symlink_metadata() else {
         return State::Missing;
-    }
+    };
     let same = files_match(skill, dir);
+    // A folder replaced by a symlink since it was installed (e.g. by
+    // `npx skills add`, which links into ~/.agents/skills) is no longer
+    // ours: writing or deleting through it would change the link's target.
+    let recorded = recorded.filter(|_| !meta.file_type().is_symlink());
     match recorded {
         Some(files) => {
             // A file an older version wrote that this one no longer ships.
@@ -315,7 +352,7 @@ struct Planned {
 }
 
 fn plan_install(targets: &[Target], force: bool) -> Vec<Planned> {
-    let managed = config::get_managed_skills();
+    let managed = managed_skills();
     let mut plan = Vec::new();
     for target in targets {
         for skill in skill_names() {
@@ -328,7 +365,6 @@ fn plan_install(targets: &[Target], force: bool) -> Vec<Planned> {
                 State::Missing => Action::Install,
                 State::UpToDate => Action::UpToDate,
                 State::Outdated => Action::Update,
-                State::Foreign { same: true } if !force => Action::SkipForeign { same: true },
                 State::Foreign { same } if !force => Action::SkipForeign { same },
                 State::Foreign { .. } => Action::Replace,
             };
@@ -466,7 +502,7 @@ fn install(req: &SkillsRequest) {
 /// Write one skill folder, record it, and log what changed.
 fn write_skill(p: &Planned) -> std::io::Result<()> {
     let files = files_of(p.skill);
-    let previous = config::get_managed_skills()
+    let previous = managed_skills()
         .into_iter()
         .find(|(d, _)| *d == p.dir)
         .map(|(_, f)| f)
@@ -485,7 +521,7 @@ fn write_skill(p: &Planned) -> std::io::Result<()> {
             .symlink_metadata()
             .is_ok_and(|m| m.file_type().is_symlink())
     {
-        std::fs::remove_file(&p.dir)?;
+        std::fs::remove_file(&p.dir).or_else(|_| std::fs::remove_dir(&p.dir))?;
     }
 
     let mut changes: Vec<Value> = Vec::new();
@@ -530,7 +566,7 @@ fn prune_empty_dirs(from: Option<&Path>, stop: &Path) {
 }
 
 fn remove(req: &SkillsRequest) {
-    let managed = config::get_managed_skills();
+    let managed = managed_skills();
     let selected: Vec<(PathBuf, Vec<String>)> = if req.agents.is_empty() && !req.project {
         managed
     } else {
@@ -581,6 +617,17 @@ fn remove(req: &SkillsRequest) {
     eprintln!();
     let mut ok = true;
     for (dir, files) in &selected {
+        if dir
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            config::set_managed_skill(dir, None);
+            ui::warning(&format!(
+                "{} is now a link that keenable didn't make: left alone, and forgotten",
+                ui::one_line(&display_path(dir))
+            ));
+            continue;
+        }
         let mut changes = Vec::new();
         let mut failed = None;
         for f in files {
@@ -594,7 +641,7 @@ fn remove(req: &SkillsRequest) {
                 Err(e) => failed = Some(e),
             }
         }
-        change_log::record("setup skills --remove", "", dir, changes);
+        change_log::record("setup skills --remove", "skills", dir, changes);
         match failed {
             None => {
                 config::set_managed_skill(dir, None);
@@ -692,7 +739,7 @@ fn confirm(yes: bool, touches_claude_code: bool, installing: bool) -> bool {
 pub fn status() {
     ui::header("keenable setup");
     let home = home_or_exit();
-    let managed = config::get_managed_skills();
+    let managed = managed_skills();
     let agents = detected_agents(&home);
     let targets = targets_for(&agents, &home, None);
     let names = skill_names();
@@ -762,31 +809,19 @@ pub fn status() {
             ));
         }
     }
-    let elsewhere: Vec<&PathBuf> = {
-        let mut dirs: Vec<&PathBuf> = Vec::new();
-        for (dir, _) in &managed {
-            if let Some(parent) = dir.parent()
-                && !targets.iter().any(|t| t.dir == parent)
-                && !dirs.iter().any(|d| d.as_path() == parent)
-            {
-                dirs.push(
-                    managed
-                        .iter()
-                        .find(|(d, _)| d.parent() == Some(parent))
-                        .map(|(d, _)| d)
-                        .unwrap(),
-                );
-            }
+    // Skills folders it installed into that aren't a detected agent's user
+    // folder (project folders), each once.
+    let mut elsewhere: Vec<&Path> = Vec::new();
+    for parent in managed.iter().filter_map(|(dir, _)| dir.parent()) {
+        if !targets.iter().any(|t| t.dir == parent) && !elsewhere.contains(&parent) {
+            elsewhere.push(parent);
         }
-        dirs
-    };
-    for dir in elsewhere {
-        if let Some(parent) = dir.parent() {
-            ui::info(&format!(
-                "Also installed in {}",
-                ui::one_line(&display_path(parent))
-            ));
-        }
+    }
+    for parent in elsewhere {
+        ui::info(&format!(
+            "Also installed in {}",
+            ui::one_line(&display_path(parent))
+        ));
     }
 
     ui::label("MCP");
@@ -1099,6 +1134,18 @@ mod tests {
             }
         }
         assert!(checked > 20, "only {checked} commands found");
+    }
+
+    #[test]
+    fn records_outside_a_skill_folder_are_never_used() {
+        assert!(is_safe_rel("SKILL.md") && is_safe_rel("rules/install.md"));
+        for bad in ["", "../x", "rules/../../x", "/etc/passwd", "./SKILL.md"] {
+            assert!(!is_safe_rel(bad), "{bad}");
+        }
+        assert!(is_skill_dir(Path::new("/h/.claude/skills/keenable-search")));
+        assert!(!is_skill_dir(Path::new("/h/.claude/skills/other")));
+        assert!(!is_skill_dir(Path::new("/h")));
+        assert!(!is_skill_dir(Path::new("relative/keenable")));
     }
 
     #[test]
