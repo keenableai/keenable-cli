@@ -25,20 +25,7 @@ fn terminal_width() -> usize {
 /// embed colored spans (e.g. `"keenable login".cyan()`) whose escape bytes
 /// must not count as columns or lines wrap far short of the terminal edge.
 fn visible_len(s: &str) -> usize {
-    let mut len = 0;
-    let mut in_escape = false;
-    for c in s.chars() {
-        if in_escape {
-            if c.is_ascii_alphabetic() {
-                in_escape = false;
-            }
-        } else if c == '\x1b' {
-            in_escape = true;
-        } else {
-            len += 1;
-        }
-    }
-    len
+    strip_ansi(s).chars().count()
 }
 
 /// Word-wrap `text` to fit within `width` display columns.
@@ -182,6 +169,21 @@ pub fn printable(text: &str) -> String {
         .collect()
 }
 
+/// `printable` hint text with each command in backticks colored, e.g.
+/// "Run `keenable login`".
+pub fn color_commands(text: &str) -> String {
+    let text = printable(text);
+    let mut out = String::new();
+    for (i, part) in text.split('`').enumerate() {
+        if i % 2 == 1 {
+            out.push_str(&format!("{}", part.cyan()));
+        } else {
+            out.push_str(part);
+        }
+    }
+    out
+}
+
 /// Bidirectional embedding, override and isolate controls: they are not
 /// control characters to Unicode, but they reorder what the terminal shows.
 fn is_bidi_control(c: char) -> bool {
@@ -194,16 +196,116 @@ fn is_bidi_control(c: char) -> bool {
 /// Any other write failure (a full disk, an I/O error) exits 1, so a script
 /// never takes truncated output for success.
 pub fn stdout(text: &str) {
-    if let Err(e) = write_or_drop(&mut std::io::stdout().lock(), text) {
-        error_line(&format!("could not write output: {e}"));
-        std::process::exit(1);
+    stdout_open(text);
+}
+
+/// `stdout`, telling whether the reader is still there: false once it went
+/// away, so a long stream of output can stop early.
+pub fn stdout_open(text: &str) -> bool {
+    match write_or_drop(&mut std::io::stdout().lock(), text) {
+        Ok(open) => open,
+        Err(e) => {
+            error_line(&format!("could not write output: {e}"));
+            std::process::exit(1);
+        }
     }
 }
 
-fn write_or_drop(out: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {
+// ── Pretty result text on stdout ────────────────────────────────────
+
+/// Whether pretty lines on stdout may carry ANSI styling: only when stdout
+/// is a terminal and `NO_COLOR` is unset (or empty). The `colored` crate
+/// already turns styling off when stdout is not a terminal; this also
+/// covers `CLICOLOR_FORCE`, so `-p | cat` and `-p > file` never get escape
+/// bytes on stdout. Styling on stderr is left to `colored` as before.
+fn stdout_styled() -> bool {
+    static STYLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *STYLED.get_or_init(|| {
+        std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+    })
+}
+
+/// `text` without ANSI escape sequences: CSI (`ESC [`, up to its final byte
+/// in `@`..=`~`), OSC (`ESC ]`, up to BEL or `ESC \`), and any other `ESC x`
+/// pair. Borrowed when there is no escape to strip.
+fn strip_ansi(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\x1b') {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            // CSI: parameters and intermediates, then one final byte.
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('\x40'..='\x7e').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // OSC: up to BEL, or the string terminator `ESC \`.
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' {
+                        break;
+                    }
+                    if c == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            // Any other `ESC x` pair goes with its ESC.
+            _ => {}
+        }
+    }
+    out.into()
+}
+
+/// Print pretty result text (a search result, a fetched page, a monitor) on
+/// stdout, followed by a newline, so `-p > file` keeps the results. Styling
+/// stays only when stdout is a terminal (see `stdout_styled`). Text from the
+/// API or a web page must already have gone through `printable` /
+/// `one_line`. Headers, warnings, hints and errors stay on stderr. Use
+/// `outln!` for one formatted line, `out_indented` for a block.
+pub fn out(text: &str) {
+    let text = if stdout_styled() {
+        text.into()
+    } else {
+        strip_ansi(text)
+    };
+    stdout(&format!("{text}\n"));
+}
+
+/// Print each line of `text` with `indent` before it, as one write (a long
+/// fetched page is one write, not one per line). Prints nothing for empty
+/// `text`.
+pub fn out_indented(text: &str, indent: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let mut block = String::with_capacity(text.len() + indent.len() * 64);
+    for (i, line) in text.lines().enumerate() {
+        if i > 0 {
+            block.push('\n');
+        }
+        block.push_str(indent);
+        block.push_str(line);
+    }
+    out(&block);
+}
+
+/// Write `text`; Ok(false) when the reader went away (broken pipe).
+fn write_or_drop(out: &mut impl std::io::Write, text: &str) -> std::io::Result<bool> {
     match out.write_all(text.as_bytes()).and_then(|_| out.flush()) {
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-        other => other,
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -299,9 +401,9 @@ mod one_line_tests {
                 Err(std::io::ErrorKind::BrokenPipe.into())
             }
         }
-        assert!(super::write_or_drop(&mut Closed, "results: []\n").is_ok());
+        assert!(!super::write_or_drop(&mut Closed, "results: []\n").unwrap());
         let mut buf = Vec::new();
-        super::write_or_drop(&mut buf, "ok\n").unwrap();
+        assert!(super::write_or_drop(&mut buf, "ok\n").unwrap());
         assert_eq!(buf, b"ok\n");
     }
 
@@ -324,6 +426,23 @@ mod one_line_tests {
         let page = "Title\u{1b}]0;pwned\u{7}\n\tline \u{9b}2J\u{202e}txt.exe\u{2066}";
         assert_eq!(super::printable(page), "Title]0;pwned\n\tline 2Jtxt.exe");
         assert_eq!(super::printable("plain ünïcode 👀"), "plain ünïcode 👀");
+    }
+
+    #[test]
+    fn strip_ansi_ends_csi_at_any_final_byte_and_drops_osc() {
+        // `~` is a CSI final byte: the text after it stays.
+        assert_eq!(super::strip_ansi("\u{1b}[200~hello"), "hello");
+        assert_eq!(super::strip_ansi("a\u{1b}]0;title\u{7}b"), "ab");
+        assert_eq!(super::strip_ansi("a\u{1b}]8;;https://x\u{1b}\\b"), "ab");
+        assert_eq!(super::visible_len("\u{1b}[200~hello"), 5);
+    }
+
+    #[test]
+    fn strip_ansi_removes_styling_and_keeps_text() {
+        let styled = "\u{1b}[1mTitle\u{1b}[0m \u{1b}[36mhttps://a.com\u{1b}[0m \u{1b}7x";
+        assert_eq!(super::strip_ansi(styled), "Title https://a.com x");
+        assert_eq!(super::strip_ansi("plain ünïcode 👀"), "plain ünïcode 👀");
+        assert_eq!(super::strip_ansi("cut \u{1b}"), "cut ");
     }
 
     #[test]

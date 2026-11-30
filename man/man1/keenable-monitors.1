@@ -1,0 +1,103 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-monitors 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-monitors \- Watch the web for news about a topic (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
+.SH SYNOPSIS
+\fBkeenable monitors\fR [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIcommand\fR>
+.SH DESCRIPTION
+Watch the web for news about a topic (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
+.SH OPTIONS
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-p\fR, \fB\-\-pretty\fR
+Pretty\-print output for humans instead of YAML
+.TP
+\fB\-\-json\fR
+Print compact JSON on stdout instead of YAML
+.TP
+\fB\-\-fields\fR \fI<FIELDS>\fR
+Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+.TP
+\fB\-\-jq\fR \fI<EXPR>\fR
+Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key (overrides stored key)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+keenable\-monitors\-create(1)
+Create a monitor
+.TP
+keenable\-monitors\-list(1)
+List your organization\*(Aqs monitors, newest first
+.TP
+keenable\-monitors\-get(1)
+Show one monitor
+.TP
+keenable\-monitors\-update(1)
+Change a monitor\*(Aqs name, query, schedule, sites or webhook
+.TP
+keenable\-monitors\-pause(1)
+Pause a monitor: it stops finding results until resumed
+.TP
+keenable\-monitors\-resume(1)
+Resume a paused monitor
+.TP
+keenable\-monitors\-delete(1)
+Delete a monitor and every result it found (cannot be undone)
+.TP
+keenable\-monitors\-trigger(1)
+Start a run now, outside the schedule
+.TP
+keenable\-monitors\-runs(1)
+List a monitor\*(Aqs runs, newest first
+.TP
+keenable\-monitors\-run(1)
+Show one run and its results
+.TP
+keenable\-monitors\-results(1)
+List the results a monitor found, newest first (its last 500)
+.TP
+keenable\-monitors\-deliveries(1)
+List a monitor\*(Aqs webhook deliveries of the last 7 days
+.TP
+keenable\-monitors\-stats(1)
+Count your organization\*(Aqs monitors by status and schedule
+.SH EXTRA
+.nf
+A monitor is a standing query: every newly crawled page that is news about its topic is kept as a
+result of that monitor, and sent to your webhook or returned in scheduled runs. Needs an API key
+(run `keenable login`). Monitors are free for now; an organization holds up to 100 active monitors.
+
+Examples:
+  keenable monitors create "new open\-weights LLM releases" \-\-every 1d     Daily runs
+  keenable monitors create "EU AI Act enforcement" \-\-webhook https://example.com/hook
+                                                                          Each result to a webhook as it is found
+  keenable monitors list \-p                                               Your organization\*(Aqs monitors
+  keenable monitors list \-\-json                                           The same as compact JSON (for scripts)
+  keenable monitors list \-\-fields id,name,status                          Only these keys of each monitor (JSON)
+  keenable monitors results mon_123 \-\-jq \*(Aq.data[].url\*(Aq                    jq filter: one URL per line
+  keenable monitors results mon_123 \-\-min\-importance 4 \-p                 The important results it found
+  keenable monitors pause mon_123                                         Stop it for a while
+  keenable monitors delete mon_123 \-\-yes                                  Delete it and its results
+
+Output: YAML on stdout by default; \-\-json prints compact one\-line JSON; \-p prints a readable
+view on stdout, with the header, hints and errors on stderr. \-\-fields a,b keeps only those keys in
+each item of a list (`data`: monitors, results, runs, deliveries) or of the one object (a monitor,
+a run); \-\-jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings
+without quotes. Both imply \-\-json; errors print the JSON error, unfiltered.
+
+Docs: https://docs.keenable.ai/products/monitors
+
+Exit codes:
+  0 success   1 other error   2 invalid arguments   3 authentication or permission
+  4 rate limited   7 network   8 invalid request   9 server error (retry later)
+On an error, YAML mode prints the structured error on stdout and a one\-line summary on stderr
+(\-\-json: the same error as JSON).
+.fi

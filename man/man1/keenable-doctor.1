@@ -1,0 +1,47 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-doctor 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-doctor \- Check the CLI\*(Aqs setup: version, network, API key, daemon and MCP clients
+.SH SYNOPSIS
+\fBkeenable doctor\fR [\fB\-\-json\fR] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+.SH DESCRIPTION
+Check the CLI\*(Aqs setup: version, network, API key, daemon and MCP clients
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+Print compact JSON on stdout instead of text
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key to check (overrides the stored key)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH EXTRA
+.nf
+Runs local and remote health checks and reports each as ok, warn or fail, with the fix:
+  cli_version    this version, and whether a newer release is out
+  api_url        KEENABLE_API_URL, when set, is a valid API address
+  certificates   SSL_CERT_FILE / SSL_CERT_DIR are usable; which CAs are trusted
+  proxy          the proxy requests go through (passwords are never shown)
+  api_reachable  the API answers (keyless GET /v1/billing, free)
+  api_key        where the key comes from and whether the API accepts it (GET /v1/auth/user, free)
+  daemon         whether the background daemon runs, and is this binary\*(Aqs version and build
+  mcp_clients    each detected AI client: configured or not, and any issues
+Changes nothing: no config is written, and the daemon is neither started nor stopped.
+The stored key is sent only to the API address it was saved for.
+
+Examples:
+  keenable doctor                          Checks at a glance (for humans)
+  keenable doctor \-\-json                   {"ok": bool, "checks": [...]} on stdout (for scripts)
+  KEENABLE_API_KEY="$KEY" keenable doctor   Check a specific key (or \-\-api\-key)
+  keenable doctor \-v                       Also show the proxy, trusted CAs and full errors
+
+Then fix what it reports, e.g.: keenable login, keenable configure\-mcp \-\-all
+
+Exit codes:
+  0 no check failed (warnings allowed)   1 at least one check failed   2 invalid arguments
+.fi

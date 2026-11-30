@@ -20,10 +20,11 @@ assert against that error explicitly.
 
 import json
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
-from conftest import Runner, requires_posix, results_of
+from conftest import Runner, assert_pretty_on_stdout, requires_posix, results_of
 
 
 def test_free_tier_search_hits_public_endpoint(kn_fresh):
@@ -40,7 +41,11 @@ def test_free_tier_search_hits_public_endpoint(kn_fresh):
         # wording is "switch accounts" instead).
         hint = data.get("hint", "")
         assert "keenable login" in hint
-        assert "increase your limits" in hint
+        assert "for a higher limit" in hint
+        # A keyless 429 says where to get a key or credits, after the hint:
+        # the API's link when it sends one (exact values: stub tests).
+        url = urlparse(data["billing_url"])
+        assert url.scheme == "https" and url.hostname, data["billing_url"]
 
 
 def test_free_tier_bad_param_hint(kn_fresh):
@@ -49,7 +54,7 @@ def test_free_tier_bad_param_hint(kn_fresh):
     data = res.yaml()
     # IP rate-limited; the 429 hint is covered above. (Told apart by the hint,
     # not the code: binaries before per-kind exit codes exit 1 for both.)
-    if "increase your limits" in data.get("hint", ""):
+    if "for a higher limit" in data.get("hint", ""):
         assert res.code == 4, res.code
         return
     assert res.code == 8  # invalid request
@@ -63,7 +68,7 @@ def test_free_tier_session_id(kn_fresh):
     for args in (("search", "rust async", "--max-results", "1"), ("fetch", "https://example.com")):
         res = kn_fresh(*args, "--session-id", "e2e-session", key=False)
         if res.code != 0:
-            assert "increase your limits" in res.yaml().get("hint", ""), res.out
+            assert "for a higher limit" in res.yaml().get("hint", ""), res.out
             continue
         assert "error" not in res.yaml()
 
@@ -84,7 +89,56 @@ def test_free_tier_fetch_live_is_max_age_zero(kn_fresh):
     if res.code == 0:
         assert res.yaml()["title"] == "Example Domain"
     else:
-        assert "increase your limits" in res.yaml().get("hint", ""), res.out
+        assert "for a higher limit" in res.yaml().get("hint", ""), res.out
+
+
+def test_free_tier_json_output(kn_fresh):
+    for args, check in (
+        (("search", "python tutorial", "--max-results", "2"), lambda d: results_of(d)),
+        (("fetch", "https://example.com"), lambda d: d["title"] == "Example Domain"),
+    ):
+        res = kn_fresh(*args, "--json", key=False)
+        data = res.json()
+        if res.code != 0:
+            # The JSON error carries the same hint as the YAML one.
+            assert "for a higher limit" in data.get("hint", ""), res.out
+            assert res.err.startswith("error: ")
+            continue
+        assert check(data), data
+        assert res.err == ""
+
+
+def test_free_tier_pretty_goes_to_stdout(kn_fresh):
+    for args, expected in (
+        (("search", "python tutorial", "--max-results", "2"), "http"),
+        (("fetch", "https://example.com"), "Example Domain"),
+    ):
+        res = kn_fresh(*args, "-p", key=False)
+        if res.code != 0:
+            # Errors stay on stderr in pretty mode.
+            assert res.code == 4, (res.code, res.err)
+            assert res.out == ""
+            continue
+        assert_pretty_on_stdout(res)
+        assert expected in res.out
+
+
+@pytest.mark.offline
+def test_free_tier_json_conflicts_with_pretty(kn_fresh):
+    for args in (("search", "q"), ("fetch", "https://example.com")):
+        res = kn_fresh(*args, "--json", "-p", key=False)
+        assert res.code == 2, args
+        assert res.out == ""
+
+
+@pytest.mark.offline
+def test_free_tier_refusal_in_json(kn_fresh):
+    # Refused before any request: the same error object as YAML, as JSON.
+    yaml_res = kn_fresh("fetch", "https://example.com", "--links", "5", key=False)
+    json_res = kn_fresh("fetch", "https://example.com", "--links", "5", "--json", key=False)
+    assert yaml_res.code == json_res.code == 2
+    assert json_res.json() == yaml_res.yaml()
+    assert json_res.err == yaml_res.err
 
 
 @pytest.mark.parametrize("extra", [
@@ -115,7 +169,7 @@ def test_free_tier_daemon_starts_unauthenticated(short_home):
         if res.code != 0:
             # On binaries before per-kind exit codes every failure is 1, so
             # check the error is the rate limit, not something unrelated.
-            assert "increase your limits" in res.yaml().get("hint", ""), res.out
+            assert "for a higher limit" in res.yaml().get("hint", ""), res.out
         assert (keenable_dir / "daemon.sock").exists(), "unauthenticated daemon did not start"
         # The daemon ran bare: no API key was persisted. The CLI stores the
         # key in config.json (api_key); credentials.json holds only OAuth

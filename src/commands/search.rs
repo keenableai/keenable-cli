@@ -5,9 +5,11 @@ use crate::api::{
     ApiError, CAUSE_SEPARATOR, api_key_client, api_url, bare_client, handle_response,
 };
 use crate::config;
-use crate::constants::SEARCH_MODES;
+use crate::constants::{LEGACY_STANDARD_MODE, SEARCH_MODES};
 use crate::daemon::{self, DaemonRequest};
+use crate::filter::Shape;
 use crate::net;
+use crate::output::{Output, print_machine, print_result};
 use crate::ui;
 
 pub struct SearchFilters {
@@ -80,6 +82,19 @@ impl Moderation {
 /// which counts as not given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModerationFlag(pub Option<Moderation>);
+
+/// `--mode` values: the search modes, plus the legacy "standard" (sent as
+/// "realtime"), which is accepted but not listed in `--help`.
+pub fn mode_value_parser() -> clap::builder::PossibleValuesParser {
+    use clap::builder::{PossibleValue, PossibleValuesParser};
+    PossibleValuesParser::new(
+        SEARCH_MODES
+            .iter()
+            .copied()
+            .map(PossibleValue::new)
+            .chain([PossibleValue::new(LEGACY_STANDARD_MODE).hide(true)]),
+    )
+}
 
 /// Parses `--moderation`: `moderate` or `strict` (any case, surrounding
 /// spaces ignored), or an empty value for no moderation.
@@ -190,16 +205,29 @@ const BLANK_ENV_KEY_WARNING: &str = "KEENABLE_API_KEY is set but empty; ignoring
 
 /// The key override for this command. A blank --api-key exits 1 in the
 /// command's own output format; a blank KEENABLE_API_KEY warns on stderr.
-pub(crate) fn key_override_or_exit(flag: Option<&str>, human: bool) -> Option<String> {
+pub(crate) fn key_override_or_exit(flag: Option<&str>, output: Output) -> Option<String> {
+    key_override_checked(flag, output).unwrap_or_else(|e| handle_api_error((*e, false), output))
+}
+
+/// `key_override_or_exit` without the exit: a blank --api-key is the error.
+pub(crate) fn key_override_checked(
+    flag: Option<&str>,
+    output: Output,
+) -> Result<Option<String>, Box<ApiError>> {
     let env = std::env::var("KEENABLE_API_KEY").ok();
     match key_override(flag, env.as_deref()) {
-        KeyOverride::Key(key) => Some(key),
-        KeyOverride::Unset => None,
+        KeyOverride::Key(key) => Ok(Some(key)),
+        KeyOverride::Unset => Ok(None),
         KeyOverride::BlankEnv => {
-            ui::warning(BLANK_ENV_KEY_WARNING);
-            None
+            // YAML / JSON: the one-line `warning: …` scripts read on stderr.
+            if output.is_machine() {
+                ui::warning_line(BLANK_ENV_KEY_WARNING);
+            } else {
+                ui::warning(BLANK_ENV_KEY_WARNING);
+            }
+            Ok(None)
         }
-        KeyOverride::BlankFlag => handle_api_error((blank_flag_key(), false), human),
+        KeyOverride::BlankFlag => Err(Box::new(blank_flag_key())),
     }
 }
 
@@ -381,16 +409,6 @@ fn dates_line(item: &Value) -> Option<String> {
     (!dates.is_empty()).then(|| dates.join("  "))
 }
 
-pub(crate) fn print_yaml(data: &Value) {
-    match serde_yaml::to_string(data) {
-        Ok(yaml) => ui::stdout(&yaml),
-        Err(_) => ui::stdout(&format!(
-            "{}\n",
-            serde_json::to_string_pretty(data).unwrap_or_default()
-        )),
-    }
-}
-
 /// A failed daemon round-trip that a direct request should retry: the
 /// daemon's network state (OS trust store, system proxy) may be stale, so a
 /// transport failure gets one fresh attempt. Timeouts are not retried — that
@@ -425,11 +443,7 @@ async fn execute(req: &DaemonRequest, api_key_override: Option<&str>) -> Result<
         // the home directory; report a missing one in the command's own
         // output format. With a key override nothing there is needed.
         if config::home_dir().is_none() {
-            let err = ApiError {
-                error: config::NO_HOME.into(),
-                transport_hint: Some(config::NO_HOME_HINT.into()),
-                ..Default::default()
-            };
+            let err = ApiError::no_home();
             return Err(Box::new((err, false)));
         }
         if let config::StoredKey::OtherBase { saved_for } = config::stored_key() {
@@ -486,13 +500,20 @@ pub(crate) fn stored_key_not_used(saved_for: &str) -> ApiError {
         message: Some(format!(
             "The stored API key was saved for {saved_for} and is not sent to {base}."
         )),
-        transport_hint: Some(format!(
-            "Pass a key for {base} with KEENABLE_API_KEY or --api-key, or run `keenable login` with {} set to save one for it. Unset {} to use {saved_for}.",
-            crate::constants::API_URL_ENV,
-            crate::constants::API_URL_ENV
-        )),
+        transport_hint: Some(stored_key_not_used_hint(saved_for)),
         ..Default::default()
     }
+}
+
+/// The fix when the only stored key was saved for `saved_for`, another
+/// API base than the current one.
+pub(crate) fn stored_key_not_used_hint(saved_for: &str) -> String {
+    let base = crate::api::api_base();
+    format!(
+        "Pass a key for {base} with KEENABLE_API_KEY or --api-key, or run `keenable login` with {} set to save one for it. Unset {} to use {saved_for}.",
+        crate::constants::API_URL_ENV,
+        crate::constants::API_URL_ENV
+    )
 }
 
 async fn send_direct(
@@ -589,77 +610,162 @@ fn daemon_error(resp: daemon::DaemonResponse) -> ApiError {
     }
 }
 
-/// Pretty-mode line with the organization's credits left after this
-/// request (`usage.credits_remaining`), when the API sent it. Keyless
+/// A Money value's `amount` as exact decimal text: a string `amount`
+/// (backend #947 on), else `amount_decimal` (older servers, which send the
+/// amount as a number next to it), else a whole-number `amount`, which JSON
+/// decoding keeps exactly. A fractional numeric `amount` alone is not read:
+/// it is decoded through f64, so its digits may no longer be the ones the
+/// server sent. None for anything that isn't a plain decimal, so server text
+/// never reaches the terminal unchecked.
+fn money_amount(money: &Value) -> Option<String> {
+    let text = match (&money["amount"], &money["amount_decimal"]) {
+        (Value::String(s), _) | (_, Value::String(s)) => s.clone(),
+        (Value::Number(n), _) if !n.is_f64() => n.to_string(),
+        _ => return None,
+    };
+    let digits = text.strip_prefix('-').unwrap_or(&text);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, "0"));
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (all_digits(int) && all_digits(frac)).then_some(text)
+}
+
+/// Orders two plain decimals (as `money_amount` returns them) exactly.
+fn cmp_decimal(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    // (negative, integer digits without leading zeros, fraction without
+    // trailing zeros); zero is never negative.
+    fn parts(s: &str) -> (bool, &str, &str) {
+        let neg = s.starts_with('-');
+        let s = s.trim_start_matches('-');
+        let (int, frac) = s.split_once('.').unwrap_or((s, ""));
+        let int = int.trim_start_matches('0');
+        let frac = frac.trim_end_matches('0');
+        (neg && !(int.is_empty() && frac.is_empty()), int, frac)
+    }
+    let magnitude = |(ai, af): (&str, &str), (bi, bf): (&str, &str)| {
+        ai.len().cmp(&bi.len()).then(ai.cmp(bi)).then(af.cmp(bf))
+    };
+    let (an, ai, af) = parts(a);
+    let (bn, bi, bf) = parts(b);
+    match (an, bn) {
+        (false, true) => Ordering::Greater,
+        (true, false) => Ordering::Less,
+        (false, false) => magnitude((ai, af), (bi, bf)),
+        (true, true) => magnitude((bi, bf), (ai, af)),
+    }
+}
+
+/// A balance as shown: `$399.996` in US dollars, `-$3.5` below zero, the
+/// amount and currency code for any other currency.
+fn format_money(amount: &str, currency: Option<&str>) -> String {
+    match currency {
+        Some(code) if !code.eq_ignore_ascii_case("usd") => {
+            if code.bytes().all(|b| b.is_ascii_alphabetic()) {
+                format!("{amount} {}", code.to_ascii_uppercase())
+            } else {
+                amount.to_string()
+            }
+        }
+        _ => match amount.strip_prefix('-') {
+            Some(abs) => format!("-${abs}"),
+            None => format!("${amount}"),
+        },
+    }
+}
+
+/// Pretty-mode line with what the organization has left after this call.
+/// Prefers `usage.balance` (dollars, printed exactly as sent) and falls back
+/// to `usage.credits_remaining` from servers before backend #951. Keyless
 /// requests carry no usage, so nothing is printed for them.
-fn credits_remaining_line(data: &Value) -> Option<String> {
-    let left = data["usage"]["credits_remaining"].as_f64()?;
-    let shown = if left.fract() == 0.0 {
-        format!("{}", left as i64)
+fn balance_line(data: &Value) -> Option<String> {
+    let usage = &data["usage"];
+    let (what, shown) = if let Some(amount) = money_amount(&usage["balance"]) {
+        let currency = usage["balance"]["currency"].as_str();
+        ("Balance", format_money(&amount, currency))
     } else {
-        format!("{left:.2}")
+        let left = usage["credits_remaining"].as_f64()?;
+        let shown = if left.fract() == 0.0 {
+            format!("{}", left as i64)
+        } else {
+            format!("{left:.2}")
+        };
+        ("Credits", shown)
     };
     Some(format!(
-        "Credits left: {shown} ({})",
+        "{what} left: {shown} ({})",
         crate::api::CONSOLE_URL
     ))
 }
 
-/// Display an ApiError according to output mode (human vs YAML).
+/// Display an ApiError according to output mode (pretty, YAML or JSON).
 /// The next step comes from `ApiError::hint`, worded for the auth state the
-/// request was sent with (a structured `hint` field in YAML mode). The API's
-/// request id is shown too, so users can quote it to support.
-pub(crate) fn handle_api_error((err, authenticated): (ApiError, bool), human: bool) -> ! {
-    report_api_error(&err, authenticated, human);
+/// request was sent with (a structured `hint` field in YAML and JSON mode).
+/// The API's request id is shown too, so users can quote it to support.
+pub(crate) fn handle_api_error((err, authenticated): (ApiError, bool), output: Output) -> ! {
+    report_api_error(&err, authenticated, output);
     std::process::exit(err.exit_code());
 }
 
-fn report_api_error(err: &ApiError, authenticated: bool, human: bool) {
-    let hint = err.hint(authenticated);
-
-    if human {
+fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
+    if output.is_human() {
         ui::error(&err.display());
-        err.print_cause();
-        if let Some(hint) = &hint {
-            let hint = ui::printable(hint);
-            ui::hint(&hint.replace("`keenable login`", &format!("{}", "keenable login".cyan())));
-        }
-        if let Some(url) = &err.docs_url {
-            ui::hint(&format!("Docs: {}", ui::one_line(url)));
-        }
-        if let Some(id) = &err.request_id {
-            ui::hint(&format!(
-                "Request ID: {} (quote it when contacting support)",
-                ui::one_line(id)
-            ));
-        }
+        print_error_hints(err, authenticated);
         eprintln!();
     } else {
-        // YAML error output for agents (retry_after, request_id, cause and
-        // the v1 type/code/fix/docs_url are already fields; `hint` keeps the
-        // CLI's wording and repeats `fix` only where the CLI has no hint)
+        // YAML or JSON error output for agents (retry_after, request_id,
+        // cause and the v1 type/code/fix/docs_url are already fields; `hint`
+        // keeps the CLI's wording and repeats `fix` only where the CLI has no
+        // hint; `billing_url` comes last, where credits or a key fix it).
+        // Both formats carry the same keys.
         if net::verbose() && err.chain.len() > 1 {
             ui::info("Error chain:");
             for (i, msg) in err.chain.iter().enumerate() {
                 ui::sub_info(&format!("{}. {}", i + 1, ui::one_line(msg)));
             }
         }
-        let mut val = err.to_yaml_value();
-        if let Some(hint) = hint {
-            val["hint"] = Value::String(hint);
-        }
-        print_yaml(&val);
+        print_machine(&err.to_machine_value(authenticated), output);
         // One line on stderr too, so a script that reads only stderr (or
-        // only checks it) sees the failure; the exit code says which kind.
-        ui::error_line(&err.display());
+        // only checks it) sees the failure (and, on a 429, when to retry);
+        // the exit code says which kind.
+        ui::error_line(&err.summary_line());
     }
+}
+
+/// The lines under a human error headline: the cause, the hint (with
+/// `keenable login` colored), where to add credits, the docs link and the
+/// request id.
+pub(crate) fn print_error_hints(err: &ApiError, authenticated: bool) {
+    err.print_cause();
+    if let Some(hint) = err.hint(authenticated) {
+        let hint = ui::printable(&hint);
+        ui::hint(&hint.replace("`keenable login`", &format!("{}", "keenable login".cyan())));
+    }
+    // Out of credits: where to add them, on its own line. (A keyless
+    // 429's way to a higher limit is the login in its hint.)
+    if let Some(url) = err.credits_url() {
+        ui::hint(&format!("Add credits: {}", ui::one_line(&url)));
+    }
+    if let Some(url) = &err.docs_url {
+        ui::hint(&format!("Docs: {}", ui::one_line(url)));
+    }
+    if let Some(id) = &err.request_id {
+        ui::hint(&format!(
+            "Request ID: {} (quote it when contacting support)",
+            ui::one_line(id)
+        ));
+    }
+}
+
+/// A mode search accepts (`standard` is the legacy alias of `realtime`).
+pub(crate) fn is_search_mode(m: &str) -> bool {
+    SEARCH_MODES.contains(&m) || m == LEGACY_STANDARD_MODE
 }
 
 /// Read a mode from config, ignoring (with a warning) hand-edited invalid
 /// values — they would otherwise pass straight through to the server.
 fn config_mode(cfg: &Value, key: &str) -> Option<String> {
     let m = cfg[key].as_str()?;
-    if SEARCH_MODES.contains(&m) || m == "standard" {
+    if is_search_mode(m) {
         Some(m.to_string())
     } else {
         ui::warning(&format!(
@@ -672,24 +778,50 @@ fn config_mode(cfg: &Value, key: &str) -> Option<String> {
     }
 }
 
-/// Resolve the effective search mode.
-/// Priority: forced_search_mode config > --mode flag > default_search_mode config > none.
-/// None lets the server default apply (including org-level overrides).
-fn resolve_mode(flag: Option<&str>) -> Option<String> {
+/// The mode sent for a legacy or current mode name ("standard" is sent as
+/// "realtime").
+fn wire_mode(m: &str) -> String {
+    if m == LEGACY_STANDARD_MODE {
+        "realtime".to_string()
+    } else {
+        m.to_string()
+    }
+}
+
+/// The effective search mode, as sent, in this order: forced_search_mode
+/// config, then the `--mode` flag, then default_search_mode config, then
+/// none (the server default, including org-level overrides). Also the
+/// warning to print when a forced mode drops a different `--mode`; modes
+/// are compared as sent, and named as the user wrote them.
+fn pick_mode(
+    flag: Option<&str>,
+    forced: Option<String>,
+    default: impl FnOnce() -> Option<String>,
+) -> (Option<String>, Option<String>) {
+    if let Some(forced) = forced {
+        let sent = wire_mode(&forced);
+        let ignored = flag.filter(|f| wire_mode(f) != sent).map(|f| {
+            format!(
+                "--mode {f} ignored: forced_search_mode is {forced} (keenable config unset forced_search_mode)"
+            )
+        });
+        return (Some(sent), ignored);
+    }
+    (
+        flag.map(str::to_string)
+            .or_else(default)
+            .as_deref()
+            .map(wire_mode),
+        None,
+    )
+}
+
+/// `pick_mode` over the saved config.
+fn resolve_mode(flag: Option<&str>) -> (Option<String>, Option<String>) {
     let cfg = config::get_config();
-
-    // forced_search_mode always wins
-    if let Some(forced) = config_mode(&cfg, "forced_search_mode") {
-        return Some(forced);
-    }
-
-    // --mode flag
-    if let Some(m) = flag {
-        return Some(m.to_string());
-    }
-
-    // default_search_mode as fallback
-    config_mode(&cfg, "default_search_mode")
+    pick_mode(flag, config_mode(&cfg, "forced_search_mode"), || {
+        config_mode(&cfg, "default_search_mode")
+    })
 }
 
 fn build_search_body(
@@ -716,31 +848,17 @@ pub async fn search(
     mode: Option<&str>,
     filters: SearchFilters,
     options: SearchOptions,
-    human: bool,
+    output: Output,
     api_key: Option<&str>,
 ) {
-    // Validate --mode flag if provided ("standard" is a legacy alias for "realtime")
-    if let Some(m) = mode
-        && !SEARCH_MODES.contains(&m)
-        && m != "standard"
-    {
-        ui::error(&format!(
-            "Invalid mode \"{}\". Must be \"{}\".",
-            m,
-            SEARCH_MODES.join("\" or \"")
-        ));
-        eprintln!();
-        std::process::exit(1);
-    }
-
-    let effective_mode = resolve_mode(mode).map(|m| {
-        // Graceful fallback: "standard" → "realtime"
-        if m == "standard" {
-            "realtime".to_string()
+    let (effective_mode, ignored_flag) = resolve_mode(mode);
+    if let Some(warning) = ignored_flag {
+        if output.is_human() {
+            ui::warning(&warning);
         } else {
-            m
+            ui::warning_line(&warning);
         }
-    });
+    }
 
     let body = build_search_body(query, effective_mode.as_deref(), &filters, &options);
 
@@ -750,13 +868,14 @@ pub async fn search(
         ..Default::default()
     };
 
-    let api_key = key_override_or_exit(api_key, human);
+    let api_key = key_override_or_exit(api_key, output);
     let api_key = api_key.as_deref();
     match execute(&req, api_key).await {
         Ok(mut data) => {
             fold_description_into_snippet(&mut data);
-            if human {
-                ui::header(&format!("keenable search \"{}\"", query));
+            if output.is_human() {
+                // The query may come from stdin: one line, no control characters.
+                ui::header(&format!("keenable search \"{}\"", ui::one_line(query)));
                 if let Some(warning) = response_warning(&data) {
                     ui::warning(&ui::printable(warning));
                     eprintln!();
@@ -770,6 +889,8 @@ pub async fn search(
                 }
                 let results = data["results"].as_array().filter(|r| !r.is_empty());
                 if let Some(results) = results {
+                    // The results go to stdout (so `-p > file` keeps them);
+                    // the header, warnings and hints stay on stderr.
                     for (i, result) in results.iter().enumerate() {
                         // Titles, URLs and snippets come from web pages:
                         // never let them drive the terminal.
@@ -780,21 +901,21 @@ pub async fn search(
                         let snippet_truncated: String = snippet_flat.chars().take(200).collect();
 
                         let num = format!("{:>2}.", i + 1).dimmed();
-                        eprintln!("   {} {}", num, title.bold());
-                        eprintln!("      {}", url.cyan());
+                        outln!("   {} {}", num, title.bold());
+                        outln!("      {}", url.cyan());
                         if !snippet_truncated.is_empty() {
-                            eprintln!("      {}", snippet_truncated.dimmed());
+                            outln!("      {}", snippet_truncated.dimmed());
                         }
                         if let Some(dates) = dates_line(result) {
-                            eprintln!("      {}", ui::one_line(&dates).dimmed());
+                            outln!("      {}", ui::one_line(&dates).dimmed());
                         }
-                        eprintln!();
+                        outln!();
                     }
                 } else {
                     ui::info("No results found.");
                     eprintln!();
                 }
-                if let Some(line) = credits_remaining_line(&data) {
+                if let Some(line) = balance_line(&data) {
                     ui::hint(&line);
                     eprintln!();
                 }
@@ -803,13 +924,84 @@ pub async fn search(
             for warning in response_warnings(&data) {
                 ui::warning_line(&warning);
             }
-            print_yaml(&data);
+            print_result(&data, output, Shape::Items("results"));
         }
-        Err(e) => handle_api_error(*e, human),
+        Err(e) => handle_api_error(*e, output),
     }
 }
 
 pub const MAX_FETCH_URLS: usize = 20;
+
+/// clap value parser for the search query: one that is empty after
+/// trimming is a usage error (exit 2) instead of a round trip to the API.
+pub fn parse_query(raw: &str) -> Result<String, String> {
+    if raw.trim().is_empty() {
+        return Err(
+            "the search query is empty (pass a query, or \"-\" to read it from stdin)".into(),
+        );
+    }
+    Ok(raw.to_string())
+}
+
+/// An absolute http(s) URL, else why not, with any credentials in the URL
+/// shown as `***`. Only this much is checked here; everything else about a
+/// URL is the server's call. Not a clap value parser: clap would echo the
+/// raw value, credentials and all.
+pub fn check_fetch_url(url: &str) -> Result<(), String> {
+    let shown = shown_url(url);
+    match reqwest::Url::parse(url) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => Ok(()),
+        // The parsed scheme is never echoed: in `alice:secret@host` it is
+        // the user name. The masked URL shows a real scheme anyway.
+        Ok(_) => Err(format!(
+            "\"{shown}\" is not an http or https URL; pass an absolute http:// or https:// URL"
+        )),
+        // A bare host such as example.com/page: suggest the scheme, if that
+        // makes a URL.
+        Err(_) if !url.contains("://") && looks_like_host(url) => Err(format!(
+            "\"{shown}\" is not an absolute URL (did you mean https://{shown}?)"
+        )),
+        Err(e) => Err(format!(
+            "\"{shown}\" is not a valid URL ({e}); pass an absolute http:// or https:// URL"
+        )),
+    }
+}
+
+/// Whether `https://` + `raw` is a URL with a dotted host.
+fn looks_like_host(raw: &str) -> bool {
+    reqwest::Url::parse(&format!("https://{raw}"))
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.contains('.')))
+        .unwrap_or(false)
+}
+
+/// `url` for an error message: everything before an `@` (before any `?` or
+/// `#`) may be a user and password, so it becomes `***@`, after any
+/// `scheme://` or `//`. A path with an `@` is masked too, which is fine in
+/// an error message.
+fn shown_url(url: &str) -> String {
+    // Only the part before the query or fragment can hold credentials; a
+    // `://` or `@` after it belongs to the query.
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    let head = &url[..end];
+    // Kept as is: a leading `scheme://` (RFC 3986 scheme characters from
+    // the first one) or `//`. A `://` anywhere else is part of the path.
+    let scheme_end = head.find("://").filter(|&i| {
+        head[..i].starts_with(|c: char| c.is_ascii_alphabetic())
+            && head[..i]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    });
+    let start = match scheme_end {
+        Some(i) => i + 3,
+        None if head.starts_with("//") => 2,
+        None => 0,
+    };
+    match head[start..].rfind('@') {
+        Some(at) => format!("{}***@{}", &url[..start], &url[start + at + 1..]),
+        None => url.to_string(),
+    }
+}
 const MAX_AGE_HOURS_LIMIT: f64 = 720.0;
 /// `--max-age-hours -1`: read only Keenable's stored copy, never the live page.
 pub const STORED_COPY_ONLY: f64 = -1.0;
@@ -992,46 +1184,57 @@ fn dominant_exit_code(errors: &[ApiError]) -> i32 {
         .unwrap_or(crate::api::exit_code::ERROR)
 }
 
-/// Pretty-mode credits line for a batch: the lowest balance any page reported.
-fn lowest_credits_line(pages: &[Value]) -> Option<String> {
-    pages
+/// Pretty-mode balance line for a batch. Servers from backend #951 on send
+/// one call-level `usage`; older ones put a `usage` on each page, so take the
+/// lowest balance any page reported, then the lowest credits left, and only
+/// then any call-level credits.
+fn batch_balance_line(data: &Value, pages: &[Value]) -> Option<String> {
+    if money_amount(&data["usage"]["balance"]).is_some() {
+        return balance_line(data);
+    }
+    let lowest_balance = pages
         .iter()
-        .filter(|p| p["usage"]["credits_remaining"].is_number())
-        .min_by(|a, b| {
-            let left = |v: &Value| v["usage"]["credits_remaining"].as_f64().unwrap_or(0.0);
-            left(a).total_cmp(&left(b))
-        })
-        .and_then(credits_remaining_line)
+        .filter_map(|p| Some((money_amount(&p["usage"]["balance"])?, p)))
+        .min_by(|(a, _), (b, _)| cmp_decimal(a, b));
+    let lowest_credits = || {
+        pages
+            .iter()
+            .filter_map(|p| Some((p["usage"]["credits_remaining"].as_f64()?, p)))
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+    };
+    let page = lowest_balance
+        .map(|(_, p)| p)
+        .or_else(|| lowest_credits().map(|(_, p)| p));
+    page.and_then(balance_line).or_else(|| balance_line(data))
 }
 
+/// One fetched page in pretty mode: the page itself (title, URL, dates,
+/// content, structured answer, links, images) on stdout; warnings and hints
+/// about it on stderr.
 fn print_page(page: &Value) {
     let title = ui::one_line(page["title"].as_str().unwrap_or("Untitled"));
     let url = ui::one_line(page["url"].as_str().unwrap_or(""));
     let content = ui::printable(page["content"].as_str().unwrap_or(""));
-    eprintln!("   {} {}", title.bold(), url.cyan());
+    outln!("   {} {}", title.bold(), url.cyan());
     if let Some(dates) = dates_line(page) {
-        eprintln!("   {}", ui::one_line(&dates).dimmed());
+        outln!("   {}", ui::one_line(&dates).dimmed());
     }
     for (key, label) in [("image", "image"), ("favicon", "favicon")] {
         if let Some(url) = page[key].as_str().filter(|u| !u.is_empty()) {
-            eprintln!("   {}", format!("{label}: {}", ui::one_line(url)).dimmed());
+            outln!("   {}", format!("{label}: {}", ui::one_line(url)).dimmed());
         }
     }
     if page["stale"].as_bool() == Some(true) {
         ui::warning("Older stored copy: a fresh read failed.");
     }
-    eprintln!("   {}", "─".repeat(60).dimmed());
-    for line in content.lines() {
-        eprintln!("   {}", line);
-    }
-    eprintln!();
+    outln!("   {}", "─".repeat(60).dimmed());
+    ui::out_indented(&content, "   ");
+    outln!();
     if let Some(structured) = page.get("structured").filter(|v| !v.is_null()) {
-        eprintln!("   {}", "Structured".bold());
+        outln!("   {}", "Structured".bold());
         let text = serde_json::to_string_pretty(structured).unwrap_or_default();
-        for line in ui::printable(&text).lines() {
-            eprintln!("   {}", line);
-        }
-        eprintln!();
+        ui::out_indented(&ui::printable(&text), "   ");
+        outln!();
     }
     if let Some(err) = page.get("answer_error").filter(|v| v.is_object()) {
         let message = err["message"].as_str().unwrap_or("no answer");
@@ -1045,7 +1248,7 @@ fn print_page(page: &Value) {
         let Some(items) = page[key].as_array().filter(|a| !a.is_empty()) else {
             continue;
         };
-        eprintln!("   {}", format!("{label} ({})", items.len()).bold());
+        outln!("   {}", format!("{label} ({})", items.len()).bold());
         for item in items {
             let url = ui::one_line(item["url"].as_str().unwrap_or(""));
             match item[text_key]
@@ -1053,11 +1256,11 @@ fn print_page(page: &Value) {
                 .map(ui::one_line)
                 .filter(|t| !t.is_empty())
             {
-                Some(text) => eprintln!("   {}  {}", url.cyan(), text.dimmed()),
-                None => eprintln!("   {}", url.cyan()),
+                Some(text) => outln!("   {}  {}", url.cyan(), text.dimmed()),
+                None => outln!("   {}", url.cyan()),
             }
         }
-        eprintln!();
+        outln!();
     }
     if page["truncated"].as_bool() == Some(true) {
         ui::hint("Content was truncated; pass a larger --max-chars for more.");
@@ -1065,36 +1268,58 @@ fn print_page(page: &Value) {
     }
 }
 
-fn print_single_page(page: &Value, human: bool) {
-    if !human {
-        print_yaml(page);
+fn print_single_page(page: &Value, output: Output) {
+    if output.is_machine() {
+        print_result(page, output, Shape::Object);
         return;
     }
     ui::header("keenable fetch");
     print_page(page);
-    if let Some(line) = credits_remaining_line(page) {
+    if let Some(line) = balance_line(page) {
         ui::hint(&line);
         eprintln!();
     }
 }
 
-fn missing_results() -> ApiError {
+/// The only page of a single-URL fetch answer, with the call-level `usage`
+/// (backend #951 on) added when the page has none of its own (older servers
+/// sent one per page), so YAML and `-p` still show the usage when only the
+/// page is printed. None when that result is not a page object.
+fn single_page_with_call_usage(mut data: Value) -> Option<Value> {
+    let mut page = data["results"][0].take();
+    let call_usage = data["usage"].take();
+    let fields = page.as_object_mut()?;
+    if !fields.contains_key("usage") && call_usage.is_object() {
+        fields.insert("usage".into(), call_usage);
+    }
+    Some(page)
+}
+
+fn malformed_response(message: &str) -> ApiError {
     ApiError {
         error: "Failed to parse response".into(),
-        message: Some("The response has no `results` list.".into()),
+        message: Some(message.into()),
         ..Default::default()
     }
 }
 
-pub async fn fetch(urls: &[String], options: FetchOptions, human: bool, api_key: Option<&str>) {
-    let api_key = key_override_or_exit(api_key, human);
+fn missing_results() -> ApiError {
+    malformed_response("The response has no `results` list.")
+}
+
+fn not_a_page() -> ApiError {
+    malformed_response("The fetched result is not a page object.")
+}
+
+pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_key: Option<&str>) {
+    let api_key = key_override_or_exit(api_key, output);
     let keyed = api_key.is_some() || !matches!(config::stored_key(), config::StoredKey::None);
     let api_key = api_key.as_deref();
 
     if !keyed {
         let needs = options.needs_key(urls);
         if !needs.is_empty() {
-            report_api_error(&key_required(&needs), false, human);
+            report_api_error(&key_required(&needs), false, output);
             std::process::exit(EXIT_INVALID_ARGUMENTS);
         }
         let Some(url) = urls.first() else {
@@ -1102,29 +1327,32 @@ pub async fn fetch(urls: &[String], options: FetchOptions, human: bool, api_key:
         };
         let mut data = match execute(&options.keyless_request(url), api_key).await {
             Ok(data) => data,
-            Err(e) => handle_api_error(*e, human),
+            Err(e) => handle_api_error(*e, output),
         };
         let Some(page) = data
             .get_mut("results")
             .and_then(Value::as_array_mut)
             .and_then(|r| r.first_mut())
         else {
-            handle_api_error((missing_results(), false), human);
+            handle_api_error((missing_results(), false), output);
         };
         if is_page_error(page) {
-            handle_api_error((page_error(page), false), human);
+            handle_api_error((page_error(page), false), output);
+        }
+        if !page.is_object() {
+            handle_api_error((not_a_page(), false), output);
         }
         normalize_page(page);
-        print_single_page(page, human);
+        print_single_page(page, output);
         return;
     }
 
     let mut data = match execute(&options.keyed_request(urls), api_key).await {
         Ok(data) => data,
-        Err(e) => handle_api_error(*e, human),
+        Err(e) => handle_api_error(*e, output),
     };
     let Some(results) = data.get_mut("results").and_then(Value::as_array_mut) else {
-        handle_api_error((missing_results(), true), human);
+        handle_api_error((missing_results(), true), output);
     };
     for entry in results.iter_mut().filter(|e| !is_page_error(e)) {
         normalize_page(entry);
@@ -1133,9 +1361,12 @@ pub async fn fetch(urls: &[String], options: FetchOptions, human: bool, api_key:
 
     if let [only] = results {
         if is_page_error(only) {
-            handle_api_error((page_error(only), true), human);
+            handle_api_error((page_error(only), true), output);
         }
-        print_single_page(only, human);
+        let Some(page) = single_page_with_call_usage(data) else {
+            handle_api_error((not_a_page(), true), output);
+        };
+        print_single_page(&page, output);
         return;
     }
 
@@ -1146,13 +1377,19 @@ pub async fn fetch(urls: &[String], options: FetchOptions, human: bool, api_key:
         .collect();
     let all_failed = !results.is_empty() && errors.len() == results.len();
 
-    if human {
+    if output.is_human() {
         ui::header(&format!("keenable fetch ({} URLs)", results.len()));
         for (i, entry) in results.iter().enumerate() {
-            eprintln!("   {}", format!("[{}/{}]", i + 1, results.len()).dimmed());
+            outln!("   {}", format!("[{}/{}]", i + 1, results.len()).dimmed());
             if is_page_error(entry) {
                 let err = page_error(entry);
                 let url = ui::one_line(entry["url"].as_str().unwrap_or(""));
+                // A short line on stdout too, so `-p > file` says which URL
+                // this slot was and that it failed: the error code (or title)
+                // only. The message, hint and details stay on stderr.
+                let what = err.code.as_deref().unwrap_or(&err.error);
+                outln!("   {url}: failed ({})", ui::one_line(what));
+                outln!();
                 ui::error(&format!("{url}: {}", err.display()));
                 if let Some(hint) = err.hint(true) {
                     ui::hint(&ui::printable(&hint));
@@ -1162,7 +1399,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, human: bool, api_key:
                 print_page(entry);
             }
         }
-        if let Some(line) = lowest_credits_line(results) {
+        if let Some(line) = batch_balance_line(&data, results) {
             ui::hint(&line);
             eprintln!();
         }
@@ -1171,7 +1408,12 @@ pub async fn fetch(urls: &[String], options: FetchOptions, human: bool, api_key:
             eprintln!();
         }
     } else {
-        print_yaml(&data);
+        if all_failed {
+            // A failed call: errors are never filtered.
+            print_machine(&data, output);
+        } else {
+            print_result(&data, output, Shape::Pages);
+        }
         if all_failed {
             ui::error_line(&format!("all {} URLs failed", errors.len()));
         }
@@ -1185,9 +1427,79 @@ pub async fn fetch(urls: &[String], options: FetchOptions, human: bool, api_key:
 mod tests {
     use super::*;
 
+    const CONSOLE: &str = "(https://keenable.ai/console)";
+
     #[test]
-    fn credits_remaining_line_shows_the_balance_only_when_sent() {
-        let line = |v: Value| credits_remaining_line(&v);
+    fn an_empty_query_is_refused_and_any_other_kept_as_given() {
+        for q in ["", " ", "\t\n"] {
+            assert!(parse_query(q).unwrap_err().contains("empty"), "{q:?}");
+        }
+        assert_eq!(parse_query(" rust ").unwrap(), " rust ");
+        assert_eq!(parse_query("-").unwrap(), "-");
+    }
+
+    #[test]
+    fn only_absolute_http_urls_are_fetch_urls() {
+        for ok in [
+            "https://example.com",
+            "http://a.b/c?d#e",
+            "HTTPS://EXAMPLE.COM/x",
+        ] {
+            assert_eq!(check_fetch_url(ok), Ok(()), "{ok}");
+        }
+        let err = |u: &str| check_fetch_url(u).unwrap_err();
+        assert!(err("example.com/page").contains("did you mean https://example.com/page?"));
+        assert!(err("not-a-url").contains("not a valid URL"));
+        // A suggestion only when it would itself be a URL.
+        assert!(!err("not a host.com").contains("did you mean"));
+        assert!(
+            err("ftp://example.com").contains("\"ftp://example.com\" is not an http or https URL")
+        );
+        assert!(err("mailto:a@b.c").contains("not an http or https URL"));
+        assert!(err("https://").contains("not a valid URL"));
+        assert!(err("-").contains("not"));
+    }
+
+    #[test]
+    fn credentials_never_appear_in_url_errors() {
+        for (url, shown) in [
+            (
+                "ftp://alice:secret@example.com/f",
+                "ftp://***@example.com/f",
+            ),
+            ("alice:secret@example.com/f", "***@example.com/f"),
+            (
+                "https://alice:secret@exa mple.com",
+                "https://***@exa mple.com",
+            ),
+            ("//alice:secret@example.com/file", "//***@example.com/file"),
+            (
+                "alice:secret@example.com/archive/https://mirror.example",
+                "***@example.com/archive/https://mirror.example",
+            ),
+            (
+                "//alice:secret@example.com/?next=https://example.org",
+                "//***@example.com/?next=https://example.org",
+            ),
+            (
+                "//alice:secret@example.com/archive/https://mirror.example",
+                "//***@example.com/archive/https://mirror.example",
+            ),
+            (
+                "ftp://alice:secret@example.com/#x://y@z",
+                "ftp://***@example.com/#x://y@z",
+            ),
+            ("alice:sec/ret@example.com", "***@example.com"),
+        ] {
+            let msg = check_fetch_url(url).unwrap_err();
+            assert!(!msg.contains("secret") && !msg.contains("alice"), "{msg}");
+            assert!(msg.contains(shown), "{msg}");
+        }
+    }
+
+    #[test]
+    fn credits_left_shows_on_servers_without_a_balance() {
+        let line = |v: Value| balance_line(&v);
         assert_eq!(
             line(json!({"usage": {"credits_remaining": 99120}})).as_deref(),
             Some("Credits left: 99120 (https://keenable.ai/console)")
@@ -1208,6 +1520,104 @@ mod tests {
             line(json!({"results": [], "usage": {"credits_remaining": 5}})).as_deref(),
             Some("Credits left: 5 (https://keenable.ai/console)")
         );
+    }
+
+    #[test]
+    fn balance_line_reads_every_usage_shape() {
+        let line = |v: Value| balance_line(&v);
+        let want = |amount: &str| Some(format!("Balance left: {amount} {CONSOLE}"));
+        // A: today's server, numeric amount with amount_decimal.
+        let a = json!({"usage": {
+            "sku": "search.pro", "amount": 1, "credits": 1, "paid": true,
+            "credits_remaining": 99999,
+            "cost": {"amount": 0.004, "amount_decimal": "0.004", "currency": "usd"},
+            "balance": {"amount": 399.996, "amount_decimal": "399.996", "currency": "usd"},
+        }});
+        assert_eq!(line(a), want("$399.996"));
+        // A whole-number amount is exact, so it is read without amount_decimal.
+        let whole: Value =
+            serde_json::from_str(r#"{"usage": {"balance": {"amount": 12}}}"#).unwrap();
+        assert_eq!(line(whole), want("$12"));
+        // A fractional numeric amount alone is not read: decoded through f64,
+        // its digits may not be the server's (0.30000000000000001 reads as 0.3).
+        let raw = r#"{"usage": {"balance": {"amount": 0.30000000000000001, "currency": "usd"}}}"#;
+        let bare: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(line(bare), None);
+        let raw =
+            r#"{"usage": {"credits_remaining": 75, "balance": {"amount": 0.30000000000000001}}}"#;
+        let with_credits: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            line(with_credits),
+            Some(format!("Credits left: 75 {CONSOLE}"))
+        );
+        // B: backend #947, string amount, credits_remaining still sent.
+        let b = json!({"usage": {
+            "sku": "search.pro", "amount": 1, "credits": 1, "paid": true,
+            "credits_remaining": 99999,
+            "cost": {"amount": "0.004", "currency": "usd"},
+            "balance": {"amount": "399.996", "currency": "usd"},
+        }});
+        assert_eq!(line(b), want("$399.996"));
+        // C: backend #951, items/total/balance, no credits_remaining.
+        let c = json!({"usage": {
+            "items": [{"sku": "search.pro", "quantity": 1,
+                       "price": {"amount": "0.004", "currency": "usd"}}],
+            "total": {"amount": "0.004", "currency": "usd"},
+            "balance": {"amount": "396.48", "currency": "usd"},
+        }});
+        assert_eq!(line(c), want("$396.48"));
+        // Exact strings are printed as sent: no float rounding or padding.
+        let exact = json!({"usage": {"balance": {"amount": "0.1000000000000000055511151231257827", "currency": "usd"}}});
+        assert_eq!(line(exact), want("$0.1000000000000000055511151231257827"));
+        let negative = json!({"usage": {"balance": {"amount": "-3.5", "currency": "usd"}}});
+        assert_eq!(line(negative), want("-$3.5"));
+        let eur = json!({"usage": {"balance": {"amount": "7", "currency": "eur"}}});
+        assert_eq!(line(eur), want("7 EUR"));
+        // C without a balance (it couldn't be read): no line.
+        let unread =
+            json!({"usage": {"items": [], "total": {"amount": "0.004", "currency": "usd"}}});
+        assert_eq!(line(unread), None);
+        // Keyless: no usage, no line.
+        assert_eq!(line(json!({"results": []})), None);
+    }
+
+    #[test]
+    fn a_malformed_balance_falls_back_to_credits_left() {
+        for amount in [
+            json!("1e3"),
+            json!("$5"),
+            json!("5\u{1b}[31m"),
+            json!(""),
+            json!(null),
+            json!(true),
+        ] {
+            let data = json!({"usage": {
+                "balance": {"amount": amount, "currency": "usd"},
+                "credits_remaining": 4,
+            }});
+            assert_eq!(
+                balance_line(&data).as_deref(),
+                Some("Credits left: 4 (https://keenable.ai/console)"),
+                "{amount}"
+            );
+        }
+    }
+
+    #[test]
+    fn decimals_compare_exactly() {
+        use std::cmp::Ordering::*;
+        for (a, b, want) in [
+            ("1", "1.0", Equal),
+            ("0.0", "-0", Equal),
+            ("10", "9.999", Greater),
+            ("0.1", "0.09", Greater),
+            ("-1", "0", Less),
+            ("-2.5", "-2.25", Less),
+            ("007.5", "7.50", Equal),
+            ("0.30000000000000001", "0.3", Greater),
+        ] {
+            assert_eq!(cmp_decimal(a, b), want, "{a} vs {b}");
+        }
     }
 
     fn filters() -> SearchFilters {
@@ -1310,6 +1720,65 @@ mod tests {
                 "session_id": "sess-1",
             })
         );
+    }
+
+    #[test]
+    fn forced_mode_wins_and_warns_only_when_it_drops_a_different_flag() {
+        let some = |m: &str| Some(m.to_string());
+        let no_default = || None;
+        let warning = "--mode realtime ignored: forced_search_mode is pro (keenable config unset forced_search_mode)";
+        assert_eq!(
+            pick_mode(Some("realtime"), some("pro"), no_default),
+            (some("pro"), some(warning))
+        );
+        // Same mode, or a legacy name that maps to it: nothing to warn about.
+        assert_eq!(
+            pick_mode(Some("pro"), some("pro"), no_default),
+            (some("pro"), None)
+        );
+        assert_eq!(
+            pick_mode(Some("standard"), some("realtime"), no_default),
+            (some("realtime"), None)
+        );
+        assert_eq!(
+            pick_mode(Some("realtime"), some("standard"), no_default),
+            (some("realtime"), None)
+        );
+        // Named as written, compared as sent.
+        assert_eq!(
+            pick_mode(Some("standard"), some("pro"), no_default)
+                .1
+                .unwrap(),
+            "--mode standard ignored: forced_search_mode is pro (keenable config unset forced_search_mode)"
+        );
+        assert_eq!(
+            pick_mode(Some("pro"), some("standard"), no_default),
+            (
+                some("realtime"),
+                some(
+                    "--mode pro ignored: forced_search_mode is standard (keenable config unset forced_search_mode)"
+                )
+            )
+        );
+        // No --mode: the forced mode applies silently.
+        assert_eq!(
+            pick_mode(None, some("pro"), no_default),
+            (some("pro"), None)
+        );
+    }
+
+    #[test]
+    fn without_a_forced_mode_the_flag_then_the_default_apply() {
+        let some = |m: &str| Some(m.to_string());
+        assert_eq!(
+            pick_mode(Some("pro"), None, || some("realtime")),
+            (some("pro"), None)
+        );
+        assert_eq!(
+            pick_mode(None, None, || some("standard")),
+            (some("realtime"), None)
+        );
+        assert_eq!(pick_mode(None, None, || None), (None, None));
     }
 
     #[test]
@@ -1458,6 +1927,53 @@ mod tests {
         assert_eq!(
             err.hint(authed).as_deref(),
             Some("Run `keenable login` to authenticate.")
+        );
+    }
+
+    /// A 429 and a 402 forwarded by the daemon print the same machine
+    /// error as the direct path: retry time, hint and `billing_url`.
+    #[cfg(unix)]
+    #[test]
+    fn daemon_errors_keep_retry_time_and_billing_url() {
+        let limited = ApiError {
+            status: 429,
+            error: "Rate limit exceeded".into(),
+            retry_after: Some(622),
+            request_id: Some("req-2".into()),
+            ..Default::default()
+        };
+        let (err, authed) =
+            *daemon_response_to_api_error(daemon::api_error_response(&limited, false));
+        assert!(!authed);
+        assert_eq!(
+            err.to_machine_value(authed),
+            limited.to_machine_value(false)
+        );
+        assert_eq!(
+            err.to_machine_value(authed)["hint"],
+            "Retry after 10m 22s (622s), or run `keenable login` for a higher limit."
+        );
+        assert_eq!(
+            err.to_machine_value(authed)["billing_url"],
+            crate::api::CONSOLE_URL
+        );
+
+        let out_of_credits = ApiError {
+            status: 402,
+            error: "Insufficient credits".into(),
+            ..Default::default()
+        }
+        .with_v1_fields(&json!({
+            "type": "billing_error",
+            "code": "insufficient_credits",
+            "billing_url": "https://app.keenable.ai/console/billing",
+        }));
+        let (err, authed) =
+            *daemon_response_to_api_error(daemon::api_error_response(&out_of_credits, true));
+        assert_eq!(err.exit_code(), crate::api::exit_code::OUT_OF_CREDITS);
+        assert_eq!(
+            err.to_machine_value(authed)["billing_url"],
+            "https://app.keenable.ai/console/billing"
         );
     }
 
@@ -2050,11 +2566,100 @@ mod tests {
             json!({"url": "u", "error": {"status": 404}}),
             json!({"usage": {"credits_remaining": 7}}),
         ];
+        let data = json!({"results": pages});
         assert_eq!(
-            lowest_credits_line(&pages).as_deref(),
+            batch_balance_line(&data, &pages).as_deref(),
             Some("Credits left: 7 (https://keenable.ai/console)")
         );
-        assert_eq!(lowest_credits_line(&[json!({"url": "u"})]), None);
+        let none = [json!({"url": "u"})];
+        assert_eq!(batch_balance_line(&json!({"results": none}), &none), None);
+    }
+
+    #[test]
+    fn batch_balance_reads_every_usage_shape() {
+        let want = |amount: &str| Some(format!("Balance left: {amount} {CONSOLE}"));
+        // A: per-page usage, numeric amounts; the lowest balance wins.
+        let a = [
+            json!({"usage": {"credits_remaining": 1000, "balance": {"amount": 4.0, "amount_decimal": "4", "currency": "usd"}}}),
+            json!({"url": "u", "error": {"status": 404}}),
+            json!({"usage": {"credits_remaining": 999, "balance": {"amount": 3.996, "amount_decimal": "3.996", "currency": "usd"}}}),
+        ];
+        assert_eq!(
+            batch_balance_line(&json!({"results": a}), &a),
+            want("$3.996")
+        );
+        // B: per-page usage, string amounts, compared as decimals (10 > 9.5).
+        let b = [
+            json!({"usage": {"credits_remaining": 2500, "balance": {"amount": "10", "currency": "usd"}}}),
+            json!({"usage": {"credits_remaining": 2375, "balance": {"amount": "9.5", "currency": "usd"}}}),
+        ];
+        assert_eq!(batch_balance_line(&json!({"results": b}), &b), want("$9.5"));
+        // C: one call-level usage, pages carry none.
+        let c = [
+            json!({"url": "a", "content": "x"}),
+            json!({"url": "b", "content": "y"}),
+        ];
+        let data = json!({
+            "results": c,
+            "usage": {
+                "items": [{"sku": "fetch", "quantity": 2, "price": {"amount": "0.001", "currency": "usd"}}],
+                "total": {"amount": "0.002", "currency": "usd"},
+                "balance": {"amount": "399.996", "currency": "usd"},
+            },
+        });
+        assert_eq!(batch_balance_line(&data, &c), want("$399.996"));
+        // Keyless or unbilled: no usage anywhere, no line.
+        assert_eq!(batch_balance_line(&json!({"results": c}), &c), None);
+        // Call-level credits never hide a page's balance or credits; they
+        // are used only when no page reports either.
+        let pages = [
+            json!({"usage": {"credits_remaining": 50, "balance": {"amount": "3.996", "currency": "usd"}}}),
+            json!({"usage": {"credits_remaining": 40}}),
+        ];
+        let data = json!({"results": pages, "usage": {"credits_remaining": 100}});
+        assert_eq!(batch_balance_line(&data, &pages), want("$3.996"));
+        let credits_only = [json!({"usage": {"credits_remaining": 40}})];
+        let data = json!({"results": credits_only, "usage": {"credits_remaining": 100}});
+        assert_eq!(
+            batch_balance_line(&data, &credits_only),
+            Some(format!("Credits left: 40 {CONSOLE}"))
+        );
+        let data = json!({"results": c, "usage": {"credits_remaining": 100}});
+        assert_eq!(
+            batch_balance_line(&data, &c),
+            Some(format!("Credits left: 100 {CONSOLE}"))
+        );
+    }
+
+    #[test]
+    fn a_single_fetched_page_takes_the_call_usage() {
+        let usage = json!({
+            "items": [{"sku": "fetch", "quantity": 1, "price": {"amount": "0.001", "currency": "usd"}}],
+            "total": {"amount": "0.001", "currency": "usd"},
+            "balance": {"amount": "399.996", "currency": "usd"},
+        });
+        let page = json!({"url": "u", "content": "x"});
+        let data = json!({"results": [page], "usage": usage});
+        let shown = single_page_with_call_usage(data.clone()).unwrap();
+        assert_eq!(shown["usage"], usage);
+        assert_eq!(
+            balance_line(&shown).as_deref(),
+            Some("Balance left: $399.996 (https://keenable.ai/console)")
+        );
+        // A page's own usage (older servers) is kept as sent.
+        let own = json!({"url": "u", "usage": {"credits_remaining": 3}});
+        let with_own = json!({"results": [own], "usage": usage});
+        assert_eq!(single_page_with_call_usage(with_own), Some(own));
+        // Keyless: nothing to add.
+        assert_eq!(
+            single_page_with_call_usage(json!({"results": [page]})),
+            Some(page)
+        );
+        // A result that isn't a page object is a malformed answer, not a panic.
+        for bad in [json!("invalid page"), json!(null), json!([1])] {
+            let data = json!({"results": [bad], "usage": {}});
+            assert_eq!(single_page_with_call_usage(data), None, "{bad}");
+        }
     }
 
     #[test]

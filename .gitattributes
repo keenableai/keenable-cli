@@ -1,0 +1,3 @@
+# Man pages ship in the release archives as generated (LF), from every build runner,
+# including Windows, where a checkout would otherwise turn them into CRLF.
+/man/** text eol=lf

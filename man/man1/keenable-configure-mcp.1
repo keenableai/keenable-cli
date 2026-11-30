@@ -1,0 +1,86 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-configure-mcp 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-configure\-mcp \- Configure Keenable MCP in your AI clients
+.SH SYNOPSIS
+\fBkeenable configure\-mcp\fR [\fB\-\-all\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-verify\fR] [\fB\-\-keep\-builtin\-tools\fR] [\fB\-\-claude\-code\fR] [\fB\-\-cursor\fR] [\fB\-\-devin\fR] [\fB\-\-windsurf\fR] [\fB\-\-codex\fR] [\fB\-\-opencode\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+.SH DESCRIPTION
+Configure Keenable MCP in your AI clients
+.SH OPTIONS
+.TP
+\fB\-\-all\fR
+Configure all detected clients
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Skip the confirmation prompt (for CI and non\-interactive use; KEENABLE_YES=1 does the same)
+.TP
+\fB\-\-verify\fR
+After configuring, run one search against the production API to check it works
+.TP
+\fB\-\-keep\-builtin\-tools\fR
+Add Keenable but leave the built\-in search tools on: don\*(Aqt deny WebSearch/WebFetch (Claude Code) or websearch (OpenCode), and don\*(Aqt touch any allow list
+.TP
+\fB\-\-claude\-code\fR
+Configure Claude Code
+.TP
+\fB\-\-cursor\fR
+Configure Cursor
+.TP
+\fB\-\-devin\fR
+Configure Devin Desktop (~/.config/devin/mcp_config.json)
+.TP
+\fB\-\-windsurf\fR
+Configure Windsurf (legacy ~/.codeium/windsurf/mcp_config.json)
+.TP
+\fB\-\-codex\fR
+Configure Codex
+.TP
+\fB\-\-opencode\fR
+Configure OpenCode
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH EXTRA
+.nf
+Without flags, shows which clients are detected and configured.
+With client flags, configures the selected clients.
+
+Supported clients:
+  \-\-claude\-code, \-\-cursor, \-\-devin (Devin Desktop),
+  \-\-windsurf (legacy Windsurf path), \-\-codex, \-\-opencode
+
+Examples:
+  keenable configure\-mcp                  Show status of all detected clients
+  keenable configure\-mcp \-\-cursor         Configure Cursor only
+  keenable configure\-mcp \-\-all            Configure all detected clients
+  keenable configure\-mcp \-\-claude\-code \-\-cursor   Configure specific clients
+  keenable configure\-mcp \-\-all \-\-yes      Configure without confirmation (CI; agents: ask the user first)
+  KEENABLE_YES=1 keenable configure\-mcp \-\-all   Same, set once in the environment
+  keenable configure\-mcp \-\-claude\-code \-\-keep\-builtin\-tools   Add Keenable, keep WebSearch/WebFetch on
+  keenable configure\-mcp \-\-all \-\-yes \-\-verify   Configure, then check that a search works
+  keenable configure\-mcp \-\-verify         Check without configuring anything
+
+Before changing anything it lists each client, the files it writes, and the project
+\&.claude/settings.local.json files whose allow lists lose WebSearch/WebFetch (also with \-\-yes).
+Without a terminal on stdin it needs \-\-yes or KEENABLE_YES=1 (it writes your clients\*(Aq configs),
+unless you chose "Proceed and don\*(Aqt ask again" at an earlier prompt (undo it with
+`keenable config unset skip_setup_confirmation`). Run inside Claude Code (CLAUDECODE=1), a run
+that changes Claude Code\*(Aqs own tool permissions needs \-\-yes on the command line: KEENABLE_YES
+and "don\*(Aqt ask again" don\*(Aqt count for it.
+
+Every file it changes is logged in ~/.keenable/changes.jsonl (keys added and removed, with the
+previous value; MCP entries by name only). `keenable reset` undoes the changes, putting back the
+allow entries it removed.
+
+\-\-verify runs one search ("keenable", 1 result) against https://api.keenable.ai, the API
+client configs point at, with the key they get (keyless without one), and prints
+`Verify: search ok (87 ms)`. Alone, it searches once with each key the configured clients
+hold (`Verify (Cursor): …`). If a search fails, or a client can\*(Aqt be checked (its entry points
+at another server, or its config can\*(Aqt be read), configure\-mcp exits 1.
+
+To check the whole setup (network, key, daemon, clients), run: keenable doctor
+.fi

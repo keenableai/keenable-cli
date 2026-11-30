@@ -10,11 +10,11 @@ use reqwest::Method;
 use serde_json::{Map, Value, json};
 
 use crate::api::{ApiError, api_key_client, api_url, handle_response};
-use crate::commands::search::{
-    handle_api_error, key_override_or_exit, print_yaml, stored_key_not_used,
-};
+use crate::commands::search::{handle_api_error, key_override_or_exit, stored_key_not_used};
 use crate::config;
+use crate::filter::Shape;
 use crate::net;
+use crate::output::{Output, print_result};
 use crate::ui;
 
 /// When a monitor runs: an interval, a cron expression or a single time.
@@ -228,24 +228,20 @@ fn key_required() -> ApiError {
 
 /// The key this command sends: the override, else the one stored for this
 /// API base. Exits in the command's output format when there is none.
-fn key_or_exit(api_key_override: Option<String>, human: bool) -> String {
+fn key_or_exit(api_key_override: Option<String>, output: Output) -> String {
     if let Some(key) = api_key_override {
         return key;
     }
     if config::home_dir().is_none() {
-        let err = ApiError {
-            error: config::NO_HOME.into(),
-            transport_hint: Some(config::NO_HOME_HINT.into()),
-            ..Default::default()
-        };
-        handle_api_error((err, false), human);
+        let err = ApiError::no_home();
+        handle_api_error((err, false), output);
     }
     if let config::StoredKey::OtherBase { saved_for } = config::stored_key() {
-        handle_api_error((stored_key_not_used(&saved_for), false), human);
+        handle_api_error((stored_key_not_used(&saved_for), false), output);
     }
     match config::get_api_key() {
         Some(key) => key.trim().to_string(),
-        None => handle_api_error((key_required(), false), human),
+        None => handle_api_error((key_required(), false), output),
     }
 }
 
@@ -280,14 +276,43 @@ pub enum View {
     Plain,
 }
 
-/// Run a call and print the answer: YAML on stdout, or a readable view on
-/// stderr with `-p`.
-pub async fn run(call: Call, view: View, human: bool, api_key: Option<&str>) {
-    let key = key_or_exit(key_override_or_exit(api_key, human), human);
-    match send(&call, &key).await {
-        Ok(data) if human => print_pretty(view, &data),
-        Ok(data) => print_yaml(&data),
-        Err(e) => handle_api_error((*e, true), human),
+impl View {
+    /// Where the items are for `--fields`: each element of `data` in a list
+    /// answer, else the answer itself.
+    pub fn shape(self) -> Shape {
+        match self {
+            Self::Monitors | Self::Results | Self::Runs | Self::Deliveries => Shape::Items("data"),
+            Self::Monitor | Self::Run | Self::Plain => Shape::Object,
+        }
+    }
+}
+
+/// Run a call and print the answer on stdout: YAML, compact JSON with
+/// `--json`, or a readable view with `-p` (its header and hints on stderr).
+pub async fn run(call: Call, view: View, output: Output, api_key: Option<&str>) {
+    let key = key_or_exit(key_override_or_exit(api_key, output), output);
+    run_with_key(call, view, output, &key).await;
+}
+
+/// `run` with the key already resolved.
+async fn run_with_key(call: Call, view: View, output: Output, key: &str) {
+    match send(&call, key).await {
+        Ok(data) if output.is_human() => print_pretty(view, &data),
+        Ok(data) => {
+            // `--fields` / `--jq` can leave the one-time webhook secret out
+            // of stdout; it is never lost: stderr gets it, as with `-p`.
+            if let (Some(secret), Some(_)) = (
+                data["webhook"]["secret"].as_str(),
+                crate::filter::installed(),
+            ) {
+                ui::warning_line(&format!(
+                    "webhook secret: {} (store it now: it is not shown again)",
+                    ui::one_line(secret)
+                ));
+            }
+            print_result(&data, output, view.shape());
+        }
+        Err(e) => handle_api_error((*e, true), output),
     }
 }
 
@@ -295,7 +320,7 @@ pub async fn run(call: Call, view: View, human: bool, api_key: Option<&str>) {
 pub async fn create(
     fields: MonitorFields,
     idempotency_key: Option<String>,
-    human: bool,
+    output: Output,
     api_key: Option<&str>,
 ) {
     let mut call = Call::new(Method::POST, "/v1/monitors".into());
@@ -303,7 +328,7 @@ pub async fn create(
     call.idempotency_key = idempotency_key
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty());
-    run(call, View::Monitor, human, api_key).await;
+    run(call, View::Monitor, output, api_key).await;
 }
 
 pub fn list_call(
@@ -380,35 +405,61 @@ pub fn stats_call() -> Call {
     Call::new(Method::GET, "/v1/monitors/stats".into())
 }
 
-/// The refusal for a delete that could not be confirmed.
-fn confirmation_required(id: &str) -> ApiError {
+/// A monitor's name, or for an unnamed one its search query.
+fn monitor_name(m: &Value) -> Option<&str> {
+    m["name"].as_str().or_else(|| m["search"]["query"].as_str())
+}
+
+/// How the confirmation names the monitor: `"<name>" (<id>)` when its name
+/// (or, unnamed, its search query) is known, else the id alone.
+fn monitor_label(id: &str, monitor: Option<&Value>) -> String {
+    let name = monitor
+        .and_then(monitor_name)
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    match name {
+        Some(name) => format!("\"{}\" ({})", ui::one_line(name), ui::one_line(id)),
+        None => ui::one_line(id),
+    }
+}
+
+/// The refusal for a delete that could not be confirmed. Its hint sends an
+/// agent back to the person, not past them: only an explicit `--yes`, after
+/// the user agreed, deletes without the prompt.
+fn confirmation_required(label: &str) -> ApiError {
     ApiError {
         error: "Confirmation required".into(),
+        code: Some("confirmation_required".into()),
         message: Some(format!(
-            "Deleting {} removes the monitor and every result it found.",
-            ui::one_line(id)
+            "Deleting {label} removes the monitor and every result it found. This cannot be undone."
         )),
         transport_hint: Some(
-            "Pass --yes to delete without asking, or pause it instead: keenable monitors pause <id>."
+            "This permanently deletes the monitor and its results. Confirm with the user, then rerun with --yes; or pause it instead: keenable monitors pause <id>."
                 .into(),
         ),
         ..Default::default()
     }
 }
 
-/// Run `delete`, after a confirmation unless `yes`. Without a terminal to
-/// ask on (stdin and stderr), or when the prompt fails, it stops with exit 1
-/// instead of deleting; only an answered "no" exits 0.
-pub async fn delete(id: &str, yes: bool, human: bool, api_key: Option<&str>) {
+/// Run `delete`, after a confirmation unless `yes`. Only the explicit flag
+/// skips it: `KEENABLE_YES` does not, so a variable set once for CI or for
+/// `configure-mcp` never approves an irreversible delete. Without a
+/// terminal to ask on (stdin and stderr), or when the prompt fails, it stops
+/// with exit 1 (`code: confirmation_required`) instead of deleting; only an
+/// answered "no" exits 0. Before asking, a read-only GET names the monitor
+/// in the prompt and the refusal (best effort: the id alone when it fails).
+pub async fn delete(id: &str, yes: bool, output: Output, api_key: Option<&str>) {
+    let key = key_or_exit(key_override_or_exit(api_key, output), output);
     if !yes {
+        let monitor = send(&get_call(id), &key).await.ok();
+        let label = monitor_label(id, monitor.as_ref());
         use std::io::IsTerminal;
         if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-            handle_api_error((confirmation_required(id), true), human);
+            handle_api_error((confirmation_required(&label), true), output);
         }
         let answer = dialoguer::Confirm::new()
             .with_prompt(format!(
-                "Delete {} and every result it found? This cannot be undone",
-                ui::one_line(id)
+                "Delete {label} and every result it found? This cannot be undone"
             ))
             .default(false)
             .interact();
@@ -418,10 +469,10 @@ pub async fn delete(id: &str, yes: bool, human: bool, api_key: Option<&str>) {
                 ui::info("Nothing deleted.");
                 return;
             }
-            Err(_) => handle_api_error((confirmation_required(id), true), human),
+            Err(_) => handle_api_error((confirmation_required(&label), true), output),
         }
     }
-    run(delete_call(id), View::Monitor, human, api_key).await;
+    run_with_key(delete_call(id), View::Monitor, output, &key).await;
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -441,22 +492,20 @@ fn schedule_line(schedule: &Value) -> String {
 }
 
 fn print_monitor(m: &Value) {
-    let name = m["name"]
-        .as_str()
-        .unwrap_or_else(|| text(&m["search"], "query"));
-    eprintln!(
+    let name = monitor_name(m).unwrap_or("");
+    outln!(
         "   {}  {}  {}",
         ui::one_line(name).bold(),
         ui::one_line(text(m, "id")).dimmed(),
         ui::one_line(text(m, "status")).cyan()
     );
-    eprintln!("      Query: {}", ui::one_line(text(&m["search"], "query")));
-    eprintln!(
+    outln!("      Query: {}", ui::one_line(text(&m["search"], "query")));
+    outln!(
         "      Schedule: {}",
         ui::one_line(&schedule_line(&m["schedule"]))
     );
     if let Some(next) = m["next_run_at"].as_str() {
-        eprintln!("      Next run: {}", ui::one_line(next));
+        outln!("      Next run: {}", ui::one_line(next));
     }
     let search = &m["search"];
     let mut options = Vec::new();
@@ -467,20 +516,20 @@ fn print_monitor(m: &Value) {
         options.push("with page text".into());
     }
     if !options.is_empty() {
-        eprintln!("      Options: {}", ui::one_line(&options.join(", ")));
+        outln!("      Options: {}", ui::one_line(&options.join(", ")));
     }
     for (label, key) in [
         ("Only sites", "include_domains"),
         ("Never sites", "exclude_domains"),
     ] {
         if let Some(list) = joined(&search[key]) {
-            eprintln!("      {label}: {}", ui::one_line(&list));
+            outln!("      {label}: {}", ui::one_line(&list));
         }
     }
     if let Some(url) = m["webhook"]["url"].as_str() {
-        eprintln!("      Webhook: {}", ui::one_line(url));
+        outln!("      Webhook: {}", ui::one_line(url));
         if let Some(events) = joined(&m["webhook"]["events"]) {
-            eprintln!("      Events: {}", ui::one_line(&events));
+            outln!("      Events: {}", ui::one_line(&events));
         }
     }
     if let Some(meta) = m["metadata"].as_object().filter(|o| !o.is_empty()) {
@@ -488,7 +537,7 @@ fn print_monitor(m: &Value) {
             .iter()
             .map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or_default()))
             .collect();
-        eprintln!("      Metadata: {}", ui::one_line(&pairs.join(", ")));
+        outln!("      Metadata: {}", ui::one_line(&pairs.join(", ")));
     }
 }
 
@@ -498,12 +547,12 @@ fn joined(list: &Value) -> Option<String> {
     (!items.is_empty()).then(|| items.join(", "))
 }
 
-fn print_result(p: &Value) {
+fn print_result_item(p: &Value) {
     let title = p["title"].as_str().unwrap_or("Untitled");
-    eprintln!("   {}", ui::one_line(title).bold());
-    eprintln!("      {}", ui::one_line(text(p, "url")).cyan());
+    outln!("   {}", ui::one_line(title).bold());
+    outln!("      {}", ui::one_line(text(p, "url")).cyan());
     if let Some(summary) = p["summary"].as_str() {
-        eprintln!("      {}", ui::one_line(summary));
+        outln!("      {}", ui::one_line(summary));
     }
     let mut facts = Vec::new();
     if let Some(i) = p["importance"].as_u64() {
@@ -516,13 +565,13 @@ fn print_result(p: &Value) {
         facts.push(format!("{n} more on the same story"));
     }
     if !facts.is_empty() {
-        eprintln!("      {}", ui::one_line(&facts.join("  ")).dimmed());
+        outln!("      {}", ui::one_line(&facts.join("  ")).dimmed());
     }
 }
 
 fn print_run(r: &Value) {
     let count = r["results"].as_array().map(|a| a.len());
-    eprintln!(
+    outln!(
         "   {}  {}  {}{}",
         ui::one_line(text(r, "id")).bold(),
         ui::one_line(text(r, "status")).cyan(),
@@ -530,7 +579,7 @@ fn print_run(r: &Value) {
         count.map(|n| format!("  {n} results")).unwrap_or_default()
     );
     if let Some(msg) = r["error"]["message"].as_str() {
-        eprintln!("      {}", ui::one_line(msg).red());
+        outln!("      {}", ui::one_line(msg).red());
     }
 }
 
@@ -546,18 +595,23 @@ fn list_of(data: &Value) -> &[Value] {
     data["data"].as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
+/// The readable view of a response: the monitors, results, runs or
+/// deliveries on stdout; the header, "nothing yet" notes, the webhook
+/// secret warning and the `--cursor` hint on stderr.
 fn print_pretty(view: View, data: &Value) {
     ui::header("keenable monitors");
     match view {
         View::Monitor => {
-            print_monitor(data);
+            // The secret first, on stderr: it is shown only once, and a failed
+            // stdout write in print_monitor exits the process.
             if let Some(secret) = data["webhook"]["secret"].as_str() {
-                eprintln!();
                 ui::warning(&format!(
                     "Webhook secret: {} (store it now: it is not shown again)",
                     ui::one_line(secret)
                 ));
+                eprintln!();
             }
+            print_monitor(data);
         }
         View::Monitors => {
             let items = list_of(data);
@@ -577,14 +631,14 @@ fn print_pretty(view: View, data: &Value) {
                 );
             }
             for p in items {
-                print_result(p);
+                print_result_item(p);
             }
             more_hint(data);
         }
         View::Run => {
             print_run(data);
             for p in data["results"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
-                print_result(p);
+                print_result_item(p);
             }
         }
         View::Runs => {
@@ -604,7 +658,7 @@ fn print_pretty(view: View, data: &Value) {
                 } else {
                     "pending".yellow()
                 };
-                eprintln!(
+                outln!(
                     "   {}  {}  {}  attempts {}",
                     ui::one_line(text(d, "type")).bold(),
                     state,
@@ -612,16 +666,14 @@ fn print_pretty(view: View, data: &Value) {
                     d["attempts"].as_u64().unwrap_or(0)
                 );
                 if let Some(e) = d["last_error"].as_str() {
-                    eprintln!("      {}", ui::one_line(e).red());
+                    outln!("      {}", ui::one_line(e).red());
                 }
             }
             more_hint(data);
         }
         View::Plain => {
-            let yaml = serde_yaml::to_string(data).unwrap_or_default();
-            for line in ui::printable(&yaml).lines() {
-                eprintln!("   {line}");
-            }
+            let yaml = Output::Yaml.render(data);
+            ui::out_indented(&ui::printable(&yaml), "   ");
         }
     }
     eprintln!();
