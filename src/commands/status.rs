@@ -101,13 +101,13 @@ fn resolve(
 
 /// Replaces every copy of a key in text with the masked key: server text
 /// (an error, a URL in an answer) that echoes the key must not print it.
-struct Scrubber {
+pub(crate) struct Scrubber {
     key: String,
     masked: String,
 }
 
 impl Scrubber {
-    fn new(key: &str) -> Self {
+    pub(crate) fn new(key: &str) -> Self {
         let key = key.trim();
         Self {
             key: key.to_string(),
@@ -115,7 +115,7 @@ impl Scrubber {
         }
     }
 
-    fn text(&self, text: &mut String) {
+    pub(crate) fn text(&self, text: &mut String) {
         if !self.key.is_empty() && text.contains(&self.key) {
             *text = text.replace(&self.key, &self.masked);
         }
