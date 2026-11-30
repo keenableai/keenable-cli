@@ -10,6 +10,21 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Retries and timeouts** for `search` and `fetch`. A rate limit (429), a
+  server error (5xx) or a network error is now retried twice by default, with
+  backoff (1s, 2s, 4s, up to 8s); a 429 waits for its `Retry-After` when that
+  is 30 seconds or less, and a longer one fails at once with the retry time as
+  before. Each retry prints `warning: … retrying in Ns (retry 1 of 2)` on
+  stderr. A timeout is not retried, and a keyed fetch retries only a 429,
+  since it bills every page. `--retries N` (0 to 10, default 2) sets how many
+  retries; `--retries 0` restores the old single attempt. `--timeout SECS` (1
+  to 300, default 60) sets how long one attempt may take, so a stalled server
+  fails in seconds instead of a minute.
+- An HTTP error whose body names no error (an empty 500, a gateway's HTML
+  page) now says which status came back: `Request failed (HTTP 500 Internal
+  Server Error)` instead of `Request failed`. The `error` key still starts
+  with `Request failed`.
+
 ## 0.12.0 - 2026-11-30
 
 - **Agent skills**, built on the skills @elliottwaves-20 proposed in #147

@@ -434,6 +434,37 @@ fn bills_every_page(req: &DaemonRequest) -> bool {
 /// only built on the error path, and keeps `Result` small as ApiError grows.
 type Failure = Box<(ApiError, bool)>;
 
+/// `execute`, retried as `--retries` allows (see `retry::wait_before_retry`),
+/// with one `warning: …` line on stderr before each retry.
+async fn execute_retrying(
+    req: &DaemonRequest,
+    api_key_override: Option<&str>,
+    output: Output,
+) -> Result<Value, Failure> {
+    let retries = crate::retry::policy().retries;
+    let mut attempt = 0;
+    loop {
+        let failure = match execute(req, api_key_override).await {
+            Ok(data) => return Ok(data),
+            Err(failure) => failure,
+        };
+        let wait = (attempt < retries)
+            .then(|| crate::retry::wait_before_retry(&failure.0, attempt, bills_every_page(req)))
+            .flatten();
+        let Some(wait) = wait else {
+            return Err(failure);
+        };
+        attempt += 1;
+        let notice = crate::retry::retry_notice(&failure.0, wait, attempt, retries);
+        if output.is_human() {
+            ui::warning(&notice);
+        } else {
+            ui::warning_line(&notice);
+        }
+        tokio::time::sleep(wait).await;
+    }
+}
+
 /// Execute a request. When an API key override is provided, or with
 /// --verbose (so the network details shown are this process's own), go
 /// direct (skip daemon). Otherwise try daemon first, fall back to direct HTTP.
@@ -534,6 +565,7 @@ async fn send_direct(
             let body = req.body.as_ref().ok_or_else(|| missing("body"))?;
             let resp = client
                 .post(endpoint("/v1/search", authenticated))
+                .timeout(req.timeout())
                 .json(body)
                 .send()
                 .await
@@ -865,12 +897,13 @@ pub async fn search(
     let req = DaemonRequest {
         command: "search".to_string(),
         body: Some(body),
+        timeout_secs: Some(crate::retry::policy().timeout.as_secs()),
         ..Default::default()
     };
 
     let api_key = key_override_or_exit(api_key, output);
     let api_key = api_key.as_deref();
-    match execute(&req, api_key).await {
+    match execute_retrying(&req, api_key, output).await {
         Ok(mut data) => {
             fold_description_into_snippet(&mut data);
             if output.is_human() {
@@ -1112,6 +1145,7 @@ impl FetchOptions {
             body: Some(body),
             keyless: true,
             session_id: self.session_id,
+            timeout_secs: Some(crate::retry::policy().timeout.as_secs()),
             ..Default::default()
         }
     }
@@ -1121,6 +1155,7 @@ impl FetchOptions {
             command: "fetch".to_string(),
             body: Some(self.post_body(urls)),
             session_id: self.session_id,
+            timeout_secs: Some(crate::retry::policy().timeout.as_secs()),
             ..Default::default()
         }
     }
@@ -1325,7 +1360,8 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
         let Some(url) = urls.first() else {
             return;
         };
-        let mut data = match execute(&options.keyless_request(url), api_key).await {
+        let mut data = match execute_retrying(&options.keyless_request(url), api_key, output).await
+        {
             Ok(data) => data,
             Err(e) => handle_api_error(*e, output),
         };
@@ -1347,7 +1383,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
         return;
     }
 
-    let mut data = match execute(&options.keyed_request(urls), api_key).await {
+    let mut data = match execute_retrying(&options.keyed_request(urls), api_key, output).await {
         Ok(data) => data,
         Err(e) => handle_api_error(*e, output),
     };

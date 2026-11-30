@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-fetch \- Fetch pages as markdown (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH SYNOPSIS
-\fBkeenable fetch\fR [\fB\-\-max\-chars\fR <\fIMAX_CHARS\fR>] [\fB\-\-prompt\fR <\fIPROMPT\fR>] [\fB\-\-max\-age\-hours\fR <\fIHOURS\fR>] [\fB\-\-schema\fR <\fIJSON|@FILE\fR>] [\fB\-\-links\fR <\fIN\fR>] [\fB\-\-images\fR <\fIN\fR>] [\fB\-\-session\-id\fR <\fIID\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIURL\fR>...
+\fBkeenable fetch\fR [\fB\-\-max\-chars\fR <\fIMAX_CHARS\fR>] [\fB\-\-prompt\fR <\fIPROMPT\fR>] [\fB\-\-max\-age\-hours\fR <\fIHOURS\fR>] [\fB\-\-schema\fR <\fIJSON|@FILE\fR>] [\fB\-\-links\fR <\fIN\fR>] [\fB\-\-images\fR <\fIN\fR>] [\fB\-\-session\-id\fR <\fIID\fR>] [\fB\-\-timeout\fR <\fISECS\fR>] [\fB\-\-retries\fR <\fIN\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIURL\fR>...
 .SH DESCRIPTION
 Fetch pages as markdown (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH OPTIONS
@@ -32,6 +32,12 @@ Return up to N images from the page (0 to 25). Needs an API key
 .TP
 \fB\-\-session\-id\fR \fI<ID>\fR
 Session ID that groups related searches and fetches (e.g. one agent run)
+.TP
+\fB\-\-timeout\fR \fI<SECS>\fR [default: 60]
+Give up on an attempt after this many seconds without a full answer (1 to 300, default 60)
+.TP
+\fB\-\-retries\fR \fI<N>\fR [default: 2]
+Retry a rate\-limited (429), server (5xx) or network error up to N times, with backoff (0 to 10, default 2). A 429 waits for its Retry\-After (up to 30s). A timeout is not retried, and a keyed fetch retries only a 429, since it bills every page
 .TP
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
@@ -80,6 +86,10 @@ Examples:
   keenable fetch https://example.com \-\-session\-id agent\-run\-42   Group with related calls in a session
   KEENABLE_API_KEY="$KEY" keenable fetch https://example.com   Use a specific API key (or \-\-api\-key)
   keenable fetch https://example.com \-p \-v                   Show proxy, trusted CAs and full errors
+  keenable fetch https://example.com \-\-timeout 20 \-\-retries 0   Fail after 20s, never retry
+
+Retries: like search, a 429, 5xx or network error is retried twice by default, with backoff. With a
+key, only a 429 is retried: a keyed fetch bills every page, and a failure may come after billing.
 
 With several URLs, YAML prints `results`: one page or `{url, error}` per URL, in order. The command
 fails only when the call fails or every URL failed (exit code of the most common error).

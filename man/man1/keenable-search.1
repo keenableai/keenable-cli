@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-search \- Search the web (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH SYNOPSIS
-\fBkeenable search\fR [\fB\-\-mode\fR <\fIMODE\fR>] [\fB\-\-site\fR <\fISITE\fR>] [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-acquired\-after\fR <\fIACQUIRED_AFTER\fR>] [\fB\-\-acquired\-before\fR <\fIACQUIRED_BEFORE\fR>] [\fB\-\-published\-after\fR <\fIPUBLISHED_AFTER\fR>] [\fB\-\-published\-before\fR <\fIPUBLISHED_BEFORE\fR>] [\fB\-\-snippet\-max\-length\fR <\fISNIPPET_MAX_LENGTH\fR>] [\fB\-\-max\-results\fR <\fIMAX_RESULTS\fR>] [\fB\-\-query\-time\fR <\fIQUERY_TIME\fR>] [\fB\-\-session\-id\fR <\fIID\fR>] [\fB\-\-objective\fR <\fITEXT\fR>] [\fB\-\-moderation\fR <\fILEVEL\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIQUERY\fR>
+\fBkeenable search\fR [\fB\-\-mode\fR <\fIMODE\fR>] [\fB\-\-site\fR <\fISITE\fR>] [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-acquired\-after\fR <\fIACQUIRED_AFTER\fR>] [\fB\-\-acquired\-before\fR <\fIACQUIRED_BEFORE\fR>] [\fB\-\-published\-after\fR <\fIPUBLISHED_AFTER\fR>] [\fB\-\-published\-before\fR <\fIPUBLISHED_BEFORE\fR>] [\fB\-\-snippet\-max\-length\fR <\fISNIPPET_MAX_LENGTH\fR>] [\fB\-\-max\-results\fR <\fIMAX_RESULTS\fR>] [\fB\-\-query\-time\fR <\fIQUERY_TIME\fR>] [\fB\-\-session\-id\fR <\fIID\fR>] [\fB\-\-objective\fR <\fITEXT\fR>] [\fB\-\-moderation\fR <\fILEVEL\fR>] [\fB\-\-timeout\fR <\fISECS\fR>] [\fB\-\-retries\fR <\fIN\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIQUERY\fR>
 .SH DESCRIPTION
 Search the web (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH OPTIONS
@@ -61,6 +61,12 @@ What this search is for: what the query leaves out and what earlier searches fou
 \fB\-\-moderation\fR \fI<LEVEL>\fR
 Remove results a safety model judges unsafe: "moderate" or "strict" (stricter). Results are removed, never replaced, so a search can return fewer or none. Without it, or with an empty value, no moderation. Only in "pro" and "realtime" modes, and not for a URL query fetched as\-is (the API rejects those, exit 8)
 .TP
+\fB\-\-timeout\fR \fI<SECS>\fR [default: 60]
+Give up on an attempt after this many seconds without a full answer (1 to 300, default 60)
+.TP
+\fB\-\-retries\fR \fI<N>\fR [default: 2]
+Retry a rate\-limited (429), server (5xx) or network error up to N times, with backoff (0 to 10, default 2). A 429 waits for its Retry\-After (up to 30s). A timeout is not retried, and a keyed fetch retries only a 429, since it bills every page
+.TP
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
 .TP
@@ -109,6 +115,11 @@ Examples:
   keenable search "query" \-\-moderation strict                     Remove unsafe results (moderate or strict)
   KEENABLE_API_KEY="$KEY" keenable search "rust async"          Use a specific API key (or \-\-api\-key)
   keenable search "rust async" \-p \-v                              Show proxy, trusted CAs and full errors
+  keenable search "rust async" \-\-timeout 10 \-\-retries 4          Fail an attempt after 10s; retry up to 4 times
+
+Retries: a rate limit (429, waiting for its Retry\-After up to 30s), a server error (5xx) or a
+network error is retried twice by default, with backoff (1s, 2s, 4s); each retry prints a
+`warning: ... retrying` line on stderr. A timeout is not retried. \-\-retries 0 turns retries off.
 
 A query of "\-" reads the query from stdin: all of it, trimmed, its lines joined by single spaces.
 

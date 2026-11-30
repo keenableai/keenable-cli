@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Duration;
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct DaemonRequest {
@@ -14,6 +15,10 @@ pub struct DaemonRequest {
     /// Fetch only: groups the call with related searches and fetches.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// The HTTP timeout of this request (`--timeout`), in seconds. None is
+    /// `retry::DEFAULT_TIMEOUT_SECS`.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
     /// The client's resolved API base URL. Filled in by `daemon_request`;
     /// a daemon started against another base refuses the request.
     #[serde(default)]
@@ -37,6 +42,15 @@ pub struct DaemonRequest {
 pub const SESSION_ID_HEADER: &str = "X-Keenable-Session-Id";
 
 impl DaemonRequest {
+    /// The HTTP timeout of this request (see `timeout_secs`).
+    pub fn timeout(&self) -> Duration {
+        Duration::from_secs(
+            self.timeout_secs
+                .unwrap_or(crate::retry::DEFAULT_TIMEOUT_SECS)
+                .clamp(1, crate::retry::MAX_TIMEOUT_SECS),
+        )
+    }
+
     /// The fetch call on `base`, shared by the daemon and the direct HTTP
     /// path: POST /v1/fetch with `body` (/v1/fetch/public without a key).
     /// None when `body` is missing.
@@ -53,6 +67,7 @@ impl DaemonRequest {
         };
         let request = client
             .post(crate::api::api_url_at(base, path))
+            .timeout(self.timeout())
             .json(self.body.as_ref()?);
         Some(match &self.session_id {
             Some(id) => request.header(SESSION_ID_HEADER, id),
@@ -514,8 +529,9 @@ mod platform {
 
         // Stepping aside for a caller with different network settings: stop
         // accepting and give up the socket so the next command spawns a
-        // fresh daemon, then let requests already in flight finish (bounded
-        // by the HTTP client's 60s timeout plus slack) before exiting.
+        // fresh daemon, then let requests already in flight finish (bounded:
+        // one with a longer --timeout is cut off, and its client goes
+        // direct) before exiting.
         drop(listener);
         remove_own_files();
         let deadline = Instant::now() + DRAIN_TIMEOUT;
@@ -624,6 +640,7 @@ mod platform {
                 send_api(
                     client
                         .post(endpoint(base, "/v1/search", authenticated))
+                        .timeout(req.timeout())
                         .json(&body),
                     authenticated,
                 )
@@ -818,8 +835,12 @@ mod platform {
         payload["net_env"] = serde_json::json!(net::env_fingerprint());
         let request = tagged_line(&mut payload)?;
 
+        // Wait longer than the daemon's own HTTP timeout, so a slow upstream
+        // yields the daemon's structured error instead of a client timeout
+        // that falls back to a second, equally slow direct request.
+        let wait = req.timeout() + Duration::from_secs(15);
         for attempt in 0..2 {
-            if let Some(resp) = exchange(&handshake, &request, &identity).await? {
+            if let Some(resp) = exchange(&handshake, &request, &identity, wait).await? {
                 return Ok(resp);
             }
             if attempt == 0 {
@@ -838,6 +859,7 @@ mod platform {
         handshake: &str,
         request: &str,
         identity: &DaemonIdentity,
+        wait: Duration,
     ) -> Result<Option<DaemonResponse>, DaemonError> {
         let stream = tokio::net::UnixStream::connect(socket_path())
             .await
@@ -858,10 +880,7 @@ mod platform {
             .write_all(request.as_bytes())
             .await
             .map_err(|_| DaemonError::Unavailable)?;
-        // Wait longer than the daemon's own 60s HTTP timeout, so a slow
-        // upstream yields the daemon's structured error instead of a client
-        // timeout that falls back to a second, equally slow direct request.
-        let value = read_value(&mut lines, Duration::from_secs(75)).await?;
+        let value = read_value(&mut lines, wait).await?;
         if DaemonIdentity::from_tagged(&value).as_ref() != Some(identity) {
             return Ok(None);
         }

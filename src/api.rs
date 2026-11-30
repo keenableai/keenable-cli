@@ -799,6 +799,15 @@ fn request_id(resp: &reqwest::Response) -> Option<String> {
         .map(str::to_string)
 }
 
+/// `Request failed (HTTP 500 Internal Server Error)`: the error of a
+/// response whose body names none.
+fn status_error(status: reqwest::StatusCode) -> String {
+    match status.canonical_reason() {
+        Some(reason) => format!("Request failed (HTTP {} {reason})", status.as_u16()),
+        None => format!("Request failed (HTTP {})", status.as_u16()),
+    }
+}
+
 /// The error a non-2xx response carries: the body's `error`, `message`,
 /// v1 fields and retry time, plus `X-Request-Id` (`request_id`) and, on a
 /// 429, `X-RateLimit-Reset`. Also returns the body when it was JSON, for
@@ -828,11 +837,13 @@ pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>
     let body_text = resp.text().await.unwrap_or_default();
     let body_json: Option<Value> = serde_json::from_str(&body_text).ok();
 
+    // A body without `error` (a proxy's or gateway's page, an empty 502)
+    // still says which HTTP status came back.
     let error = body_json
         .as_ref()
         .and_then(|v| v["error"].as_str())
-        .unwrap_or("Request failed")
-        .to_string();
+        .map(str::to_string)
+        .unwrap_or_else(|| status_error(status));
 
     let message = body_json
         .as_ref()
