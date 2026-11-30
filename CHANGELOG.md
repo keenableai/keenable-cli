@@ -16,6 +16,10 @@ that heading into the version number.
   `configure-mcp`, `--verify` and `doctor` reported Cursor as configured.
   `configure-mcp` and `doctor` now report such an entry as "Outdated
   transport type"; run `keenable configure-mcp --cursor` to fix it.
+- `keenable login` no longer waits for the browser opener. An opener that
+  never returns, such as `xdg-open` on a machine without a desktop, kept the
+  sign-in link and code from being printed, and login from polling.
+
 ## 0.11.0 - 2026-11-30
 
 - `keenable completion <bash|zsh|fish|powershell|elvish>` prints a shell

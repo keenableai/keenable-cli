@@ -753,7 +753,10 @@ pub async fn login(api_key: Option<&str>) {
         eprintln!();
         std::process::exit(1);
     }
-    open::that(&link).ok();
+    // Detached: an opener that never returns (an xdg-open with no desktop
+    // to hand the link to) must not hold back the link and code below, or
+    // the polling.
+    open::that_detached(&link).ok();
     ui::step_done("Tried opening link in browser");
     ui::sub_hint(&format!(
         "If you are an agent or on a remote machine, open {} and enter code {}",

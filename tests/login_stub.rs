@@ -287,6 +287,57 @@ async fn device_flow_saves_the_approved_key() {
     }
 }
 
+/// AL-078: an `xdg-open` that never returns (a headless machine) must not
+/// hold back the link, the code or the polling.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_browser_opener_that_never_returns_does_not_block_login() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let stub = Stub::start(vec![
+        (CODE, vec![code("https://127.0.0.1/verify")]),
+        (TOKEN, vec![pending(), approved()]),
+    ])
+    .await;
+    let home = Home::new("blocking-opener");
+    let opened = home.0.join("opened");
+    let opener = home.0.join("empty-path/xdg-open");
+    std::fs::write(
+        &opener,
+        format!(
+            "#!/bin/sh\necho \"$1\" > '{}'\nexec /bin/sleep 120\n",
+            opened.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let started = std::time::Instant::now();
+    let out = keenable(&home, &stub.base, &["login"], "").await;
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "login waited for the opener: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        stderr.contains("open https://127.0.0.1/verify and enter code ABCD-1234"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Logged in"), "{stderr}");
+    assert_eq!(home.saved_key(&stub.base).as_deref(), Some("keen_new"));
+    // The opener did run, with the link.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !opened.exists() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        std::fs::read_to_string(&opened).unwrap().trim(),
+        "https://127.0.0.1/verify"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn device_flow_falls_back_to_the_legacy_grant_once() {
