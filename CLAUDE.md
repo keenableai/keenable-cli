@@ -77,6 +77,7 @@ src/
     monitors.rs        # monitors subcommands (/v1/monitors), direct HTTP, never through the daemon
     update_cmd.rs      # Self-update via axoupdater (needs the installer's receipt); `update --check` dry run
     completion.rs      # completion <SHELL>: shell completion scripts via clap_complete
+    docs.rs            # `keenable docs [TOPIC] [CODE]`: topic -> docs URL, open or print
 assets/
   login_success.html   # Styled OAuth callback success page
   login_failure.html   # Styled OAuth callback failure page
@@ -110,7 +111,7 @@ keenable search "query" --fields title,url --jq '.results[].url'   # Selected ke
 KEENABLE_API_KEY="$KEY" keenable search "query"  # Use a specific API key (or --api-key)
 ```
 
-Management commands (`login`, `logout`, `configure-mcp`, `config`) always output human-readable text. `status` is one too (text by default, update check), except that its report goes to stdout (`outln!`; the header, warnings and hints on stderr), and `--json` prints compact JSON on stdout through `output::print_machine` and skips the update check.
+Management commands (`login`, `logout`, `configure-mcp`, `config`) always output human-readable text. `status` is one too (text by default, update check), except that its report goes to stdout (`outln!`; the header, warnings and hints on stderr), and `--json` prints compact JSON on stdout through `output::print_machine` and skips the update check. `docs` prints only a URL on stdout unless it opens a browser (see Docs Command).
 
 ### Status Command (`src/commands/status.rs`)
 
@@ -162,6 +163,14 @@ Management commands (`login`, `logout`, `configure-mcp`, `config`) always output
 - Most clap_complete generators list hidden subcommands and flags, and clap can't remove either, so `visible_only` rebuilds the whole tree without them (the internal `daemon` and the deprecated `fetch --live` must never be completed); `nothing_hidden_survives_at_any_level` checks it. Building a `Command` from runtime names needs clap's `string` feature.
 - clap_complete's PowerShell and elvish scripts (4.6.9) treat every word before the first flag as a subcommand, so `keenable search rust --pre<Tab>` completed nothing. `script` patches their command-path loop to descend only through known subcommands (`patch` matches the generator's exact text and panics on a mismatch, so a clap_complete upgrade that changes it fails the unit tests); `test_completion.py` drives PowerShell's `TabExpansion2` where `pwsh` is installed (the script saved as `.ps1`, the binary on PATH: PowerShell runs a native completer only for a command it resolves). The PowerShell loop stops at the word under the cursor by source offset. Like clap_complete's own bash and zsh scripts, it still takes an option value that equals a subcommand name (`monitors --fields list …`) for that subcommand.
 - A new command or flag needs no completion work: the scripts come from the clap definition. `tests/e2e/test_completion.py` checks each script with its shell (`bash -n` plus a real completion, `zsh -n`, `fish --no-execute`, `pwsh`) when that shell is installed, and skips otherwise.
+
+### Docs Command (`src/commands/docs.rs`)
+
+`keenable docs [TOPIC] [CODE]` opens (or prints) a page of https://docs.keenable.ai. No API call, no config, no update check, not checked by `check_api_base`.
+
+- `Topic` (a clap `ValueEnum`, case-insensitive, with aliases such as `auth`, `configure-mcp`) maps each topic to a path in `Topic::path`; no topic is `cli`. Anchors are Mintlify heading anchors (heading text lowercased, spaces as `-`, punctuation dropped): when a heading in the docs' `cli.mdx` is renamed, update the path here. An unknown topic is clap's exit 2, which lists the topics.
+- `errors <CODE>` links `/errors#<code with _ as ->`, the catalog's `docs_url` pattern; the code is lowercased and `-` reads as `_`. A code with any other character, or a code after another topic, is a usage error (exit 2). A well-formed code not in `ERROR_CODES` still gets the URL, with a warning on stderr (a newer API can send codes this CLI predates). `ERROR_CODES` is a sorted copy of the codes in `tests/fixtures/error-catalog.json` (3 KB instead of embedding the 70 KB catalog); `catalog_codes_match_the_fixture` fails until it matches after a catalog refresh.
+- When stdout is a terminal and `--print` isn't given, it opens the browser (`open::that`, through `open_or_print`, which takes the opener so tests can fake it) and prints `Opened <url>` (`ui::success`); if opening fails it warns and prints the URL on stdout. `tests/e2e/test_docs.py` covers both on Linux with a pseudo-terminal on stdout and fake `xdg-open` launchers. Otherwise it prints only the URL and a newline on stdout (`ui::stdout`), so `keenable docs errors invalid_api_key --print` is scriptable.
 
 ### Config Command (`src/commands/config_cmd.rs`)
 
@@ -281,7 +290,7 @@ Build every HTTP client through `net::client_builder()` (or the `api::api_key_cl
 ### Error Handling
 
 - All human output to `stderr` via `eprintln!` or `ui::` helpers; machine output to `stdout` via `output::print_machine` (pretty result content via `outln!` / `ui::out_indented`)
-- Exit with code 1 on errors. `search` / `fetch` exit with the code for the failure (`api::exit_code`, from `ApiError::exit_code()`): 3 authentication or permission, 4 rate limited, 5 out of credits, 6 target (the fetched page or site failed), 7 network (transport, no HTTP response), 8 invalid request, 9 server error (retry later: any `api_error`, or a 5xx from an older server), 1 anything else (local setup errors); 2 stays clap's usage error. The v1 `type` decides when the server sent one (`private_url_not_allowed` is an invalid request, not a permission error; of the `billing_error`s only `insufficient_credits` is 5, the x402 payment errors are 1); older servers fall back to the status. `every_catalog_code_has_its_expected_exit_code` checks every catalog code against a hand-written table (`EXPECTED_EXIT_CODES`); after refreshing the catalog, add any new code there
+- Exit with code 1 on errors. `search` / `fetch` exit with the code for the failure (`api::exit_code`, from `ApiError::exit_code()`): 3 authentication or permission, 4 rate limited, 5 out of credits, 6 target (the fetched page or site failed), 7 network (transport, no HTTP response), 8 invalid request, 9 server error (retry later: any `api_error`, or a 5xx from an older server), 1 anything else (local setup errors); 2 stays clap's usage error. The v1 `type` decides when the server sent one (`private_url_not_allowed` is an invalid request, not a permission error; of the `billing_error`s only `insufficient_credits` is 5, the x402 payment errors are 1); older servers fall back to the status. `every_catalog_code_has_its_expected_exit_code` checks every catalog code against a hand-written table (`EXPECTED_EXIT_CODES`); after refreshing the catalog, add any new code there and to `ERROR_CODES` in `commands/docs.rs` (`catalog_codes_match_the_fixture`)
 - Always suggest the fix (e.g., "Run `keenable login` first") — use `ui::error()` + `ui::hint()`
 - API errors use the `ApiError` struct (`src/api.rs`) which parses the backend's flat error body: the legacy `{error, message, retryAfter}` plus the error format v1 fields `type`, `code`, `fix`, `docs_url` (and `retry_after_seconds`). The v1 fields are optional: older servers don't send them, and nothing changes then
 - Transport errors keep their `source()` chain: build them with `ApiError::from_transport`. Pretty mode prints a `Cause:` line (the full chain with `-v`) via `ApiError::print_details()`; YAML adds `cause` and `hint` fields. Hints point at `SSL_CERT_FILE` for certificate errors and at `HTTPS_PROXY` / `NO_PROXY` for connect, proxy and timeout failures, naming the host of the failed request (`net::describe_at`: an explicit host, else `net::request_host`: the request URL, else the API base; an IPv6 address without brackets), never a hard-coded `api.keenable.ai`

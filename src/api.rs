@@ -861,7 +861,7 @@ pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1597,7 +1597,7 @@ mod tests {
         "api_error",
     ];
 
-    fn catalog() -> Vec<Value> {
+    pub(crate) fn catalog() -> Vec<Value> {
         serde_json::from_str::<Value>(ERROR_CATALOG)
             .expect("catalog is JSON")
             .as_array()
@@ -1804,10 +1804,8 @@ mod tests {
             );
             assert!(e["status"].as_u64().is_some(), "{code}: status");
             assert!(e["retryable"].is_boolean(), "{code}: retryable");
-            assert_eq!(
-                e["docs_url"].as_str().unwrap(),
-                format!("https://docs.keenable.ai/errors#{}", code.replace('_', "-"))
-            );
+            // Each docs_url is checked against `keenable docs errors <code>`
+            // in commands::docs (every_catalog_code_links_to_its_docs_url).
         }
     }
 
