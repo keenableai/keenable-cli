@@ -305,10 +305,13 @@ async fn run_with_key(call: Call, view: View, output: Output, key: &str) {
                 data["webhook"]["secret"].as_str(),
                 crate::filter::installed(),
             ) {
-                ui::warning_line(&format!(
-                    "webhook secret: {} (store it now: it is not shown again)",
-                    ui::one_line(secret)
-                ));
+                // Never dropped by `-q`: it is shown only once.
+                ui::loud(|| {
+                    ui::warning_line(&format!(
+                        "webhook secret: {} (store it now: it is not shown again)",
+                        ui::one_line(secret)
+                    ))
+                });
             }
             print_result(&data, output, view.shape());
         }
@@ -466,7 +469,8 @@ pub async fn delete(id: &str, yes: bool, output: Output, api_key: Option<&str>) 
         match answer {
             Ok(true) => {}
             Ok(false) => {
-                ui::info("Nothing deleted.");
+                // The answer to the prompt, `-q` or not.
+                ui::loud(|| ui::info("Nothing deleted."));
                 return;
             }
             Err(_) => handle_api_error((confirmation_required(&label), true), output),
@@ -604,11 +608,14 @@ fn print_pretty(view: View, data: &Value) {
         View::Monitor => {
             // The secret first, on stderr: it is shown only once, and a failed
             // stdout write in print_monitor exits the process.
+            // Never dropped by `-q`: it is shown only once.
             if let Some(secret) = data["webhook"]["secret"].as_str() {
-                ui::warning(&format!(
-                    "Webhook secret: {} (store it now: it is not shown again)",
-                    ui::one_line(secret)
-                ));
+                ui::loud(|| {
+                    ui::warning(&format!(
+                        "Webhook secret: {} (store it now: it is not shown again)",
+                        ui::one_line(secret)
+                    ));
+                });
                 eprintln!();
             }
             print_monitor(data);
@@ -676,7 +683,7 @@ fn print_pretty(view: View, data: &Value) {
             ui::out_indented(&ui::printable(&yaml), "   ");
         }
     }
-    eprintln!();
+    ui::gap();
 }
 
 #[cfg(test)]

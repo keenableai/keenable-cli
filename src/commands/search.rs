@@ -739,6 +739,11 @@ pub(crate) fn handle_api_error((err, authenticated): (ApiError, bool), output: O
 }
 
 fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
+    // Everything here belongs to the error: `-q` never drops it.
+    ui::loud(|| report_api_error_lines(err, authenticated, output));
+}
+
+fn report_api_error_lines(err: &ApiError, authenticated: bool, output: Output) {
     if output.is_human() {
         ui::error(&err.display());
         print_error_hints(err, authenticated);
@@ -765,8 +770,12 @@ fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
 
 /// The lines under a human error headline: the cause, the hint (with
 /// `keenable login` colored), where to add credits, the docs link and the
-/// request id.
+/// request id. Never dropped by `-q`: they belong to the error.
 pub(crate) fn print_error_hints(err: &ApiError, authenticated: bool) {
+    ui::loud(|| print_error_hint_lines(err, authenticated));
+}
+
+fn print_error_hint_lines(err: &ApiError, authenticated: bool) {
     err.print_cause();
     if let Some(hint) = err.hint(authenticated) {
         let hint = ui::printable(&hint);
@@ -911,14 +920,14 @@ pub async fn search(
                 ui::header(&format!("keenable search \"{}\"", ui::one_line(query)));
                 if let Some(warning) = response_warning(&data) {
                     ui::warning(&ui::printable(warning));
-                    eprintln!();
+                    ui::gap();
                 }
                 let warnings = response_warnings(&data);
                 for warning in &warnings {
                     ui::warning(&ui::printable(warning));
                 }
                 if !warnings.is_empty() {
-                    eprintln!();
+                    ui::gap();
                 }
                 let results = data["results"].as_array().filter(|r| !r.is_empty());
                 if let Some(results) = results {
@@ -946,11 +955,11 @@ pub async fn search(
                     }
                 } else {
                     ui::info("No results found.");
-                    eprintln!();
+                    ui::gap();
                 }
                 if let Some(line) = balance_line(&data) {
                     ui::hint(&line);
-                    eprintln!();
+                    ui::gap();
                 }
                 return;
             }
@@ -1277,7 +1286,7 @@ fn print_page(page: &Value) {
         ui::warning(&ui::one_line(&format!(
             "No structured answer: {message} ({code})"
         )));
-        eprintln!();
+        ui::gap();
     }
     for (key, label, text_key) in [("links", "Links", "text"), ("images", "Images", "alt")] {
         let Some(items) = page[key].as_array().filter(|a| !a.is_empty()) else {
@@ -1299,7 +1308,7 @@ fn print_page(page: &Value) {
     }
     if page["truncated"].as_bool() == Some(true) {
         ui::hint("Content was truncated; pass a larger --max-chars for more.");
-        eprintln!();
+        ui::gap();
     }
 }
 
@@ -1312,7 +1321,7 @@ fn print_single_page(page: &Value, output: Output) {
     print_page(page);
     if let Some(line) = balance_line(page) {
         ui::hint(&line);
-        eprintln!();
+        ui::gap();
     }
 }
 
@@ -1428,7 +1437,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
                 outln!();
                 ui::error(&format!("{url}: {}", err.display()));
                 if let Some(hint) = err.hint(true) {
-                    ui::hint(&ui::printable(&hint));
+                    ui::loud(|| ui::hint(&ui::printable(&hint)));
                 }
                 eprintln!();
             } else {
@@ -1437,7 +1446,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
         }
         if let Some(line) = batch_balance_line(&data, results) {
             ui::hint(&line);
-            eprintln!();
+            ui::gap();
         }
         if all_failed {
             ui::error(&format!("All {} URLs failed.", results.len()));

@@ -341,7 +341,12 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 }
 
 /// `-v`: the proxy for `target` (None: the Keenable API) and the trusted CAs.
+/// Asked for explicitly, so `-q` doesn't drop it.
 fn report(roots: &Roots, target: Option<&str>) {
+    ui::loud(|| report_lines(roots, target));
+}
+
+fn report_lines(roots: &Roots, target: Option<&str>) {
     let proxy = match target {
         Some(url) => proxy_for(url),
         None => proxy_for_api(),

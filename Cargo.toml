@@ -52,3 +52,7 @@ lto = "thin"
 # tests/tls_proxy.rs: a local TLS-intercepting proxy with a throwaway CA.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+# tests/quiet_term.rs: a pseudo-terminal on stdout, so styling is on unless TERM=dumb.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

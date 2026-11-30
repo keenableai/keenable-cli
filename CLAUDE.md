@@ -116,6 +116,7 @@ In pretty mode the **result content** (search results, fetched pages, the `[i/n]
 A search response's `warnings` list (deprecated request parameters) passes through to YAML (and JSON) as sent, and each entry's `message` (or `code`) also goes to stderr as a one-line `warning: …` (`ui::warning_line`, like `ui::error_line`) so scripts that only watch stderr see it; `-p` prints each with `ui::warning`. The mode comes from `search::pick_mode` (forced_search_mode > `--mode` > default_search_mode, legacy `standard` sent as `realtime`); when a forced mode drops a different `--mode`, a `warning: --mode X ignored: forced_search_mode is Y (…)` line goes to stderr (`ui::warning` with `-p`). `--moderation <moderate|strict>` (`parse_moderation_flag`: case-insensitive, an empty value counts as not given, any other value is exit 2) goes into the body only when given a level; the CLI never sends the deprecated `safety_mode`.
 Use `--api-key <KEY>` (or the `KEENABLE_API_KEY` env var; flag wins) to override the stored key for one-off calls. Either override bypasses the daemon and goes direct. A blank `--api-key` value is an error (exit 1, "Empty API key"), never a fallback to the stored key or to anonymous requests; a blank `KEENABLE_API_KEY` prints a warning on stderr and is ignored. `api::api_key_client` sends no `X-API-Key` header for a blank key.
 Use the global `-v` / `--verbose` flag to print network details to stderr: the proxy in use and its source, the trusted CA sources, and the full error chain on failure. It also bypasses the daemon (see Daemon).
+`-q` / `--quiet` (in `OutputArgs`, `global`, so only search, fetch and monitors have it; `main` calls `ui::set_quiet` once, never for a management command) drops stderr noise in every mode: `ui::header`, `ui::warning`, `ui::warning_line`, `ui::hint`, `ui::info` and `ui::gap` (the blank line between pretty blocks; use it instead of `eprintln!()` outside error paths) print nothing, so the retry notices, the `--fields` missing-field warning, response `warnings` on stderr (they stay in the YAML/JSON), balance lines and "No results found."-style notes go; `main` skips the update check. Never quiet: `ui::error` / `ui::error_line` / `sub_*`, stdout, prompts (and the GET that names a monitor in the delete prompt). Text that must survive `-q` runs inside `ui::loud(|| …)` (a thread-local depth, so the closure must be synchronous): everything `search::report_api_error` and `print_error_hints` print, `ApiError::print_details`' hint, a failed URL's hint in a multi-URL fetch, the `exit_invalid_api_base` hint, the `-v` report (`net::report`), the monitors webhook secret (both the `-p` warning and the `--fields` / `--jq` `warning: webhook secret: …` line) and "Nothing deleted." after a prompt. `tests/quiet_term.rs` and `tests/e2e/test_quiet.py` (offline) cover it against a loopback stub.
 
 ```bash
 keenable search "query"                        # YAML output (for agents)
@@ -313,7 +314,8 @@ All sub-items are prefixed with `-` and word-wrapped so continuation lines align
 | `ui::error_line(msg)` | YAML/JSON-mode stderr summary for scripts | `error: …`, one line, unstyled, never wrapped |
 | `ui::warning(msg)` | Non-blocking concern | yellow ⚠ |
 | `ui::warning_line(msg)` | YAML/JSON-mode stderr warning for scripts | `warning: …`, one line, unstyled, never wrapped |
-| `ui::hint(msg)` | Next-step suggestion | dimmed |
+| `ui::hint(msg)` | Next-step suggestion (dropped by `-q`, like `header`, `warning`, `warning_line`, `info`; wrap an error's hints in `ui::loud`) | dimmed |
+| `ui::gap()` | Blank line between pretty blocks (dropped by `-q`) | — |
 | `ui::info(msg)` | Neutral info, section labels | plain |
 | `ui::label(msg)` | Section header | bold |
 | `ui::sub_done(msg)` | Sub-step completed (extra indent) | dimmed + strikethrough |
@@ -326,6 +328,7 @@ All sub-items are prefixed with `-` and word-wrapped so continuation lines align
 - All human output goes to `stderr` (`eprintln!` or the `ui::` helpers above), except the result content of pretty `search` / `fetch` / `monitors`, which goes to stdout through `outln!` / `ui::out_indented`. `main.rs` redefines `eprintln!` / `eprint!` for the whole crate so a closed stderr (`2>&1 | head`) drops output instead of panicking; machine output goes through `output::print_machine` → `ui::stdout`
 - Pretty search/fetch/monitors output uses `ui::header()` (stderr) and `outln!` / `ui::out_indented` for the results; text from the API or a page still goes through `ui::printable` / `ui::one_line` first
 - Colors: the `colored` crate turns styling on only when **stdout** is a terminal (and `CLICOLOR` / `NO_COLOR` / `CLICOLOR_FORCE` allow it), for stderr too; that is unchanged. `ui::out` additionally strips escape sequences unless stdout is a terminal and `NO_COLOR` is unset or empty, so `-p | cat` never gets escape bytes on stdout, even with `CLICOLOR_FORCE`
+- `TERM=dumb`: colored 2.x ignores `TERM`, so `main` calls `ui::apply_term_env` first, which sets `colored::control::set_override(false)` under `TERM=dumb` unless `CLICOLOR_FORCE` forces colour (set and not `"0"`, colored's own rule; `plain_terminal_for`); `ui::stdout_styled` is false then too. Cursor movement (`save_cursor`, `restore_and_clear`, `step_done_replace`) is never emitted under `TERM=dumb`, whatever `CLICOLOR_FORCE` says (`cursor_escapes`). `tests/quiet_term.rs` checks it with a pseudo-terminal on stdout (`libc::openpty`, a unix dev-dependency)
 
 **When adding or modifying commands**, always use `ui::` helpers rather than raw `println!`/`eprintln!` with ad-hoc formatting.
 
@@ -451,7 +454,7 @@ Contains IDE definitions (`IDEDef`, `all_ides()`), config read/write helpers, an
 1. Create the command in `src/commands/`
 2. Add it to `src/commands/mod.rs`
 3. Add the clap variant in `src/main.rs` with `after_help` containing examples and hints
-4. If it's a tool command (agent-facing), default to YAML output and support `--json`, `--fields`, `--jq` and `-p`/`--pretty` (conflicting) through `output::Output`, printing successful answers with `output::print_result` and the right `filter::Shape`; pretty result content goes to stdout via `outln!` / `ui::out_indented`; take `-p`/`--json` by flattening `OutputArgs`
+4. If it's a tool command (agent-facing), default to YAML output and support `--json`, `--fields`, `--jq`, `-q`/`--quiet` and `-p`/`--pretty` (conflicting) through `output::Output`, printing successful answers with `output::print_result` and the right `filter::Shape`; pretty result content goes to stdout via `outln!` / `ui::out_indented`; take `-p`/`--json` by flattening `OutputArgs`
 5. If it makes API calls, route through the daemon (supports both auth and unauth)
 6. Tool commands should accept `--api-key` for one-off use without stored config; build HTTP clients via `net::client_builder()` (see Network)
 7. Tool commands should work without login (use public endpoints when no API key)

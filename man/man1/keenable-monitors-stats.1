@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-monitors\-stats \- Count your organization\*(Aqs monitors by status and schedule
 .SH SYNOPSIS
-\fBkeenable monitors stats\fR [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+\fBkeenable monitors stats\fR [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
 .SH DESCRIPTION
 Count your organization\*(Aqs monitors by status and schedule
 .SH OPTIONS
@@ -23,6 +23,9 @@ Print only these keys of each result (search result, fetched page, monitor, run.
 .TP
 \fB\-\-jq\fR \fI<EXPR>\fR
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Quiet: no warnings, hints, notes, balance line, header or update notice on stderr. Errors, stdout, prompts and a new webhook secret still print
 .TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
 API key (overrides stored key)

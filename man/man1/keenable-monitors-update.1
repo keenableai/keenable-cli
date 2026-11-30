@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-monitors\-update \- Change a monitor\*(Aqs name, query, schedule, sites or webhook
 .SH SYNOPSIS
-\fBkeenable monitors update\fR [\fB\-\-query\fR <\fIQUERY\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-max\-results\fR <\fIMAX_RESULTS\fR>] [\fB\-\-include\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-text\fR] [\fB\-\-every\fR <\fIINTERVAL\fR>] [\fB\-\-cron\fR <\fIEXPR\fR>] [\fB\-\-timezone\fR <\fITZ\fR>] [\fB\-\-once\fR <\fIWHEN\fR>] [\fB\-\-webhook\fR <\fIURL\fR>] [\fB\-\-event\fR <\fIEVENT\fR>]... [\fB\-\-metadata\fR <\fIKEY=VALUE\fR>]... [\fB\-\-no\-schedule\fR] [\fB\-\-no\-webhook\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
+\fBkeenable monitors update\fR [\fB\-\-query\fR <\fIQUERY\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-max\-results\fR <\fIMAX_RESULTS\fR>] [\fB\-\-include\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-text\fR] [\fB\-\-every\fR <\fIINTERVAL\fR>] [\fB\-\-cron\fR <\fIEXPR\fR>] [\fB\-\-timezone\fR <\fITZ\fR>] [\fB\-\-once\fR <\fIWHEN\fR>] [\fB\-\-webhook\fR <\fIURL\fR>] [\fB\-\-event\fR <\fIEVENT\fR>]... [\fB\-\-metadata\fR <\fIKEY=VALUE\fR>]... [\fB\-\-no\-schedule\fR] [\fB\-\-no\-webhook\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
 .SH DESCRIPTION
 Change a monitor\*(Aqs name, query, schedule, sites or webhook
 .SH OPTIONS
@@ -68,6 +68,9 @@ Print only these keys of each result (search result, fetched page, monitor, run.
 .TP
 \fB\-\-jq\fR \fI<EXPR>\fR
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Quiet: no warnings, hints, notes, balance line, header or update notice on stderr. Errors, stdout, prompts and a new webhook secret still print
 .TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
 API key (overrides stored key)

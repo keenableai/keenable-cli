@@ -7,9 +7,105 @@
 //! start position, keeping paragraphs clean at any terminal width.
 
 use colored::{ColoredString, Colorize};
+use std::cell::Cell;
 use std::io::IsTerminal;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const EYES: &str = "👀";
+
+// ── Quiet mode (`-q`) ───────────────────────────────────────────────
+
+/// `-q` / `--quiet` of search, fetch and monitors: set once in `main`,
+/// never for the management commands.
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// Depth of `loud` calls on this thread: inside one, quiet is off.
+    static LOUD: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Turn quiet mode on or off. Quiet drops stderr noise only: the pretty
+/// `header`, `warning` / `warning_line`, `hint`, `info` and `gap`. Errors
+/// (`error`, `error_line`, the `sub_*` lines under them), stdout and
+/// prompts are never quiet; text that must never be lost (an error's
+/// hints, the one-time webhook secret) goes through `loud`.
+pub fn set_quiet(on: bool) {
+    QUIET.store(on, Ordering::Relaxed);
+}
+
+/// Whether noise is dropped right now (quiet on, and not inside `loud`).
+pub fn quiet() -> bool {
+    QUIET.load(Ordering::Relaxed) && LOUD.with(Cell::get) == 0
+}
+
+/// Run `f` with quiet mode off on this thread: for the hints and notes
+/// that belong to an error, the `-v` report, and the webhook secret.
+/// `f` is synchronous, so the thread-local depth can't leak to other tasks.
+pub fn loud<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LOUD.with(|d| d.set(d.get() - 1));
+        }
+    }
+    LOUD.with(|d| d.set(d.get() + 1));
+    let _restore = Restore;
+    f()
+}
+
+/// An empty line on stderr between pretty blocks; dropped by quiet mode,
+/// with the notes it separates.
+pub fn gap() {
+    if !quiet() {
+        eprintln!();
+    }
+}
+
+// ── TERM=dumb ───────────────────────────────────────────────────────
+
+/// Whether `TERM` and `CLICOLOR_FORCE` ask for plain output: `TERM=dumb`,
+/// unless `CLICOLOR_FORCE` forces colour (set and not "0", the `colored`
+/// crate's own rule).
+fn plain_terminal_for(term: Option<&str>, clicolor_force: Option<&str>) -> bool {
+    term == Some("dumb") && clicolor_force.is_none_or(|v| v == "0")
+}
+
+fn env_str(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+}
+
+/// `plain_terminal_for` of this process's environment.
+fn plain_terminal() -> bool {
+    static PLAIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PLAIN.get_or_init(|| {
+        plain_terminal_for(
+            env_str("TERM").as_deref(),
+            env_str("CLICOLOR_FORCE").as_deref(),
+        )
+    })
+}
+
+/// `TERM=dumb`: a terminal that can't move the cursor (Emacs shells, some
+/// CI logs). Checked for cursor movement whatever `CLICOLOR_FORCE` says.
+fn dumb_terminal() -> bool {
+    std::env::var_os("TERM").is_some_and(|t| t == "dumb")
+}
+
+/// Call once at the start of `main`: under `TERM=dumb` (without a forcing
+/// `CLICOLOR_FORCE`) no styling on stderr or stdout. The `colored` crate
+/// (2.x) reads only `CLICOLOR`, `CLICOLOR_FORCE`, `NO_COLOR` and whether
+/// stdout is a terminal, not `TERM`, so its override is set here.
+pub fn apply_term_env() {
+    if plain_terminal() {
+        colored::control::set_override(false);
+    }
+}
+
+/// Whether cursor-movement escapes may go to stderr: a terminal that
+/// understands them (not `TERM=dumb`).
+fn cursor_escapes() -> bool {
+    std::io::stderr().is_terminal() && !dumb_terminal()
+}
 
 // ── Terminal width ─────────────────────────────────────────────────
 
@@ -92,24 +188,28 @@ fn print_wrapped(
 // ── Cursor helpers ─────────────────────────────────────────────────
 
 /// Save the current cursor position (DEC private mode). No-op when stderr
-/// is not a terminal — the escapes would just litter piped output.
+/// is not a terminal, or under `TERM=dumb` — the escapes would just litter
+/// the output.
 pub fn save_cursor() {
-    if std::io::stderr().is_terminal() {
+    if cursor_escapes() {
         eprint!("\x1b7");
     }
 }
 
 /// Restore the saved cursor position and clear everything below it.
 pub fn restore_and_clear() {
-    if std::io::stderr().is_terminal() {
+    if cursor_escapes() {
         eprint!("\x1b8\x1b[J");
     }
 }
 
 // ── Top-level steps ─────────────────────────────────────────────────
 
-/// Print a branded command header: `👀 message`
+/// Print a branded command header: `👀 message` (not in quiet mode).
 pub fn header(msg: &str) {
+    if quiet() {
+        return;
+    }
     eprintln!("\n{}  {}\n", EYES, msg.bold());
 }
 
@@ -130,7 +230,7 @@ pub fn step(msg: &str) -> usize {
 /// completed step. Moves the cursor up relatively — unlike DEC save/restore,
 /// this stays correct if the terminal scrolled during a long wait.
 pub fn step_done_replace(msg: &str, lines: usize) {
-    if std::io::stderr().is_terminal() && lines > 0 {
+    if cursor_escapes() && lines > 0 {
         eprint!("\x1b[{}A\x1b[J", lines);
     }
     step_done(msg);
@@ -214,14 +314,17 @@ pub fn stdout_open(text: &str) -> bool {
 // ── Pretty result text on stdout ────────────────────────────────────
 
 /// Whether pretty lines on stdout may carry ANSI styling: only when stdout
-/// is a terminal and `NO_COLOR` is unset (or empty). The `colored` crate
+/// is a terminal, `NO_COLOR` is unset (or empty) and `TERM` is not `dumb`
+/// (unless `CLICOLOR_FORCE` forces colour). The `colored` crate
 /// already turns styling off when stdout is not a terminal; this also
 /// covers `CLICOLOR_FORCE`, so `-p | cat` and `-p > file` never get escape
 /// bytes on stdout. Styling on stderr is left to `colored` as before.
 fn stdout_styled() -> bool {
     static STYLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *STYLED.get_or_init(|| {
-        std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        std::io::stdout().is_terminal()
+            && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+            && !plain_terminal()
     })
 }
 
@@ -315,23 +418,37 @@ pub fn error_line(msg: &str) {
     eprintln!("error: {}", one_line(msg));
 }
 
-/// YAML-mode stderr warning for scripts: `warning: …`, one line, unstyled.
+/// YAML-mode stderr warning for scripts: `warning: …`, one line, unstyled
+/// (not in quiet mode).
 pub fn warning_line(msg: &str) {
+    if quiet() {
+        return;
+    }
     eprintln!("warning: {}", one_line(msg));
 }
 
-/// Print a warning line (yellow).
+/// Print a warning line (yellow; not in quiet mode).
 pub fn warning(msg: &str) {
+    if quiet() {
+        return;
+    }
     print_wrapped(format!("   {}  ", "⚠".yellow()), msg, |s| s.yellow());
 }
 
-/// Print a hint / next-step line.
+/// Print a hint / next-step line (not in quiet mode: an error's hints go
+/// through `loud`).
 pub fn hint(msg: &str) {
+    if quiet() {
+        return;
+    }
     print_wrapped("\n    ", msg, |s| s.dimmed());
 }
 
-/// Print an indented info line.
+/// Print an indented info line (not in quiet mode).
 pub fn info(msg: &str) {
+    if quiet() {
+        return;
+    }
     print_wrapped("    ", msg, |s| s.normal());
 }
 
@@ -376,6 +493,40 @@ pub fn sub_hint(msg: &str) {
 /// Print a section label (bold, same indent as steps).
 pub fn label(msg: &str) {
     eprintln!("\n   {}", msg.bold());
+}
+
+#[cfg(test)]
+mod quiet_and_term_tests {
+    use super::*;
+
+    #[test]
+    fn quiet_is_off_inside_loud_and_back_on_after() {
+        // Thread-local depth: this test's thread only.
+        set_quiet(true);
+        assert!(quiet());
+        loud(|| {
+            assert!(!quiet());
+            loud(|| assert!(!quiet()));
+            assert!(!quiet());
+        });
+        assert!(quiet());
+        let caught = std::panic::catch_unwind(|| loud(|| panic!("boom")));
+        assert!(caught.is_err());
+        assert!(quiet(), "a panic inside loud must not leave quiet off");
+        set_quiet(false);
+        assert!(!quiet());
+    }
+
+    #[test]
+    fn term_dumb_means_plain_unless_clicolor_force_forces_colour() {
+        assert!(plain_terminal_for(Some("dumb"), None));
+        assert!(plain_terminal_for(Some("dumb"), Some("0")));
+        assert!(!plain_terminal_for(Some("dumb"), Some("1")));
+        // colored counts any value but "0", an empty one too, as forcing.
+        assert!(!plain_terminal_for(Some("dumb"), Some("")));
+        assert!(!plain_terminal_for(Some("xterm-256color"), None));
+        assert!(!plain_terminal_for(None, None));
+    }
 }
 
 #[cfg(test)]

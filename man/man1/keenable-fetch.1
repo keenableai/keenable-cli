@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-fetch \- Fetch pages as markdown (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH SYNOPSIS
-\fBkeenable fetch\fR [\fB\-\-max\-chars\fR <\fIMAX_CHARS\fR>] [\fB\-\-prompt\fR <\fIPROMPT\fR>] [\fB\-\-max\-age\-hours\fR <\fIHOURS\fR>] [\fB\-\-schema\fR <\fIJSON|@FILE\fR>] [\fB\-\-links\fR <\fIN\fR>] [\fB\-\-images\fR <\fIN\fR>] [\fB\-\-session\-id\fR <\fIID\fR>] [\fB\-\-timeout\fR <\fISECS\fR>] [\fB\-\-retries\fR <\fIN\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIURL\fR>...
+\fBkeenable fetch\fR [\fB\-\-max\-chars\fR <\fIMAX_CHARS\fR>] [\fB\-\-prompt\fR <\fIPROMPT\fR>] [\fB\-\-max\-age\-hours\fR <\fIHOURS\fR>] [\fB\-\-schema\fR <\fIJSON|@FILE\fR>] [\fB\-\-links\fR <\fIN\fR>] [\fB\-\-images\fR <\fIN\fR>] [\fB\-\-session\-id\fR <\fIID\fR>] [\fB\-\-timeout\fR <\fISECS\fR>] [\fB\-\-retries\fR <\fIN\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIURL\fR>...
 .SH DESCRIPTION
 Fetch pages as markdown (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH OPTIONS
@@ -51,6 +51,9 @@ Print only these keys of each result (search result, fetched page, monitor, run.
 \fB\-\-jq\fR \fI<EXPR>\fR
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
 .TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Quiet: no warnings, hints, notes, balance line, header or update notice on stderr. Errors, stdout, prompts and a new webhook secret still print
+.TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
 API key (overrides stored key)
 .TP
@@ -86,6 +89,7 @@ Examples:
   keenable fetch https://example.com \-\-session\-id agent\-run\-42   Group with related calls in a session
   KEENABLE_API_KEY="$KEY" keenable fetch https://example.com   Use a specific API key (or \-\-api\-key)
   keenable fetch https://example.com \-p \-v                   Show proxy, trusted CAs and full errors
+  keenable fetch https://example.com \-p \-q                   Quiet: the page only, no header or hints (errors stay)
   keenable fetch https://example.com \-\-timeout 20 \-\-retries 0   Fail after 20s, never retry
 
 Retries: like search, a 429, 5xx or network error is retried twice by default, with backoff. With a

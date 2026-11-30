@@ -10,6 +10,14 @@ that heading into the version number.
 
 ## Unreleased
 
+- **`-q` / `--quiet`** for `search`, `fetch` and `monitors`: no warnings,
+  hints, notes ("No results found."), balance line, `-p` header or update
+  notice on stderr, including the retry notices and the `--fields` missing-key
+  warning. Errors (their hints and request id too), exit codes, stdout,
+  prompts and a new monitor's one-time webhook secret still print. The
+  warnings an answer carries stay in its YAML / JSON.
+- **`TERM=dumb`** turns off colour and cursor movement on stderr and stdout,
+  even on a terminal (unless `CLICOLOR_FORCE` forces colour).
 - **Retries and timeouts** for `search` and `fetch`. A rate limit (429), a
   server error (5xx) or a network error is now retried twice by default, with
   backoff (1s, 2s, 4s, up to 8s); a 429 waits for its `Retry-After` when that

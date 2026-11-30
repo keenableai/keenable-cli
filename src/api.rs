@@ -352,7 +352,7 @@ impl ApiError {
     pub fn print_details(&self) {
         self.print_cause();
         if let Some(hint) = &self.transport_hint {
-            ui::hint(&ui::printable(hint));
+            ui::loud(|| ui::hint(&ui::printable(hint)));
         }
     }
 
@@ -755,7 +755,7 @@ pub fn exit_invalid_api_base(msg: &str, output: Option<crate::output::Output>) -
         crate::ui::error_line(msg);
     } else {
         crate::ui::error(msg);
-        crate::ui::hint(&hint);
+        crate::ui::loud(|| crate::ui::hint(&hint));
     }
     std::process::exit(1);
 }

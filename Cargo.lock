@@ -1155,6 +1155,7 @@ dependencies = [
  "jaq-core",
  "jaq-json",
  "jaq-std",
+ "libc",
  "open",
  "rcgen",
  "reqwest 0.12.28",
