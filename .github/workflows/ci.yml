@@ -200,3 +200,43 @@ jobs:
           restore-keys: cargo-${{ runner.os }}-
       - name: clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+  # dist-workspace.toml ships aarch64-pc-windows-msvc, cross-compiled on an x64
+  # Windows runner (github-custom-runners). The C parts of the TLS stack
+  # (ring, aws-lc-sys) need the MSVC ARM64 tools and clang there, so build it on
+  # every PR: a toolchain break fails here instead of in a release run.
+  windows-arm64-build:
+    name: build (aarch64-pc-windows-msvc)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Add target
+        run: rustup target add aarch64-pc-windows-msvc
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-arm64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-arm64-
+      - name: build
+        run: cargo build --locked --release --target aarch64-pc-windows-msvc
+
+  # The Dockerfile at the repo root (not published anywhere): build it and run
+  # the binary, so a change that breaks the container build fails its PR.
+  docker:
+    name: docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: build
+        run: docker build -t keenable-cli:ci .
+      - name: run
+        run: |
+          docker run --rm keenable-cli:ci --version
+          docker run --rm keenable-cli:ci docs --print

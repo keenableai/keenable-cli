@@ -49,7 +49,7 @@ No tokens: the workflow uses the default `GITHUB_TOKEN`, so `release.yml` has a 
 3. **Watch the release workflow**: https://github.com/keenableai/keenable-cli/actions
 
 The workflow will:
-- Build binaries for macOS (Intel + Apple Silicon), Linux (x86_64 + ARM), Windows (x86_64)
+- Build binaries for macOS (Intel + Apple Silicon), Linux (x86_64 + ARM), Windows (x86_64 + ARM), each archive with GitHub build provenance (`gh attestation verify`)
 - Generate shell and PowerShell installer scripts
 - Create a GitHub Release with all artifacts and checksums
 - Push an updated Homebrew formula to a `keenable-cli-vX.Y.Z` branch of `keenableai/homebrew-tap` (the script turns it into a tap PR)

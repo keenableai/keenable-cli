@@ -10,6 +10,18 @@ that heading into the version number.
 
 ## Unreleased
 
+- **More ways to install.** Releases now include Windows on Arm
+  (`aarch64-pc-windows-msvc`, picked by the PowerShell installer) and an npm
+  package, so `npx --yes --package
+  https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-npm-package.tar.gz
+  keenable --version` runs the CLI without installing it (it is not on the npm
+  registry yet). A GitHub Action (`uses: keenableai/keenable-cli@main`, inputs
+  `version` and `api-key`) installs the CLI in a workflow with the official
+  installer and can save a key with `keenable login --api-key -`. A
+  `Dockerfile` builds a small container image (`docker run --rm keenable search
+  …`); no image is published.
+- Release archives carry GitHub build provenance: check one with
+  `gh attestation verify <archive> --repo keenableai/keenable-cli`.
 - **Retries and timeouts** for `search` and `fetch`. A rate limit (429), a
   server error (5xx) or a network error is now retried twice by default, with
   backoff (1s, 2s, 4s, up to 8s); a 429 waits for its `Retry-After` when that
