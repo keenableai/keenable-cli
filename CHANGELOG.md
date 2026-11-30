@@ -10,6 +10,10 @@ that heading into the version number.
 
 ## Unreleased
 
+- `keenable completion <bash|zsh|fish|powershell|elvish>` prints a shell
+  completion script, so Tab completes subcommands and flags. `keenable
+  completion --help` shows how to install it for each shell.
+
 ## 0.10.0 - 2026-11-30
 
 - `-p` prints the organization's balance in dollars, exactly as the API

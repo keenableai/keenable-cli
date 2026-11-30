@@ -51,7 +51,7 @@ use output::Output;
     name = "keenable",
     about = "Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP",
     version,
-    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  keenable status                          Show the account, key and balance in use\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n\nEnvironment (headless agents, CI):\n  KEENABLE_API_KEY              API key for search, fetch and monitors (overrides the saved key)\n  KEENABLE_YES=1                Act as --yes for configure-mcp, reset and monitors delete\n  KEENABLE_NON_INTERACTIVE=1    Make `keenable login` run as `keenable login --non-interactive`\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
+    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  keenable status                          Show the account, key and balance in use\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n  keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish\n\nEnvironment (headless agents, CI):\n  KEENABLE_API_KEY              API key for search, fetch and monitors (overrides the saved key)\n  KEENABLE_YES=1                Act as --yes for configure-mcp, reset and monitors delete\n  KEENABLE_NON_INTERACTIVE=1    Make `keenable login` run as `keenable login --non-interactive`\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
 )]
 struct Cli {
     /// Show network details: proxy in use, trusted CA sources, and the full
@@ -251,6 +251,16 @@ enum Commands {
         /// With --check: print the result as compact JSON on stdout
         #[arg(long, requires = "check")]
         json: bool,
+    },
+
+    /// Print a shell completion script (bash, zsh, fish, powershell, elvish)
+    #[command(
+        after_help = "Prints the script to stdout. Once your shell loads it, Tab completes keenable's subcommands\nand flags. Needs no login and no network.\n\nLoad it each time the shell starts (add the line to the file in brackets):\n  bash        eval \"$(keenable completion bash)\"                  (~/.bashrc)\n  zsh         source <(keenable completion zsh)                   (~/.zshrc, after compinit)\n  fish        keenable completion fish | source                   (~/.config/fish/config.fish)\n  PowerShell  keenable completion powershell | Out-String | Invoke-Expression   ($PROFILE)\n  elvish      eval (keenable completion elvish | slurp)           (~/.config/elvish/rc.elv)\n\nOr save it once, then start a new shell:\n  bash   mkdir -p ~/.local/share/bash-completion/completions\n         keenable completion bash > ~/.local/share/bash-completion/completions/keenable\n         (needs the bash-completion package)\n  zsh    mkdir -p ~/.zfunc && keenable completion zsh > ~/.zfunc/_keenable\n         (and in ~/.zshrc, before compinit: fpath=(~/.zfunc $fpath))\n  fish   mkdir -p ~/.config/fish/completions\n         keenable completion fish > ~/.config/fish/completions/keenable.fish\n\nA saved script lists the commands and flags of the version that wrote it: save it again after\n`keenable update`.\n\nExamples:\n  keenable completion bash              Print the bash script\n  keenable completion zsh > _keenable   Save the zsh script to a file"
+    )]
+    Completion {
+        /// Shell to generate the script for
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
     },
 
     /// Run the background daemon (internal, auto-started)
@@ -1006,15 +1016,20 @@ fn main() {
         // writes the environment concurrently.
         unsafe { std::env::remove_var(name) };
     }
+    let cli = Cli::parse();
+    // Synchronous and run from shell startup files: skip building the runtime.
+    if let Commands::Completion { shell } = cli.command {
+        commands::completion::completion(shell);
+        return;
+    }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("failed to start the async runtime")
-        .block_on(run());
+        .block_on(run(cli));
 }
 
-async fn run() {
-    let mut cli = Cli::parse();
+async fn run(mut cli: Cli) {
     apply_non_interactive_env(&mut cli.command);
     // Worked out once; exits 2 on `-p` with `--json`, `--fields` or `--jq`.
     let mode = tool_output(&cli.command);
@@ -1036,6 +1051,8 @@ async fn run() {
     // Update check only for human-facing output: awaiting it would add up to
     // ~5s (on cache miss) to agent-facing YAML/JSON commands and the daemon.
     // `update` is excluded because it performs its own explicit check.
+    // (`completion` returns in `main` before this: it runs from shell startup
+    // files, where the check would delay every new shell.)
     let wants_update_check = match &cli.command {
         Commands::Daemon | Commands::Update { .. } => false,
         _ => mode.is_none_or(Output::is_human),
@@ -1171,6 +1188,7 @@ async fn run() {
                 commands::update_cmd::update().await;
             }
         }
+        Commands::Completion { .. } => unreachable!("handled in main before the runtime"),
         Commands::Daemon => {
             daemon::run_daemon().await;
         }

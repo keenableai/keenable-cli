@@ -41,6 +41,30 @@ irm https://github.com/keenableai/keenable-cli/releases/latest/download/keenable
 cargo install --git https://github.com/keenableai/keenable-cli
 ```
 
+### Shell completions
+
+*(next release)* `keenable completion <shell>` prints a completion script for bash, zsh, fish, PowerShell or elvish, so Tab completes subcommands and flags. Load it from your shell's startup file, or save it once:
+
+```bash
+eval "$(keenable completion bash)"      # bash: add to ~/.bashrc
+source <(keenable completion zsh)       # zsh: add to ~/.zshrc, after compinit
+keenable completion fish | source       # fish: add to ~/.config/fish/config.fish
+```
+
+Or save it once (bash needs the bash-completion package; for zsh, add `fpath=(~/.zfunc $fpath)` to `~/.zshrc` before `compinit`):
+
+```bash
+mkdir -p ~/.local/share/bash-completion/completions && keenable completion bash > ~/.local/share/bash-completion/completions/keenable
+mkdir -p ~/.zfunc && keenable completion zsh > ~/.zfunc/_keenable
+mkdir -p ~/.config/fish/completions && keenable completion fish > ~/.config/fish/completions/keenable.fish
+```
+
+```powershell
+keenable completion powershell | Out-String | Invoke-Expression   # PowerShell: add to $PROFILE
+```
+
+A saved script lists the commands and flags of the version that wrote it: save it again after updating.
+
 ## Quick start
 
 ```bash
