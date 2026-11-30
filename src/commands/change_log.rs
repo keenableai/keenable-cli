@@ -8,9 +8,12 @@
 //! "value"?, "previous"?}`. A whole-list or nested-object change is reported
 //! per item, so `previous` / `value` say exactly what was there before.
 //! MCP server entries are reported by name only (`mcpServers.keenable`),
-//! never with their value: it can hold an API key.
+//! never with their value: it can hold an API key. That holds when the
+//! server map itself is missing or not an object (compared as an empty
+//! map), and a file whose root isn't an object is a value-less `set`.
 
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
 
@@ -44,6 +47,41 @@ fn walk(
         return;
     }
     let key = path.join(".");
+    // A whole file that is (or becomes) something other than an object: say
+    // it was replaced, never with its content (it can hold a server entry).
+    if path.is_empty() && !(is_object(before) && is_object(after)) {
+        out.push(json!({"op": "set", "key": ""}));
+        return;
+    }
+    // The server map itself: compare it as maps, even when one side is
+    // missing or not an object (configure repairs a `null` map), so only
+    // entry names are reported, never a whole map with its keys.
+    if path.len() == 1 && path[0] == servers_key {
+        let empty = json!({});
+        let as_map = |v: Option<&Value>| match v {
+            Some(v @ Value::Object(_)) => v.clone(),
+            _ => empty.clone(),
+        };
+        let (b, a) = (as_map(before), as_map(after));
+        if b == a {
+            // Only the type changed (a null map became an empty one).
+            out.push(json!({"op": "set", "key": key}));
+            return;
+        }
+        let (Value::Object(bm), Value::Object(am)) = (&b, &a) else {
+            unreachable!("as_map returns objects")
+        };
+        let keys: Vec<&String> = bm
+            .keys()
+            .chain(am.keys().filter(|k| !bm.contains_key(*k)))
+            .collect();
+        for k in keys {
+            path.push(k.clone());
+            walk(path, bm.get(k), am.get(k), servers_key, out);
+            path.pop();
+        }
+        return;
+    }
     // A server entry: its name, never its value (the API key header).
     if path.len() == 2 && path[0] == servers_key {
         let op = match (before, after) {
@@ -67,10 +105,19 @@ fn walk(
             }
         }
         (Some(Value::Array(b)), Some(Value::Array(a))) if all_strings(b) && all_strings(a) => {
-            for item in b.iter().filter(|v| !a.contains(v)) {
+            // Sets, so a long allow list doesn't make this quadratic.
+            let in_b: HashSet<&str> = b.iter().filter_map(Value::as_str).collect();
+            let in_a: HashSet<&str> = a.iter().filter_map(Value::as_str).collect();
+            for item in b
+                .iter()
+                .filter(|v| !in_a.contains(v.as_str().unwrap_or("")))
+            {
                 out.push(json!({"op": "remove", "key": key, "value": item}));
             }
-            for item in a.iter().filter(|v| !b.contains(v)) {
+            for item in a
+                .iter()
+                .filter(|v| !in_b.contains(v.as_str().unwrap_or("")))
+            {
                 out.push(json!({"op": "add", "key": key, "value": item}));
             }
         }
@@ -95,6 +142,10 @@ fn walk(
         (Some(b), Some(a)) => out.push(json!({"op": "set", "key": key, "value": a, "previous": b})),
         (None, None) => {}
     }
+}
+
+fn is_object(v: Option<&Value>) -> bool {
+    matches!(v, Some(Value::Object(_)))
 }
 
 fn all_strings(items: &[Value]) -> bool {
@@ -200,6 +251,48 @@ mod tests {
             diff(&before, &changed, "mcpServers"),
             vec![json!({"op": "set", "key": "mcpServers.old"})]
         );
+    }
+
+    #[test]
+    fn a_repaired_server_map_never_logs_its_entries() {
+        let key = "keen_secret_key_1234";
+        let entry = json!({"keenable": {"url": "y", "headers": {"X-API-Key": key}}});
+        for before in [
+            json!({"mcpServers": null}),
+            json!({"mcpServers": "x"}),
+            json!({}),
+        ] {
+            let after = json!({"mcpServers": entry});
+            let changes = diff(&before, &after, "mcpServers");
+            assert_eq!(
+                changes,
+                vec![json!({"op": "add", "key": "mcpServers.keenable"})],
+                "{before}"
+            );
+        }
+        // A server map that goes away, or turns into something else.
+        let changes = diff(
+            &json!({"mcpServers": entry}),
+            &json!({"mcpServers": null}),
+            "mcpServers",
+        );
+        assert_eq!(
+            changes,
+            vec![json!({"op": "remove", "key": "mcpServers.keenable"})]
+        );
+        // A whole file that wasn't an object.
+        let changes = diff(&json!([1]), &json!({"mcpServers": entry}), "mcpServers");
+        assert_eq!(changes, vec![json!({"op": "set", "key": ""})]);
+        for c in [
+            diff(&json!(null), &json!({"mcpServers": entry}), "mcpServers"),
+            diff(
+                &json!({"mcpServers": null}),
+                &json!({"mcpServers": entry}),
+                "mcpServers",
+            ),
+        ] {
+            assert!(!serde_json::to_string(&c).unwrap().contains(key));
+        }
     }
 
     #[test]

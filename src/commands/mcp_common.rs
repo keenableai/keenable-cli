@@ -326,10 +326,14 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
         // Everything the run will change, named before anything is written:
         // shown with the prompt, and also under --yes, so the record is in
         // the output (an agent's transcript) either way.
+        // The rollback records (managed_deny_tools, managed_allow_removals)
+        // go to config.json after each client write: make sure it can take
+        // them before anything is changed.
+        config::ensure_config_writable();
         let plan = ConfigurePlan::new(&targets, keep_builtin);
         print_plan(&targets, &plan);
 
-        if !confirm_configure(yes, plan.changes_claude_code_permissions(&targets)) {
+        if !confirm_configure(yes, plan.changes_claude_code_permissions) {
             eprintln!();
             return;
         }
@@ -612,6 +616,11 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
                 "Built-in search tools left as they are ({})",
                 "--keep-builtin-tools"
             ));
+            // An empty record, so reset knows configure added no denies and
+            // leaves the user's own alone (no record means "remove both").
+            if ide.flag == "claude-code" && config::get_managed_deny_tools().is_none() {
+                config::add_managed_deny_tools(&[]);
+            }
         } else if ide.flag == "opencode" {
             disable_opencode_standard_tools(&mut config, &mut config_changed);
         } else {
@@ -648,25 +657,74 @@ struct ConfigurePlan {
     /// Project `.claude/settings.local.json` files whose allow list holds
     /// a standard tool, with those tools (Claude Code only).
     project_files: Vec<(PathBuf, Vec<String>)>,
+    /// Project settings files found but unreadable: left untouched, named
+    /// in the plan.
+    unreadable_project_files: Vec<PathBuf>,
+    /// The run would change Claude Code's tool permissions (a deny to add,
+    /// an allow entry to remove), or that can't be told from its files.
+    changes_claude_code_permissions: bool,
 }
 
 impl ConfigurePlan {
     fn new(targets: &[&IDEDef], keep_builtin: bool) -> Self {
-        let project_files = if !keep_builtin && targets.iter().any(|i| i.flag == "claude-code") {
-            scan_project_allow_lists()
-        } else {
-            Vec::new()
+        let claude = targets.iter().find(|i| i.flag == "claude-code");
+        let (project_files, unreadable_project_files) = match claude {
+            Some(_) if !keep_builtin => scan_project_allow_lists(),
+            _ => (Vec::new(), Vec::new()),
+        };
+        let changes_claude_code_permissions = match claude {
+            Some(ide) if !keep_builtin => {
+                !project_files.is_empty() || claude_permissions_need_change(&ide.config_path)
+            }
+            _ => false,
         };
         Self {
             keep_builtin,
             project_files,
+            unreadable_project_files,
+            changes_claude_code_permissions,
         }
     }
+}
 
-    /// Whether the run rewrites Claude Code's own tool permissions.
-    fn changes_claude_code_permissions(&self, targets: &[&IDEDef]) -> bool {
-        !self.keep_builtin && targets.iter().any(|i| i.flag == "claude-code")
+/// Whether configuring Claude Code would change its permissions in
+/// `~/.claude.json` (`main`) or `~/.claude/settings.json`: a standard tool
+/// allowed in either, a legacy deny in `main`, or a deny missing from
+/// settings.json. A file that can't be read counts as a change.
+fn claude_permissions_need_change(main: &PathBuf) -> bool {
+    let list = |config: &Value, key: &str| -> Vec<String> {
+        config
+            .pointer(&format!("/permissions/{key}"))
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let has_any = |items: &[String]| {
+        CLAUDE_CODE_STANDARD_TOOLS
+            .iter()
+            .any(|t| items.iter().any(|i| i == t))
+    };
+    let Ok(main_config) = read_config(main) else {
+        return true;
+    };
+    if has_any(&list(&main_config, "allow")) || has_any(&list(&main_config, "deny")) {
+        return true;
     }
+    let Some(settings_path) = claude_code_settings_path() else {
+        return false;
+    };
+    let Ok(settings) = read_config(&settings_path) else {
+        return true;
+    };
+    let deny = list(&settings, "deny");
+    has_any(&list(&settings, "allow"))
+        || !CLAUDE_CODE_STANDARD_TOOLS
+            .iter()
+            .all(|t| deny.iter().any(|d| d == t))
 }
 
 /// How many project files the plan lists before "and N more".
@@ -675,7 +733,15 @@ const PLAN_MAX_FILES: usize = 10;
 /// A path under the home directory as `~/…`.
 fn display_path(path: &Path) -> String {
     match config::home_dir().and_then(|h| path.strip_prefix(&h).ok().map(Path::to_path_buf)) {
-        Some(rel) => format!("~/{}", rel.display()),
+        // Slash-separated on every platform, so the plan reads the same on
+        // Windows (and tests can match it).
+        Some(rel) => format!(
+            "~/{}",
+            rel.components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+        ),
         None => path.display().to_string(),
     }
 }
@@ -684,7 +750,7 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
     eprintln!();
     ui::label("Planned changes");
     for ide in targets {
-        eprintln!("   {}", ide.name.bold());
+        ui::label(ide.name);
         ui::sub_info(&format!(
             "{}: add or update the {} MCP entry, remove duplicate Keenable entries",
             display_path(&ide.config_path),
@@ -725,23 +791,29 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
                     plan.project_files.len()
                 ));
                 for (path, tools) in plan.project_files.iter().take(PLAN_MAX_FILES) {
-                    eprintln!(
-                        "            {} ({})",
+                    ui::sub_info(&format!(
+                        "{} ({})",
                         ui::one_line(&display_path(path)),
                         tools.join(", ")
-                    );
+                    ));
                 }
                 if plan.project_files.len() > PLAN_MAX_FILES {
-                    eprintln!(
-                        "            and {} more",
+                    ui::sub_info(&format!(
+                        "and {} more",
                         plan.project_files.len() - PLAN_MAX_FILES
-                    );
+                    ));
                 }
+            }
+            for path in &plan.unreadable_project_files {
+                ui::sub_warning(&format!(
+                    "{} can't be read or parsed: left untouched",
+                    ui::one_line(&display_path(path))
+                ));
             }
         }
     }
     ui::hint(&format!(
-        "Every change is logged in {}; `keenable reset` undoes them",
+        "Every change is logged in {}. `keenable reset` removes Keenable and undoes the permission changes; MCP entries replaced or removed as duplicates are not backed up",
         change_log::display_path()
     ));
 }
@@ -790,7 +862,13 @@ pub fn reset(selected_flags: Vec<String>, yes: bool) {
 
     let configured: Vec<&IDEDef> = detected
         .iter()
-        .filter(|ide| has_product_entry(ide) || (ide.flag == "codex" && has_codex_apps_cache()))
+        .filter(|ide| {
+            has_product_entry(ide)
+                || (ide.flag == "codex" && has_codex_apps_cache())
+                // Permission changes still to undo, even when the entry is
+                // gone (removed by hand, or a reset that failed halfway).
+                || (ide.flag == "claude-code" && has_pending_claude_records())
+        })
         .copied()
         .collect();
 
@@ -942,7 +1020,10 @@ fn reset_ide(ide: &IDEDef) -> bool {
     // Step 3: Restore standard tools where the client has them
     let mut main_allow_restored = false;
     if ide.has_standard_tools {
-        if ide.flag == "opencode" {
+        if ide.flag == "opencode" && config::keeps_builtin_tools(ide.flag) {
+            // configure left the tools as they were: a deny is the user's.
+            ui::sub_done("Built-in search tools were left as they are by configure");
+        } else if ide.flag == "opencode" {
             restore_opencode_standard_tools(&mut config, &mut config_changed);
         } else {
             ok &= restore_standard_tools(&mut config, &mut config_changed, &log);
@@ -1120,6 +1201,10 @@ pub struct ClientReport {
     /// The same issues `configure-mcp` lists in status mode, plus a config
     /// file that can't be read.
     pub issues: Vec<String>,
+    /// Configured with `--keep-builtin-tools` and the built-in search
+    /// tools are on: a choice, not an issue. In JSON only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub builtin_tools_kept: bool,
     /// The config file, when it can't be read or parsed: `configure-mcp`
     /// refuses to rewrite it, so it has to be fixed first.
     #[serde(skip)]
@@ -1156,6 +1241,9 @@ pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
                 flag: ide.flag,
                 configured: status.has_entry,
                 issues,
+                builtin_tools_kept: status.has_entry
+                    && status.builtin_tools_kept
+                    && !status.standard_tools_disabled,
                 unreadable,
             }
         })
@@ -1354,13 +1442,31 @@ fn confirm_configure(yes: bool, changes_claude_code_permissions: bool) -> bool {
     }
 }
 
+/// configure-mcp's rollback records for Claude Code that reset still has
+/// to apply.
+fn has_pending_claude_records() -> bool {
+    !config::get_managed_allow_removals().is_empty()
+        || config::get_managed_deny_tools().is_some_and(|t| !t.is_empty())
+}
+
 fn confirm_reset(ide_names: &[&str], yes: bool) -> bool {
     // Unlike configure, the stored skip_setup_confirmation does not apply:
     // reset is destructive, so only --yes or KEENABLE_YES skips the prompt.
-    if env::yes_or(yes) {
+    // Inside Claude Code, resetting Claude Code re-enables its own tools:
+    // only --yes counts, as for configure.
+    if yes {
         return true;
     }
-    require_terminal(true);
+    let self_modifying = ide_names.contains(&"Claude Code") && inside_claude_code();
+    if self_modifying {
+        ui::warning(
+            "Running inside Claude Code, and this changes Claude Code's own tool permissions: \
+             only --yes on the command line skips the question (not KEENABLE_YES)",
+        );
+    } else if env::yes_or(false) {
+        return true;
+    }
+    require_terminal(!self_modifying);
 
     eprintln!();
     let target = if ide_names.len() == 1 {
@@ -1566,9 +1672,10 @@ fn add_deny_to_settings_quiet(
 /// (`~/dev`, `~/projects`, `~/src`, `~/repos`, `~/work`, `~/code`, 3 levels
 /// deep) and the home directory itself. Unparseable files are left out
 /// (and left untouched).
-fn scan_project_allow_lists() -> Vec<(PathBuf, Vec<String>)> {
+#[allow(clippy::type_complexity)]
+fn scan_project_allow_lists() -> (Vec<(PathBuf, Vec<String>)>, Vec<PathBuf>) {
     let Some(home) = crate::config::home_dir() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
 
     let search_dirs = ["dev", "projects", "src", "repos", "work", "code"];
@@ -1586,14 +1693,20 @@ fn scan_project_allow_lists() -> Vec<(PathBuf, Vec<String>)> {
     settings_files.sort();
     settings_files.dedup();
 
-    settings_files
-        .into_iter()
-        .filter_map(|path| {
-            let config = read_config(&path).ok()?;
-            let tools = allowed_standard_tools(&config);
-            (!tools.is_empty()).then_some((path, tools))
-        })
-        .collect()
+    let mut planned = Vec::new();
+    let mut unreadable = Vec::new();
+    for path in settings_files {
+        match read_config(&path) {
+            Ok(config) => {
+                let tools = allowed_standard_tools(&config);
+                if !tools.is_empty() {
+                    planned.push((path, tools));
+                }
+            }
+            Err(_) => unreadable.push(path),
+        }
+    }
+    (planned, unreadable)
 }
 
 /// The standard tools in a config's `permissions.allow` list.
@@ -1618,7 +1731,11 @@ fn remove_from_project_allow_lists(files: &[(PathBuf, Vec<String>)], log: &LogCt
     for (path, _) in files {
         let shown = ui::one_line(&display_path(path));
         let Ok(mut config) = read_config(path) else {
-            ui::sub_warning(&format!("{shown} no longer parses — left untouched"));
+            // Listed in the plan, so not making the change is a failure.
+            ok = false;
+            ui::sub_error(&format!(
+                "{shown} can no longer be read or parsed: left untouched"
+            ));
             continue;
         };
         let before = config.clone();
@@ -1839,9 +1956,10 @@ fn add_to_allow_list(config: &mut Value, tools: &[String]) -> Vec<String> {
 
 /// Put back the allow entries configure-mcp removed from settings files
 /// other than the client config `main` (which the caller restores in memory
-/// with `restore_allow_list_in`). A file that is gone or no longer parses is
-/// skipped with a warning and forgotten; on a failed write the record is
-/// kept. Returns whether every write succeeded.
+/// with `restore_allow_list_in`). A file that is gone (a deleted project) is
+/// skipped with a warning and forgotten; one that can't be read or parsed,
+/// or a failed write, keeps its record (a re-run can retry) and fails the
+/// reset. Returns whether every file was restored.
 fn restore_allow_lists(main: &Path, log: &LogCtx) -> bool {
     let mut ok = true;
     for (path, tools) in config::get_managed_allow_removals() {
@@ -1858,11 +1976,12 @@ fn restore_allow_lists(main: &Path, log: &LogCtx) -> bool {
             continue;
         }
         let Ok(mut settings) = read_config(&path) else {
-            ui::sub_warning(&format!(
-                "{shown} no longer parses — could not re-allow {}",
+            // Keep the record: once the file is fixed, reset can retry.
+            ok = false;
+            ui::sub_error(&format!(
+                "{shown} can't be read or parsed: could not re-allow {}. Fix it and run reset again",
                 tools.join(", ")
             ));
-            config::remove_managed_allow_removal(&path);
             continue;
         };
         let before = settings.clone();

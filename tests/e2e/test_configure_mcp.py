@@ -539,9 +539,9 @@ def test_changes_are_logged_and_never_hold_a_key(mcp):
     reset; MCP entries by name only."""
     home = Path(mcp.home)
     (home / ".claude").mkdir()
-    secret = "keen_" + "s" * 32
+    fake_key = "keen_" + "s" * 32  # a made-up key, to check the log never holds it
     (home / ".claude.json").write_text(json.dumps({"mcpServers": {
-        "old-keen": {"type": "http", "url": MCP_URL, "headers": {"X-API-Key": secret}}}}))
+        "old-keen": {"type": "http", "url": MCP_URL, "headers": {"X-API-Key": fake_key}}}}))
 
     assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
     entries = change_log(home)
@@ -552,7 +552,7 @@ def test_changes_are_logged_and_never_hold_a_key(mcp):
     assert {"op": "add", "key": "mcpServers.keenable"} in by_file[".claude.json"]["changes"]
     assert {"op": "add", "key": "permissions.deny", "value": "WebFetch"} in by_file["settings.json"]["changes"]
     log_text = (home / ".keenable" / "changes.jsonl").read_text()
-    assert secret not in log_text
+    assert fake_key not in log_text
 
     assert mcp("reset", "--claude-code", "--yes", key=False).code == 0
     resets = [e for e in change_log(home) if e["command"] == "reset"]
@@ -588,3 +588,83 @@ def test_inside_claude_code_only_an_explicit_yes_changes_its_permissions(mcp):
     res = mcp("configure-mcp", "--claude-code", "--yes", key=False, env={"CLAUDECODE": "1"})
     assert res.code == 0, res.err
     assert "WebSearch" in read_json(home / ".claude" / "settings.json")["permissions"]["deny"]
+
+
+@pytest.mark.offline
+def test_reset_after_keep_builtin_tools_leaves_the_users_denies(mcp):
+    """A keep-only configure adds no denies, so reset must not remove the
+    user's own (no record used to mean "remove both")."""
+    home = Path(mcp.home)
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"permissions": {"deny": ["WebFetch"]}}))
+
+    assert mcp("configure-mcp", "--claude-code", "--yes", "--keep-builtin-tools",
+               key=False).code == 0
+    res = mcp("reset", "--claude-code", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert read_json(settings)["permissions"]["deny"] == ["WebFetch"]
+
+
+@pytest.mark.offline
+def test_reset_retries_a_project_file_it_could_not_parse(mcp):
+    """A project file that can't be parsed keeps its record and fails the
+    reset; once fixed, reset runs again (even though the MCP entry is
+    already gone) and restores it."""
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    project = claude_project(home, ["WebFetch", "Read"])
+    assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
+
+    good = project.read_text()
+    project.write_text("{not json")
+    res = mcp("reset", "--claude-code", "--yes", key=False)
+    assert res.code == 1, res.err
+    assert "keenable" not in read_json(home / ".claude.json").get("mcpServers", {})
+
+    project.write_text(good)
+    res = mcp("reset", "--claude-code", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert sorted(read_json(project)["permissions"]["allow"]) == ["Read", "WebFetch"]
+
+
+@pytest.mark.offline
+def test_inside_claude_code_reset_needs_an_explicit_yes(mcp):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
+
+    res = mcp("reset", "--claude-code", key=False,
+              env={"CLAUDECODE": "1", "KEENABLE_YES": "1"})
+    assert res.code == 1, res.err
+    assert "keenable" in read_json(home / ".claude.json")["mcpServers"]
+
+    res = mcp("reset", "--claude-code", "--yes", key=False, env={"CLAUDECODE": "1"})
+    assert res.code == 0, res.err
+
+
+@pytest.mark.offline
+def test_inside_claude_code_a_run_that_changes_no_permission_needs_no_yes(mcp):
+    """The stricter rule applies only when permissions would change: an
+    already configured Claude Code re-runs with KEENABLE_YES."""
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
+
+    res = mcp("configure-mcp", "--claude-code", key=False,
+              env={"CLAUDECODE": "1", "KEENABLE_YES": "1"})
+    assert res.code == 0, res.err
+
+
+@pytest.mark.offline
+def test_unreadable_project_file_is_named_and_left_alone(mcp):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    project = home / "dev" / "x" / ".claude" / "settings.local.json"
+    project.parent.mkdir(parents=True)
+    project.write_text("{not json")
+
+    res = mcp("configure-mcp", "--claude-code", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert "~/dev/x/.claude/settings.local.json can't be read or parsed" in res.err
+    assert project.read_text() == "{not json"

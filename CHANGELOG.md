@@ -22,19 +22,26 @@ that heading into the version number.
 - `reset --claude-code` (or `--all`) puts back the `WebSearch` / `WebFetch`
   allow entries `configure-mcp` removed from `~/.claude.json`,
   `~/.claude/settings.json` and other projects' `.claude/settings.local.json`.
-  A file that is gone or no longer parses is skipped with a warning.
+  A file that is gone is skipped with a warning. One that can't be read or
+  parsed makes `reset` exit 1 and is retried by the next `reset`, which also
+  runs when the Keenable entry is already gone.
 - New `configure-mcp --keep-builtin-tools`: adds Keenable without turning off
   the built-in search tools (Claude Code's `WebSearch` / `WebFetch`,
   OpenCode's `websearch`) and without touching any allow list. Status mode and
-  `doctor` then report the tools as kept by choice, not as an issue.
-- Run inside Claude Code (`CLAUDECODE=1`), a `configure-mcp` run that changes
-  Claude Code's own tool permissions needs `--yes` on the command line:
-  `KEENABLE_YES` and "Proceed and don't ask again" don't count for it. Without
+  `doctor` then report the tools as kept by choice, not as an issue
+  (`doctor --json` adds `"builtin_tools_kept": true` to that client), and
+  `reset` leaves any deny you set yourself.
+- Run inside Claude Code (`CLAUDECODE=1`), a `configure-mcp` or `reset` run
+  that changes Claude Code's own tool permissions needs `--yes` on the command
+  line: `KEENABLE_YES` and "Proceed and don't ask again" don't count for it. A
+  `configure-mcp` run that changes no permission (Claude Code already set up)
+  is not affected. Without
   a terminal, the refusal's hint says to confirm the changes with the user
   first.
 - `configure-mcp` exits 1 ("Some clients could not be configured") when it
   can't read or write `~/.claude/settings.json` or a project
-  `.claude/settings.local.json`. Before, it printed "Configuration complete"
+  `.claude/settings.local.json` it listed. A project file that can't be read
+  at all is named in the list and left alone. Before, it printed "Configuration complete"
   and exited 0 while the built-in tools stayed on.
 
 - **Breaking:** `KEENABLE_YES` no longer approves `keenable monitors delete`;
