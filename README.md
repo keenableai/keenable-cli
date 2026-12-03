@@ -20,10 +20,15 @@ keenable fetch https://docs.keenable.ai/cli -p    # read a page as clean markdow
 keenable configure-mcp --all                      # add Keenable to Claude Code, Cursor, Codex...
 ```
 
+`configure-mcp --all` also turns off the built-in search tools in Claude Code
+(`WebSearch` / `WebFetch`) and OpenCode, so agents use Keenable. Add
+`--keep-builtin-tools` to leave them on. It lists every change and asks first.
+
 **CLI or MCP?** Use the CLI when you or a script start the work: research from
 a terminal, a cron job, a pipeline. Use the [MCP server](https://github.com/keenableai/keenable-mcp)
 when an agent needs web tools during a conversation or coding task;
-`keenable configure-mcp` sets it up for every client it finds. To have a coding
+`keenable configure-mcp --all` sets it up for every client it finds, and
+`keenable configure-mcp` on its own shows which clients have it. To have a coding
 agent call the CLI itself, install the agent skills with `keenable setup skills`
 (or `npx skills add keenableai/keenable-cli`).
 
@@ -77,7 +82,7 @@ results:
   …
 ```
 
-> This README follows `main`. `keenable <command> --help` always shows what your installed version takes; `keenable update` gets the latest.
+> This README follows `main`. `keenable <command> --help` always shows what your installed version takes; `keenable update --check` shows the newest version and the update command for how you installed it (see [Updating](#updating)).
 
 **Contributions welcome.** Found a bug or missing a flag? [Open an issue](https://github.com/keenableai/keenable-cli/issues/new/choose). Want to fix it yourself? Pull requests are welcome; [good first issues](https://github.com/keenableai/keenable-cli/issues?q=is%3Aopen+label%3A%22good+first+issue%22) are a place to start, and [CONTRIBUTING.md](CONTRIBUTING.md) has the setup. Follow [@KeenableAI on X](https://x.com/KeenableAI) for releases and news.
 
