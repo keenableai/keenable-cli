@@ -13,4 +13,4 @@ Every file has the same parts:
 - **Grading:** how to judge the result. Shape and rules, never exact results.
 - **Cleanup:** state to remove after the run.
 
-Run it with `CLAUDE_CONFIG_DIR=$(mktemp -d) claude -p "<task>"` in an empty temp directory. Record pass or fail, the pages the agent read, where it got stuck, and the transcript path. A failure gets a Linear sub-issue of KEE-1969.
+Run everything, setup and cleanup included, in a disposable home: `export HOME=$(mktemp -d) KEENABLE_HOME=$HOME CLAUDE_CONFIG_DIR=$HOME/.claude`, unset `KEENABLE_API_KEY` and `KEENABLE_API_URL`, and set the docs-qa key only when the scenario starts keyed. Then run `claude -p "<task>"` there. Cleanup such as `keenable reset --all --yes` then only touches that home. Redact keys, device codes and webhook secrets before you attach output. Record pass or fail, the pages the agent read, where it got stuck, and the transcript path. A failure gets a Linear sub-issue of KEE-1969.

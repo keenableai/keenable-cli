@@ -6,7 +6,7 @@ auth: keyed
 run:
   - block: "Set KEENABLE_API_KEY, bash tab"
     lang: bash
-    expect: "Exit 0; echo $KEENABLE_API_KEY prints the key."
+    expect: "Run it with a dummy value (keen_dummy): exit 0 and the variable holds it. Then, with the real key, `keenable status --json` shows authenticated true and a masked key. Never echo the real key."
     skip: null
   - block: "Set KEENABLE_API_KEY, PowerShell tab"
     lang: powershell

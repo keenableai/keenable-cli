@@ -46,7 +46,7 @@ claims:
   - text: "Auth is X-API-Key or Authorization: Bearer; a missing or bad key returns 401 AUTHENTICATION_ERROR"
     source: "live: POST https://agents.keenable.ai/v1/answer with no key"
   - text: "A run from another org returns 404 RUN_NOT_FOUND"
-    source: "live: GET /agent/runs/agent_run_doesnotexist"
+    source: "live: a run owned by a second QA org: its own key reads it, the docs-qa key gets 404. Untested until that second org exists."
   - text: "Too few credits returns 402 INSUFFICIENT_CREDITS and creates no run"
     source: "live: https://agents.keenable.ai/docs"
   - text: "query is up to 50,000 characters; systemPrompt up to 10,000; outputSchema up to 20,000"

@@ -1,4 +1,5 @@
 # Assumes #417 merged.
+# Every create sends a run-scoped Idempotency-Key (eu-ai-act-enforcement-<run id>-<tab>), never the literal one on the page: a replay inside 24 hours returns the first create, even after it was deleted. Repeat a key only for the replay check.
 page: guides/create-a-monitor
 family: guide
 surfaces: [rest, sdk-py, sdk-ts, sdk-go, sdk-rust]
@@ -28,15 +29,16 @@ run:
     lang: bash
     expect: "HTTP 201 with id mon_..., status active, upcoming_runs of 3. A second send with the same key and body returns 201 with the same id and Idempotent-Replayed: true."
     skip: null
-    cleanup: "delete the monitor"
+    cleanup: "keep it for the PATCH below; delete it when the card is done"
   - block: "Reuse a monitor: curl -G /v1/monitors with name=AI Act and status=active"
     lang: bash
     expect: "HTTP 200 JSON {data: [...], has_more, next_cursor}."
     skip: null
   - block: "Change a monitor: curl -X PATCH with schedule cron 0 7 * * 1-5"
     lang: bash
-    expect: "With the id of the monitor created above: HTTP 200 with the monitor and upcoming_runs moved one hour earlier."
+    expect: "With the id of the monitor created above: HTTP 200; the schedule is cron 0 7 * * 1-5 in Europe/Paris and every upcoming_runs entry is a weekday at 07:00 Europe/Paris."
     skip: null
+    cleanup: "delete the monitor"
 claims:
   - text: "Monitors has no keyless tier"
     source: "errors:missing_api_key"

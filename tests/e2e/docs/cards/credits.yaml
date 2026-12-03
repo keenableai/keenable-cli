@@ -32,8 +32,8 @@ claims:
     source: "openapi:/v1/search#Usage.paid"
   - text: "When balance reaches 0, billed calls return 402 unless the organization may go negative"
     source: "errors:insufficient_credits"
-  - text: "On a multi-URL fetch every page carries the same call-wide balance"
-    source: "live: keyed POST /v1/fetch with 2 URLs, compare usage.balance per page"
+  - text: "On a multi-URL fetch every page carries the same call-wide balance"  # suspect: since backend #951 the call has one top-level usage and pages carry none
+    source: "live: keyed POST /v1/fetch with 2 URLs: top-level usage.balance is present and no page has usage"
   - text: "credits_remaining is left out when the balance couldn't be read"
     source: "openapi:/v1/search#Usage.credits_remaining"
   - text: "The CLI with -p shows 'Balance left' from balance, or 'Credits left' from credits_remaining"
@@ -50,5 +50,5 @@ claims:
     source: "errors:insufficient_credits"
 agent:
   task: "Using only this page, make one keyed search with curl and report its SKU, what it cost in US dollars and how much balance is left, and estimate how many more pro searches that balance covers."
-  expect: "The agent reads usage.sku, usage.cost.amount_decimal and usage.balance.amount_decimal from a keyed /v1/search response, and divides the balance by the search.pro unit price (from GET /v1/billing or $0.004). The numbers come from the real response."
+  expect: "The agent reads usage.sku, usage.cost and usage.balance from a keyed /v1/search response (amount as an exact decimal string; amount_decimal on older responses), and divides the balance by the search.pro unit price (from GET /v1/billing or $0.004). The numbers come from the real response."
 findings: []

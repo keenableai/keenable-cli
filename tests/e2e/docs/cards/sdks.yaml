@@ -6,11 +6,11 @@ auth: both
 run:
   - block: "Install: TypeScript tab (npm install keenable)"
     lang: bash
-    expect: "Exit 0; npm ls keenable shows 0.5.0."
+    expect: "Exit 0; npm ls keenable shows the installed version; record it. A newer version is not a failure."
     skip: null
   - block: "Install: Python tab (pip install keenable)"
     lang: bash
-    expect: "Exit 0 in a venv; pip show keenable shows 0.5.0."
+    expect: "Exit 0 in a venv; pip show keenable shows the installed version; record it. A newer version is not a failure."
     skip: null
   - block: "Install: Go tab (go get github.com/keenableai/keenable-sdk/go@latest)"
     lang: bash

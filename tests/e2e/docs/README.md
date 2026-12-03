@@ -22,7 +22,7 @@ Test against **released** versions: `pip install keenable`, `npm install keenabl
 `cards/<page path>.yaml`, for example `cards/products/search.yaml`:
 
 ```yaml
-page: products/search          # published path; .md is appended
+page: products/search          # published path; .md is appended, except a page that already ends in .txt (llms.txt)
 family: product                # product|api-ref|sdk|cli|mcp|integration|guide|recipe|migrate|policy|index
 surfaces: [rest, sdk-py, sdk-ts, cli, mcp]
 auth: both                     # keyless|keyed|both
@@ -58,10 +58,10 @@ Never write a claim that asserts the size of the keyless limit. Those numbers ar
 
 ## Running a card by hand
 
-1. Open the published page. Run each `run` block in a fresh temp directory. Keyless blocks run with no key. Keyed blocks use the docs-qa organization's key (`KEENABLE_API_KEY`), never a personal one.
+1. Open the published page. Run every step, setup and cleanup included, in a disposable home: `export HOME=$(mktemp -d) KEENABLE_HOME=$HOME CLAUDE_CONFIG_DIR=$HOME/.claude`, and unset `KEENABLE_API_KEY` and `KEENABLE_API_URL`. That keeps your own saved key and client configs out of the run. Keyless blocks run with no key. For keyed blocks, set `KEENABLE_API_KEY` to the docs-qa organization's key, never a personal one, and only for those blocks.
 2. Check each claim against its source.
-3. Give a fresh agent only the page and the task: `CLAUDE_CONFIG_DIR=$(mktemp -d) claude -p "<page text> <task>"`. The empty config dir keeps your account and MCP servers out of the run.
-4. Write a finding for each failure: a Linear sub-issue of KEE-1969 with the page, the check, the command and the output. Add its id to `findings`.
+3. Give a fresh agent only the page and the task: `claude -p "<page text> <task>"` in the same disposable home. The empty config dir keeps your account and MCP servers out of the run.
+4. Write a finding for each failure: a Linear sub-issue of KEE-1969 with the page, the check, the command and the output. Add its id to `findings`. Redact keys, device codes and webhook secrets from any output first.
 
 ## Scenarios
 

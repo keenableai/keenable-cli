@@ -13,6 +13,8 @@ claims:
   - text: "objective is logged except under zero data retention"
     source: "openapi:/v1/search#objective"
   - text: "IP address and user agent are logged for keyed and keyless requests; X-Keenable-Title if sent; the request ID from X-Request-Id"
+    source: "backend:src/shared/request-logs/types.ts"
+  - text: "Every response carries X-Request-Id"
     source: "live: any request returns X-Request-Id"
   - text: "With an API key, the key ID is logged, not the key"
     source: "backend:src/shared/request-logs/types.ts"
