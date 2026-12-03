@@ -31,7 +31,7 @@ signature = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).dec
 print(
     json.dumps(
         {
-            "secret": secret,
+            "secret": "[REDACTED]",
             "headers": {
                 "webhook-id": webhook_id,
                 "webhook-timestamp": timestamp,
