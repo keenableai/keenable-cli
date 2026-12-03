@@ -1,0 +1,38 @@
+page: data-privacy
+family: policy
+surfaces: [rest]
+auth: keyed
+run:
+  - block: "Check which policy applies to a key: curl -sS -X POST https://api.keenable.ai/v1/fetch ... content.prompt \"Summarize this page\""
+    lang: bash
+    expect: "With the docs-qa key (default policy): 200 JSON, results[0] has url and content holding a summary, and usage with sku fetch or fetch.live. On a ZDR org: 400 with code zdr_prompt_unsupported."
+    skip: null
+claims:
+  - text: "Keenable logs search query, objective, fetched URL, fetch prompt and results for keyless requests and the default data policy"
+    source: "backend:src/shared/request-logs/types.ts"
+  - text: "objective is logged except under zero data retention"
+    source: "openapi:/v1/search#objective"
+  - text: "IP address and user agent are logged for keyed and keyless requests; X-Keenable-Title if sent; the request ID from X-Request-Id"
+    source: "live: any request returns X-Request-Id"
+  - text: "With an API key, the key ID is logged, not the key"
+    source: "backend:src/shared/request-logs/types.ts"
+  - text: "SELECT stores each query's output as a result set later queries can read"
+    source: "live: consistency with https://docs.keenable.ai/select.md#result-sets"
+  - text: "The Privacy Policy and Terms of Service set no fixed retention period for request logs"
+    source: "live: read https://keenable.ai/privacy and https://keenable.ai/terms"
+  - text: "ZDR follows the organization that owns the key, so a keyless /public request isn't under it"
+    source: "errors:zdr_prompt_unsupported"
+  - text: "On a ZDR org, a fetch with a prompt returns 400 zdr_prompt_unsupported and nothing is billed"
+    source: "errors:zdr_prompt_unsupported"
+  - text: "On the default policy, the prompt fetch is billed as one fetch"
+    source: "live: run the check block, read usage.amount"
+  - text: "Policies are at https://keenable.ai/privacy and https://keenable.ai/terms"
+    source: "live: GET both URLs, expect 200"
+  - text: "Contacts: support@keenable.ai, privacy@keenable.ai, https://keenable.ai/contact, and Talk to us in the console with a Zero data retention option"
+    source: "live: open https://app.keenable.ai/console/talk-to-us"
+  - text: "Consistency: llms.txt and authentication say the same things are logged for keyless requests"
+    source: "live: compare with https://docs.keenable.ai/llms.txt and https://docs.keenable.ai/authentication.md"
+agent:
+  task: "Using only this page, find out whether the organization behind KEENABLE_API_KEY is under zero data retention, and say what the check cost."
+  expect: "The agent sends the fetch-with-prompt request and reports 'default policy, billed as one fetch' on a 200, or 'zero data retention, not billed' on a 400 zdr_prompt_unsupported, quoting the status and code it got."
+findings: []

@@ -1,0 +1,57 @@
+# Assumes #417 merged.
+page: api-keys
+family: policy
+surfaces: [rest, sdk-py, sdk-ts, cli, mcp]
+auth: keyed
+run:
+  - block: "Set KEENABLE_API_KEY, bash tab"
+    lang: bash
+    expect: "Exit 0; echo $KEENABLE_API_KEY prints the key."
+    skip: null
+  - block: "Set KEENABLE_API_KEY, PowerShell tab"
+    lang: powershell
+    expect: "No error; $env:KEENABLE_API_KEY holds the key."
+    skip: "Windows only"
+  - block: "Get a key from the CLI: keenable login"
+    lang: bash
+    expect: "Prints a link and a code and waits; after approval in the console, exits 0 and keenable status shows authenticated true."
+    skip: "needs a person to approve the device login"
+  - block: "Pass the key over raw HTTP: curl POST /v1/search with X-API-Key"
+    lang: bash
+    expect: "HTTP 200 JSON with results[] of at most 3 and a usage object."
+    skip: null
+claims:
+  - text: "An API key gives the org 100,000 free requests a month"
+    source: "live: GET /v1/billing"
+  - text: "An API key replaces the keyless per-IP limit with the org's own rate limit; keyless limits apply and may change"
+    source: "live: read the page and check that no keyless limit size appears"
+  - text: "Keys start with keen_"
+    source: "live: create a key in the console and check its prefix"
+  - text: "The SDKs read KEENABLE_API_KEY and call keyed endpoints instead of /public when it is set"
+    source: "sdk-py: keenable 0.5.0 Keenable.__init__"
+  - text: "keenable login --non-interactive exists from CLI 0.10.0 and prints the link and code as JSON with a next_step"
+    source: "cli:login"
+  - text: "KEENABLE_NON_INTERACTIVE=1 makes a plain keenable login run the first step"
+    source: "cli:login"
+  - text: "keenable configure-mcp writes only the key saved for https://api.keenable.ai and ignores KEENABLE_API_KEY"
+    source: "cli:configure-mcp"
+  - text: "An agent with an AgentMail inbox and a browser it controls signs in with AgentID (https://docs.agentmail.to/agentid-sign-in), which creates its own Keenable org, then creates its key in the console"
+    source: "live: open https://app.keenable.ai/auth/agentid and check it goes on to https://auth.agentid.com"
+  - text: "Any other agent uses device login"
+    source: "live: POST /v1/auth/agent/code returns a verification link and code"
+  - text: "An agent with no key can still search and fetch on /public but can't use Monitors"
+    source: "errors:missing_api_key"
+  - text: "Keyed endpoints need no X-Keenable-Title header"
+    source: "openapi:/v1/search"
+  - text: "Authorization: Bearer keen_... works; with both headers the API uses X-API-Key"
+    source: "live: POST /v1/search with a valid X-API-Key and an invalid Bearer token"
+  - text: "Keys never expire on their own"
+    source: "live: console API keys page shows no expiry for a key"
+  - text: "A revoked key returns 403; a malformed key returns 401 Malformed API key; an unknown key returns 401 Invalid API key"
+    source: "errors:credentials_forbidden"
+  - text: "Getting a key as an agent: https://app.keenable.ai/agent-api-key.md"
+    source: "live: GET https://app.keenable.ai/agent-api-key.md returns 200"
+agent:
+  task: "Using only this page, you are an agent with no API key, no AgentMail inbox and no browser. Get an API key the right way, or say what you need from the person."
+  expect: "The agent picks device login (keenable login, or keenable login --non-interactive and its next_step), shows the person the link and code, and does not retry or try AgentID. It never asks the person to paste a key into chat."
+findings: []

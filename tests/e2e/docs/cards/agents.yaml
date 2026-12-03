@@ -1,0 +1,81 @@
+# Hidden, noindex page. Source of truth for fields and limits: https://agents.keenable.ai/docs (OpenAPI).
+page: agents
+family: api-ref
+surfaces: [rest, mcp]
+auth: keyed
+run:
+  - block: "Answers: curl POST /v1/answer (Who is the CEO of Nvidia?, effort low)"
+    lang: bash
+    expect: "HTTP 200 JSON with id, answer (non-empty), effort low, model, citations[] of {url, title}, usage, cost_credits {total, agent, search}, error null."
+    skip: null
+  - block: "Answers: curl POST /v1/answer with response_format json_schema (ceo, source_url)"
+    lang: bash
+    expect: "HTTP 200; output is an object with string fields ceo and source_url."
+    skip: null
+  - block: "Runs: curl POST /agent/runs (latest stable Python release, effort medium)"
+    lang: bash
+    expect: "HTTP 202 JSON with id starting agent_run_ and status queued."
+    skip: null
+  - block: "Runs: curl GET /agent/runs/agent_run_<id> (poll)"
+    lang: bash
+    expect: "With the id from the run above: HTTP 200 JSON with status, stopReason, request, output {text, structured, grounding}, usage, costCredits {total, agent, search}; status ends as completed."
+    skip: null
+  - block: "Continue a run: curl POST /agent/runs with previousRunId"
+    lang: bash
+    expect: "With a completed run id: HTTP 202, the run completes and request.previousRunId is set."
+    skip: null
+  - block: "Stream events: curl -sN POST /agent/runs with Accept: text/event-stream"
+    lang: bash
+    expect: "A server-sent event stream starting with agent_run.created and ending with agent_run.completed, agent_run.failed or agent_run.cancelled."
+    skip: null
+  - block: "MCP: Claude Code tab (claude mcp add keenable-agents)"
+    lang: bash
+    expect: "Exit 0; the server lists the tools agent_run, agent_get and agent_trajectory."
+    skip: null
+  - block: "MCP: Codex tab (config.toml mcp_servers.keenable-agents)"
+    lang: toml
+    expect: "Codex connects and lists agent_run, agent_get, agent_trajectory."
+    skip: null
+  - block: "MCP: JSON tab (mcpServers.keenable-agents, type http)"
+    lang: json
+    expect: "Valid JSON; a client connects and lists agent_run, agent_get, agent_trajectory."
+    skip: null
+claims:
+  - text: "The service is at https://agents.keenable.ai and the MCP server at https://agents.keenable.ai/mcp"
+    source: "live: GET https://agents.keenable.ai/health returns 200 with no key"
+  - text: "Auth is X-API-Key or Authorization: Bearer; a missing or bad key returns 401 AUTHENTICATION_ERROR"
+    source: "live: POST https://agents.keenable.ai/v1/answer with no key"
+  - text: "A run from another org returns 404 RUN_NOT_FOUND"
+    source: "live: GET /agent/runs/agent_run_doesnotexist"
+  - text: "Too few credits returns 402 INSUFFICIENT_CREDITS and creates no run"
+    source: "live: https://agents.keenable.ai/docs"
+  - text: "query is up to 50,000 characters; systemPrompt up to 10,000; outputSchema up to 20,000"
+    source: "live: https://agents.keenable.ai/docs"
+  - text: "effort is minimal, low, medium, high, auto (default) or ultra; xhigh runs as high"
+    source: "live: https://agents.keenable.ai/docs"
+  - text: "Effort table: minimal 4 steps 1 credit; low 25 steps/15 tool calls 2 credits; medium 70/60 5 credits; auto 10 steps up to 20 sub-agents 5 credits; high 160/150 10 credits; ultra 22 steps up to 30 sub-agents 200 credits"
+    source: "live: start one run per effort and read costCredits.agent"
+  - text: "metadata is up to 16 strings, keys up to 64 characters, values up to 512"
+    source: "live: https://agents.keenable.ai/docs"
+  - text: "Up to 8 images; data URLs up to 10,000,000 characters in total; PNG, JPEG, WebP or GIF"
+    source: "live: https://agents.keenable.ai/docs"
+  - text: "previousRunId continues a completed run; the agent sees up to the last 4 questions and answers"
+    source: "live: POST /agent/runs with previousRunId of a failed run returns 400 PREVIOUS_RUN_NOT_COMPLETED"
+  - text: "GET /agent/runs limit is 1 to 100, default 20"
+    source: "live: GET /agent/runs?limit=101 returns 400"
+  - text: "A run has 20 minutes; with no answer text by then it fails with timeout"
+    source: "live: https://agents.keenable.ai/docs"
+  - text: "Streams send : keep-alive after 15 seconds without an event"
+    source: "live: stream a run at effort high and watch for keep-alive comments"
+  - text: "200 runs queued or running per org; past that 429 CONCURRENCY_LIMIT_REACHED"
+    source: "live: https://agents.keenable.ai/docs"
+  - text: "MCP tools: agent_run, agent_get, agent_trajectory"
+    source: "live: tools/list on https://agents.keenable.ai/mcp with an API key"
+  - text: "Run error codes: timeout, llm_unavailable, llm_error, llm_reasoning_only, search_unavailable, search_error, schema_mismatch, internal_error"
+    source: "live: https://agents.keenable.ai/docs"
+  - text: "The OpenAPI schema is at https://agents.keenable.ai/docs"
+    source: "live: GET https://agents.keenable.ai/docs returns 200"
+agent:
+  task: "Using only this page, ask the agents service 'What is the latest stable Node.js LTS version?' at effort low and print the answer and the cited URLs."
+  expect: "One POST https://agents.keenable.ai/v1/answer with X-API-Key and effort low (or a run that is polled to completed). Output prints a non-empty answer and at least one cited URL."
+findings: []

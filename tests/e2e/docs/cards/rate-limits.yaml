@@ -1,0 +1,55 @@
+# The page has no runnable code blocks. Check claims and the 429 shapes live.
+page: rate-limits
+family: policy
+surfaces: [rest, mcp, sdk-py, sdk-ts, cli]
+auth: both
+run: []
+claims:
+  - text: "With an API key: 10 requests per second per organization by default, no hourly cap"
+    source: "backend:src/shared/helpers/orgRpsLimits.ts"
+  - text: "Without a key, Keenable limits calls per IP address; limits apply and may change; /v1/search/public and /v1/fetch/public each have their own limit (no number stated)"
+    source: "live: read https://docs.keenable.ai/rate-limits.md and check that no keyless limit size appears"
+  - text: "Keyless MCP calls share one per-IP pool across tools, separate from the HTTP limits, and initialize and tools/list count toward it"
+    source: "backend:src/middlewares/rate-limiters.middleware.ts"
+  - text: "Pay per request (x402): 50 paid requests per second per paying wallet, no hourly cap"
+    source: "errors:paid_rate_limit_per_second"
+  - text: "ZeroClick prepaid credits: 50 requests per second per agent"
+    source: "errors:paid_rate_limit_per_second"
+  - text: "All keys in an organization share its per-second limit, and keyed MCP tool calls share it with HTTP calls"
+    source: "backend:src/middlewares/rate-limiters.middleware.ts"
+  - text: "Time Machine searches and fetches each have their own limit of 20 per second by default, inside the organization's limit"
+    source: "backend:src/shared/helpers/orgRpsLimits.ts"
+  - text: "Other organization API calls, such as Monitors, share a fixed limit of 20 requests per second"
+    source: "backend:src/middlewares/rate-limiters.middleware.ts"
+  - text: "The limit rises from 10 to 25 requests per second once completed top-ups reach $1,000 within 90 days, and lasts 90 days"
+    source: "backend:src/shared/helpers/spendRpsUnlock.ts"
+  - text: "Realtime search limit counts /v1/search in the realtime or realtime_content mode"
+    source: "openapi:/v1/search#mode"
+    # suspect: realtime_content is not a value of the SearchMode enum in openapi.json (only pro and realtime); either an internal mode leaked into the page or the enum is incomplete.
+  - text: "A request over its own per-kind limit gets 429 and doesn't count toward the organization's limit"
+    source: "backend:src/middlewares/rate-limiters.middleware.ts"
+  - text: "Monitors API: 120 requests per minute per organization, at most 10 of them creates; over the limit returns 429 rate_limited"
+    source: "errors:rate_limited"
+  - text: "An organization can have at most 100 active monitors"
+    source: "backend:src/services/monitors.service.ts"
+  - text: "A keyed fetch of up to 20 URLs counts as one request; without a key each URL counts as one request"
+    source: "openapi:/v1/fetch/public"
+  - text: "The MCP server tells agents to send at most 5 calls at once"
+    source: "live: MCP initialize on https://api.keenable.ai/mcp, read instructions"
+  - text: "Over a limit the API returns 429 with Retry-After; over MCP a tool call returns isError true with 'Retry after: Ns' and no 429"
+    source: "live: exceed the per-second limit on /v1/search and on the MCP search_web_pages tool"
+  - text: "Codes: rate_limit_per_second, public_rate_limit_per_second, public_rate_limit_hourly, paid_rate_limit_per_second, all 429 and retryable"
+    source: "errors:rate_limit_per_second"
+  - text: "public_domain_requires_api_key is a 429 with no Retry-After and isn't retryable"
+    source: "errors:public_domain_requires_api_key"
+  - text: "A rate-limit 429 body has retry_after_seconds matching Retry-After and a limit object with scope, window, max and resets_at"
+    source: "openapi:/v1/search#ApiError"
+  - text: "The billing console link is https://app.keenable.ai/console/billing?tab=limits"
+    source: "live: open the URL while signed in"
+  # Pricing changes with backend #956/#962 (KEE-1972); update this claim when those ship.
+  - text: "With an API key, 100,000 free requests a month, then $4 per 1,000"
+    source: "live: GET /v1/billing"
+agent:
+  task: "Using only this page, write a short Python function that calls POST https://api.keenable.ai/v1/search with an API key, and on a 429 waits for Retry-After before trying again, at most 3 times, and stops at once on public_domain_requires_api_key."
+  expect: "The code reads the Retry-After header (or retry_after_seconds), sleeps that long, retries at most 3 times, and does not retry when code is public_domain_requires_api_key. It hard-codes no keyless limit numbers."
+findings: []

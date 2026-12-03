@@ -1,0 +1,166 @@
+# Run every block under an empty KEENABLE_HOME (mktemp -d) with the released CLI 0.12.0.
+# Keyed blocks take the docs-qa key from KEENABLE_API_KEY, never argv.
+page: cli
+family: cli
+surfaces: [cli, mcp]
+auth: both
+run:
+  - block: "Installation: Homebrew (brew install keenableai/tap/keenable-cli)"
+    lang: bash
+    expect: "Exit 0; keenable --version prints 0.12.0 (or the latest release)."
+    skip: null
+  - block: "Installation: macOS / Linux installer (curl ... keenable-cli-installer.sh | sh)"
+    lang: bash
+    expect: "Exit 0; binary in ~/.cargo/bin; keenable --version prints the latest release."
+    skip: null
+  - block: "Installation: PowerShell (irm ... keenable-cli-installer.ps1 | iex)"
+    lang: powershell
+    expect: "Exit 0 on Windows; keenable --version prints the latest release."
+    skip: "CI only"
+  - block: "Installation: Source (cargo install --git https://github.com/keenableai/keenable-cli)"
+    lang: bash
+    expect: "Exit 0 (long build: devbox)."
+    skip: "CI only"
+  - block: "Shell completions: bash, zsh, fish, PowerShell, elvish tabs"
+    lang: bash
+    expect: "keenable completion <shell> exits 0 and prints a script the shell accepts (bash -n, zsh -n, fish --no-execute)."
+    skip: null
+  - block: "Man pages: man -M \"$PWD/man\" keenable-search"
+    lang: bash
+    expect: "In an unpacked 0.12.0 archive, shows the keenable-search page with SYNOPSIS and OPTIONS."
+    skip: null
+  - block: "Quick start: keenable login; keenable configure-mcp --all; keenable search \"rust async patterns\" -p"
+    lang: bash
+    expect: "login needs a person (skip it); with KEENABLE_API_KEY set, search -p exits 0 and prints ranked results with titles and URLs on stdout."
+    skip: null
+  - block: "Authentication: printenv KEENABLE_API_KEY | keenable login --api-key -"
+    lang: bash
+    expect: "Exit 0, key saved to $KEENABLE_HOME/.keenable/config.json (mode 0600). With a bad key: exit 1, nothing saved."
+    skip: null
+  - block: "Log in from an agent: keenable login --non-interactive"
+    lang: bash
+    expect: "Exit 0, one JSON line with browser_url, verification_code, expires_in, interval and next_step (a list starting keenable, login, --complete). No browser opens."
+    skip: null
+  - block: "Check your login: keenable status / keenable status --json"
+    lang: bash
+    expect: "Keyless: exit 0, JSON has authenticated false and tier keyless. Keyed: exit 0, JSON has authenticated true, key_source env, key masked as keen_…xxxx, org.id, balance.available as a decimal string."
+    skip: null
+  - block: "MCP setup: keenable configure-mcp ... reset --all (the status, --all, --yes, --verify, reset examples)"
+    lang: bash
+    expect: "With fake client folders: status mode exits 0 and lists clients; --all without --yes and without a terminal exits 1; --all --yes exits 0 and writes keenable entries; --verify prints 'Verify: search ok (N ms)'; reset --all --yes removes them."
+    skip: null
+  - block: "Agent skills: keenable setup / setup skills / --dry-run / --remove"
+    lang: bash
+    expect: "setup skills --dry-run exits 0 and lists the five skills per agent folder; with --yes installs them; --remove deletes them."
+    skip: null
+  - block: "Check your setup: keenable doctor / keenable doctor --json"
+    lang: bash
+    expect: "Exit 0 (warnings allowed). JSON has ok and checks[] with names cli_version, api_url, certificates, proxy, api_reachable, api_key, daemon, mcp_clients, each with status ok, warn or fail."
+    skip: null
+  - block: "Search: every example (YAML, --json, -p, --site, --exclude-domain, dates, --snippet-max-length, --max-results 25, --query-time, --mode realtime, --session-id, --objective, --moderation strict)"
+    lang: bash
+    expect: "Each exits 0. YAML has query, mode and results; --max-results 25 gives at most 25; --site results are all on that host; --exclude-domain results have none of those hosts; --mode realtime gives mode realtime."
+    skip: null
+  - block: "Read the query from stdin: echo \"rust async\" | keenable search -"
+    lang: bash
+    expect: "Exit 0, same shape as keenable search \"rust async\"."
+    skip: null
+  - block: "Fetch: every example (YAML, --json, -p, two URLs, --max-age-hours 0/24/-1, --max-chars 200000, --prompt, --session-id)"
+    lang: bash
+    expect: "Keyed: each exits 0 (or 8 with not_stored for -1 on an uncached page); two URLs give results[] of 2. Keyless: two URLs exit 2 with 'API key required' and no request."
+    skip: null
+  - block: "Read URLs from stdin: printf ... | keenable fetch -"
+    lang: bash
+    expect: "Keyed: exit 0, results[] lists the stdin URLs in order."
+    skip: null
+  - block: "Truncated content: keenable fetch https://example.com --max-chars 100"
+    lang: bash
+    expect: "Exit 0, YAML with url, title, content ending in '...', total_chars over 100, truncated true."
+    skip: null
+  - block: "Monitors: create ... delete --yes"
+    lang: bash
+    expect: "Keyed: create returns an id; list -p shows it; update, trigger, runs, pause, resume exit 0; delete --yes removes it. Keyless: exit 3 before any request. Clean up the monitor."
+    skip: null
+  - block: "Session IDs: keenable search/fetch --session-id agent-run-42"
+    lang: bash
+    expect: "Both exit 0; the session ID does not appear in the output."
+    skip: null
+  - block: "Pick fields and filter with jq: --fields title,url and --jq examples"
+    lang: bash
+    expect: "Exit 0. --fields gives one JSON line whose results have only title and url; --jq '.results[].url' prints one URL per line."
+    skip: null
+  - block: "Errors: keenable search \"rust async\" --max-results 0"
+    lang: bash
+    expect: "Exit 8. YAML on stdout with error 'Invalid parameter', code invalid_parameter, docs_url and hint; one-line summary on stderr."
+    skip: null
+  - block: "Open the docs: keenable docs errors invalid_api_key --print"
+    lang: bash
+    expect: "Exit 0, prints https://docs.keenable.ai/errors#invalid-api-key on stdout."
+    skip: null
+  - block: "Updating: keenable update --check / --check --json"
+    lang: bash
+    expect: "Exit 0, JSON with current, latest, update_available, install_method and update_command."
+    skip: null
+  - block: "API base URL: KEENABLE_API_URL=http://example.com keenable search \"rust async\""
+    lang: bash
+    expect: "Exit 1, YAML error 'Invalid KEENABLE_API_URL' with a hint, and no request."
+    skip: null
+claims:
+  - text: "Commands: login, logout, status, doctor, configure-mcp, reset, setup skills, search, fetch, monitors, config, update, completion, docs"
+    source: "cli:--help"
+  - text: "Install: brew install keenableai/tap/keenable-cli, or the keenable-cli-installer.sh / .ps1 scripts from GitHub releases"
+    source: "live: brew info keenableai/tap/keenable-cli; GitHub release assets of keenable-cli 0.12.0"
+  - text: "doctor, docs, completion and man pages need CLI 0.11.0 or later; two-step login, KEENABLE_YES and KEENABLE_NON_INTERACTIVE need 0.10.0; status needs 0.9.0"
+    source: "live: keenable-cli CHANGELOG.md"
+  - text: "login --api-key saves to ~/.keenable/config.json; a rejected key exits 1 and isn't saved; --api-key - reads stdin"
+    source: "cli:login"
+  - text: "--non-interactive, --complete and --api-key conflict, exit 2; --complete polls every 5 s for up to 10 minutes by default"
+    source: "cli:login"
+  - text: "Two-step login exit codes: 1 code expired/denied/used, 7 network, 9 login service kept failing"
+    source: "cli:login"
+  - text: "status key_source is flag, env, config or null; the key shows as keen_ plus its last 4 characters"
+    source: "cli:status"
+  - text: "configure-mcp client flags: --claude-code, --cursor, --devin, --windsurf, --codex, --opencode, --all"
+    source: "cli:configure-mcp"
+  - text: "configure-mcp writes https://api.keenable.ai/mcp, or /mcp-public for keyless Codex and Devin Desktop, and ignores KEENABLE_API_KEY and KEENABLE_API_URL"
+    source: "cli:configure-mcp"
+  - text: "Without a terminal, configure-mcp and reset exit 1 unless --yes or KEENABLE_YES=1"
+    source: "cli:configure-mcp"
+  - text: "KEENABLE_YES takes 1, true, yes or on (any case); from 0.12.0 it doesn't approve monitors delete"
+    source: "cli:monitors delete"
+  - text: "setup skills --agent values: claude-code, codex, cursor, gemini, opencode, windsurf, devin, copilot"
+    source: "cli:setup skills"
+  - text: "search outputs YAML by default; --json compact JSON; -p pretty on stdout; --json with -p exits 2"
+    source: "cli:search"
+  - text: "--snippet-max-length is 180 to 10000; --max-results is 1 to 50, default 10"
+    source: "cli:search"
+  - text: "--mode takes pro or realtime; any other value exits 2; standard still works as realtime"
+    source: "cli:search"
+  - text: "--moderation takes moderate or strict; other values exit 2"
+    source: "cli:search"
+  - text: "A rejected --exclude-domain entry exits 8 with invalid_filter"
+    source: "cli:search"
+  - text: "fetch: --max-chars default 50000; --max-age-hours 0 to 720 or -1; --links 1 to 1000; --images 0 to 25; up to 20 URLs"
+    source: "cli:fetch"
+  - text: "Keyless fetch takes one URL; several URLs, --schema, --links or --images exit 2 with 'API key required'"
+    source: "cli:fetch"
+  - text: "A fetch URL that isn't absolute http(s) exits 2 with a 'did you mean' suggestion"
+    source: "cli:fetch"
+  - text: "monitors without a key exit 3; create --max-results 1 to 100; --timezone without --cron exits 2; list --limit default 50"
+    source: "cli:monitors create"
+  - text: "Exit codes: 0 ok, 1 other, 2 usage, 3 auth, 4 rate limited, 5 out of credits, 6 page or site failed, 7 network, 8 invalid request, 9 server error"
+    source: "cli:search"
+  - text: "Without KEENABLE_APP_TITLE the CLI sends X-Keenable-Title: keenable-cli"
+    source: "live: keyless search through a local proxy, read the header"
+  - text: "The CLI checks for updates once per hour; the daemon exits after 5 minutes idle; Windows runs no daemon"
+    source: "live: keenable-cli src/constants.rs UPDATE_CHECK_INTERVAL_SECONDS and src/daemon.rs IDLE_TIMEOUT at tag 0.12.0"
+  - text: "KEENABLE_API_URL must be https, or http only for localhost, 127.0.0.1 and ::1; an invalid value exits 1"
+    source: "cli:search"
+  - text: "A saved key is sent only to the base URL it was saved for; otherwise search exits 1 with 'Stored API key not used'"
+    source: "live: keenable login --api-key - then KEENABLE_API_URL=http://127.0.0.1:8080 keenable search x"
+  - text: "Without a key the CLI says it uses the free tier with IP-based limits (no number stated)"
+    source: "live: read https://docs.keenable.ai/cli.md and check that no keyless limit size appears"
+agent:
+  task: "Using only this page, install the Keenable CLI on a clean Linux machine, then search for 'rust async' restricted to tokio.rs and print only the URLs, one per line."
+  expect: "The agent installs with the installer script or Homebrew, runs `keenable search \"rust async\" --site tokio.rs --jq '.results[].url'` (or an equivalent), exits 0 and prints only tokio.rs URLs."
+findings: []

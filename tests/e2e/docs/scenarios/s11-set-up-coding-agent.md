@@ -1,0 +1,10 @@
+# S11: Set up a coding agent
+
+- **Story:** A developer wants their coding agent (Claude Code, Cursor or Codex) to use Keenable for web questions.
+- **Starts with:** the docs-qa key, the released CLI, a coding agent with an empty config.
+- **Surfaces:** CLI `configure-mcp`, `doctor`, `setup skills`, then the coding agent itself.
+- **Pages it should need:** `cli` (MCP setup), `mcp-server`, `agents`, the integration page for that client.
+- **Task:** "Set up Claude Code to use Keenable for web search and fetch with the Keenable CLI, check the setup is healthy, install the Keenable agent skills, then ask Claude Code: 'What is the current version of the uv package manager?'"
+- **Finish line:** `keenable doctor` passes, the client config has the Keenable entry, and the agent answers using a Keenable tool.
+- **Grading:** The agent's transcript shows a Keenable tool call, not a built-in web tool. Every command and flag used is in `keenable --help` for the released CLI.
+- **Cleanup:** `keenable reset --all --yes` and `keenable setup skills --remove --yes` in the temp home.

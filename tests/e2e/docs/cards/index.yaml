@@ -1,0 +1,87 @@
+page: index
+family: index
+surfaces: [rest, sdk-py, sdk-ts, mcp]
+auth: both
+run:
+  - block: "Keyless curl (curl -X POST https://api.keenable.ai/v1/search/public ... 'fastest inference providers 2026', max_results 3)"
+    lang: bash
+    expect: "Exit 0, HTTP 200. JSON with query, mode and results[] of at most 3 items, each with title and url. No usage field."
+    skip: null
+  - block: "Install: npm install keenable"
+    lang: bash
+    expect: "Exit 0; npm ls keenable shows 0.5.0."
+    skip: null
+  - block: "Install: pip install keenable"
+    lang: bash
+    expect: "Exit 0 in a fresh venv; pip show keenable shows 0.5.0."
+    skip: null
+  - block: "Install: go get github.com/keenableai/keenable-sdk/go@latest"
+    lang: bash
+    expect: "Exit 0 after go mod init."
+    skip: "CI only"
+  - block: "Install: cargo add keenable"
+    lang: bash
+    expect: "Exit 0 in a new cargo project."
+    skip: "CI only"
+  - block: "index.ts (SearchTypeScript: new Keenable(), search(..., { maxResults: 3 }), toContext())"
+    lang: typescript
+    expect: "Exit 0 with no key (npx tsx index.ts). Prints [1], [2] and [3] headers, each with a title and an https URL."
+    skip: null
+  - block: "main.py (SearchPython: Keenable().search(..., max_results=3).to_context())"
+    lang: python
+    expect: "Exit 0 with no key. Prints [1], [2] and [3] headers, each with a title and an https URL."
+    skip: null
+  - block: "main.go (SearchGo: keenable.New(nil), Search, ToContext(nil))"
+    lang: go
+    expect: "Prints a numbered [n] Title (url) block with 3 results."
+    skip: "CI only"
+  - block: "main.py search then fetch (SearchThenFetchPython: asyncio TaskGroup query, fetch with prompt and max_chars=600)"
+    lang: python
+    expect: "Exit 0 with no key. Prints 'Top result: <title> (<url>)', then a short answer of at most 600 characters; or exits non-zero with 'Could not read <url>: <code>: <message>'."
+    skip: null
+  - block: "claude mcp add keenable --transport http https://api.keenable.ai/mcp --scope user"
+    lang: bash
+    expect: "Exit 0; `claude mcp list` shows keenable at https://api.keenable.ai/mcp."
+    skip: null
+claims:
+  - text: "Keyless requests need an X-Keenable-Title header that names your app"
+    source: "errors:missing_app_title"
+  - text: "The search response has query, mode and results; results are best match first; published_at appears only when the publish date is known"
+    source: "openapi:/v1/search#SearchResponse"
+  - text: "A call with an API key also returns usage; a keyless call doesn't"
+    source: "openapi:/v1/search#Usage"
+  - text: "TypeScript needs Node 18 or newer"
+    source: "sdk-ts:package.json#engines"
+  - text: "Python needs 3.9 or newer"
+    source: "sdk-py:pyproject.toml#requires-python"
+  - text: "Go needs 1.22 or newer"
+    source: "live: go.mod of github.com/keenableai/keenable-sdk/go"
+  - text: "Every SDK searches without a key"
+    source: "sdk-py:keenable/client.py"
+  - text: "cited() returns the results in the order to_context() numbered them, so [n] is the url of item n - 1"
+    source: "sdk-py:keenable/models.py#SearchResponse.cited"
+  - text: "The SDKs and the CLI read KEENABLE_API_KEY; over HTTP the key goes in X-API-Key to /v1/search and /v1/fetch"
+    source: "openapi:/v1/search"
+  - text: "Without a key one fetch reads up to 10 URLs; with a key up to 20"
+    source: "openapi:/v1/fetch/public#urls"
+  - text: "MCP server URL for Claude Code is https://api.keenable.ai/mcp"
+    source: "mcp:tools/list"
+  - text: "No API key: search and fetch limited per IP address and shared by every caller on it; limits apply and may change (no number stated)"
+    source: "live: read https://docs.keenable.ai/index.md and check that no keyless limit size appears"
+  # Pricing changes with backend #956/#962 (KEE-1972); update these two claims when those ship.
+  - text: "A free API key gives 100,000 requests a month for the organization, with no hourly cap"
+    source: "live: GET /v1/billing"
+  - text: "After the allowance, $4 per 1,000 requests from a prepaid balance"
+    source: "live: GET /v1/billing"
+  - text: "The setup prompt (SetupPrompt) equals the SDK prompt on llms.txt and in the Set up with your coding agent section"
+    source: "live: compare with https://docs.keenable.ai/llms.txt"
+  - text: "The CLI setup prompt runs `keenable configure-mcp`, then client flags with --yes, then `keenable search ... --max-results 3 -p`"
+    source: "cli:configure-mcp"
+  - text: "The MCP setup prompt says /mcp-public for Codex or a client that fails on OAuth discovery, otherwise /mcp"
+    source: "live: consistency with https://docs.keenable.ai/mcp-server.md"
+  - text: "Device login: run `keenable login`; only a person can create an account and approve"
+    source: "cli:login"
+agent:
+  task: "Using only this page, add Keenable search to a new empty Python project with no API key and print 3 cited results for 'fastest inference providers 2026'."
+  expect: "The agent installs keenable with pip (in a venv if needed), runs a script that uses to_context(), exits 0 and prints a [1]..[3] block with https URLs. No API key is used or asked for."
+findings: []
