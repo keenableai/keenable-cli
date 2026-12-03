@@ -36,7 +36,7 @@ run:
     skip: null
   - block: "Change a monitor: curl -X PATCH with schedule cron 0 7 * * 1-5"
     lang: bash
-    expect: "With the id of the monitor created above: HTTP 200; the schedule is cron 0 7 * * 1-5 in Europe/Paris and every upcoming_runs entry is a weekday at 07:00 Europe/Paris."
+    expect: "With the id of the monitor created above: HTTP 200; the schedule is cron 0 7 * * 1-5 in Europe/Paris upcoming_runs has exactly 3 entries, and each is a weekday at 07:00 Europe/Paris."
     skip: null
     cleanup: "delete the monitor"
 claims:
