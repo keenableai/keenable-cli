@@ -22,7 +22,9 @@ keenable configure-mcp --all                      # add Keenable to Claude Code,
 
 `configure-mcp --all` also turns off the built-in search tools in Claude Code
 (`WebSearch` / `WebFetch`) and OpenCode, so agents use Keenable. Add
-`--keep-builtin-tools` to leave them on. It lists every change and asks first.
+`--keep-builtin-tools` to leave them on. It lists every change and asks before
+making it, unless `--yes`, `KEENABLE_YES` or an earlier "don't ask again" skips
+the question (see [MCP setup](#mcp-setup)).
 
 **CLI or MCP?** Use the CLI when you or a script start the work: research from
 a terminal, a cron job, a pipeline. Use the [MCP server](https://github.com/keenableai/keenable-mcp)
