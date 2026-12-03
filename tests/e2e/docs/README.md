@@ -60,7 +60,7 @@ Never write a claim that asserts the size of the keyless limit. Those numbers ar
 
 1. Open the published page. Run every step, setup and cleanup included, in a disposable home and an empty working directory outside any checkout: `export HOME=$(mktemp -d) KEENABLE_HOME=$HOME; unset CLAUDE_CONFIG_DIR KEENABLE_API_KEY KEENABLE_API_URL; cd $(mktemp -d)`. Claude Code and `keenable configure-mcp` then both use `$HOME/.claude.json`, and no project `CLAUDE.md`, settings or MCP server leaks in. If Claude Code asks to log in there, set `ANTHROPIC_API_KEY` for the run. That keeps your own saved key and client configs out of the run. Keyless blocks run with no key. For keyed blocks, set `KEENABLE_API_KEY` to the docs-qa organization's key, never a personal one, and only for those blocks.
 2. Check each claim against its source.
-3. Give a fresh agent only the page and the task: `claude -p "<page text> <task>"` in the same disposable home and empty directory. Nothing from your account, projects or MCP servers reaches the agent.
+3. Give a fresh agent only the page and the task, in a second disposable home and empty directory, set up the same way as in step 1 but separately, so nothing the examples installed (MCP entries, skills, a saved key) carries over. Give it only the credentials the task needs. Then run `claude -p "<page text> <task>"`. Nothing from your account, projects or MCP servers reaches the agent.
 4. Write a finding for each failure: a Linear sub-issue of KEE-1969 with the page, the check, the command and the output. Add its id to `findings`. Redact keys, device codes and webhook secrets from any output first.
 
 ## Scenarios
