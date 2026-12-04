@@ -12,6 +12,7 @@ flag) and --yes (skip the interactive confirmation).
 """
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -123,13 +124,170 @@ def test_configure_codex_writes_toml(mcp):
     assert f'url = "{MCP_PUBLIC_URL}"' in text
     assert "http_headers" not in text
 
-    # Re-running leaves one entry, and reset removes it.
+    # Codex's built-in search is off: a top-level key, above every table.
+    assert text.index('web_search = "disabled"') < text.index("[mcp_servers")
+    assert "web_search" in res.err
+
+    # Re-running leaves one entry, and reset removes it and the key.
     res = mcp("configure-mcp", "--codex", "--yes", key=False)
     assert res.code == 0, res.err
     assert (home / ".codex" / "config.toml").read_text().count("[mcp_servers.keenable]") == 1
     res = mcp("reset", "--codex", "--yes", key=False)
     assert res.code == 0, res.err
-    assert "keenable" not in (home / ".codex" / "config.toml").read_text()
+    text = (home / ".codex" / "config.toml").read_text()
+    assert "keenable" not in text
+    assert "web_search" not in text
+    assert "codex_web_search" not in read_json(home / ".keenable" / "config.json")
+
+
+def codex_cfg(home: Path) -> Path:
+    return home / ".codex" / "config.toml"
+
+
+@pytest.mark.offline
+def test_codex_reset_restores_the_users_web_search(mcp):
+    home = Path(mcp.home)
+    (home / ".codex").mkdir()
+    codex_cfg(home).write_text('web_search = "live"\n')
+
+    assert mcp("configure-mcp", "--codex", "--yes", key=False).code == 0
+    assert 'web_search = "disabled"' in codex_cfg(home).read_text()
+
+    res = mcp("reset", "--codex", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert 'web_search = "live"' in codex_cfg(home).read_text()
+
+
+@pytest.mark.offline
+def test_codex_reset_keeps_a_web_search_the_user_changed(mcp):
+    home = Path(mcp.home)
+    (home / ".codex").mkdir()
+    codex_cfg(home).write_text('web_search = "live"\n')
+    assert mcp("configure-mcp", "--codex", "--yes", key=False).code == 0
+
+    text = codex_cfg(home).read_text().replace('"disabled"', '"cached"')
+    codex_cfg(home).write_text(text)
+    res = mcp("reset", "--codex", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert 'web_search = "cached"' in codex_cfg(home).read_text()
+    assert "codex_web_search" not in read_json(home / ".keenable" / "config.json")
+
+
+@pytest.mark.offline
+def test_codex_reconfigure_records_the_value_it_last_replaced(mcp):
+    """The user changes web_search after configure; a second configure
+    replaces their new value, so reset puts back that one."""
+    home = Path(mcp.home)
+    (home / ".codex").mkdir()
+    codex_cfg(home).write_text('web_search = "live"\n')
+    assert mcp("configure-mcp", "--codex", "--yes", key=False).code == 0
+    codex_cfg(home).write_text(codex_cfg(home).read_text().replace('"disabled"', '"cached"'))
+    assert mcp("configure-mcp", "--codex", "--yes", key=False).code == 0
+
+    assert mcp("reset", "--codex", "--yes", key=False).code == 0
+    assert 'web_search = "cached"' in codex_cfg(home).read_text()
+
+
+@pytest.mark.offline
+def test_codex_reset_restores_web_search_after_the_entry_was_removed(mcp):
+    home = Path(mcp.home)
+    (home / ".codex").mkdir()
+    codex_cfg(home).write_text('web_search = "live"\n')
+    assert mcp("configure-mcp", "--codex", "--yes", key=False).code == 0
+    # The MCP entry removed by hand (or by `codex mcp remove`).
+    codex_cfg(home).write_text('web_search = "disabled"\n')
+
+    res = mcp("reset", "--codex", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert 'web_search = "live"' in codex_cfg(home).read_text()
+
+
+@pytest.mark.offline
+def test_codex_reset_stops_when_the_record_cant_be_read(mcp):
+    home = Path(mcp.home)
+    (home / ".codex").mkdir()
+    codex_cfg(home).write_text('web_search = "live"\n')
+    assert mcp("configure-mcp", "--codex", "--yes", key=False).code == 0
+    before = codex_cfg(home).read_text()
+    keenable_cfg = home / ".keenable" / "config.json"
+    saved = keenable_cfg.read_text()
+    keenable_cfg.write_text("{ not json")
+
+    res = mcp("reset", "--codex", "--yes", key=False)
+    assert res.code == 1
+    assert "web_search" in res.err
+    assert codex_cfg(home).read_text() == before  # entry and key untouched
+
+    keenable_cfg.write_text(saved)  # fixed: the retry restores the value
+    assert mcp("reset", "--codex", "--yes", key=False).code == 0
+    assert 'web_search = "live"' in codex_cfg(home).read_text()
+
+
+@pytest.mark.offline
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="needs a directory the test user can't write",
+)
+def test_codex_failed_reset_write_keeps_the_record_for_a_retry(mcp):
+    home = Path(mcp.home)
+    codex_dir = home / ".codex"
+    codex_dir.mkdir()
+    codex_cfg(home).write_text('web_search = "live"\n')
+    assert mcp("configure-mcp", "--codex", "--yes", key=False).code == 0
+
+    codex_dir.chmod(0o500)
+    try:
+        assert mcp("reset", "--codex", "--yes", key=False).code == 1
+    finally:
+        codex_dir.chmod(0o700)
+    assert "codex_web_search" in read_json(home / ".keenable" / "config.json")
+
+    assert mcp("reset", "--codex", "--yes", key=False).code == 0
+    assert 'web_search = "live"' in codex_cfg(home).read_text()
+
+
+@pytest.mark.offline
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="needs a directory the test user can't write",
+)
+def test_codex_failed_configure_write_records_nothing(mcp):
+    home = Path(mcp.home)
+    codex_dir = home / ".codex"
+    codex_dir.mkdir()
+    codex_cfg(home).write_text('web_search = "live"\n')
+
+    codex_dir.chmod(0o500)
+    try:
+        assert mcp("configure-mcp", "--codex", "--yes", key=False).code == 1
+    finally:
+        codex_dir.chmod(0o700)
+    cfg = home / ".keenable" / "config.json"
+    assert not cfg.exists() or "codex_web_search" not in read_json(cfg)
+
+
+@pytest.mark.offline
+def test_keep_builtin_tools_leaves_codex_web_search_alone(mcp):
+    home = Path(mcp.home)
+    (home / ".codex").mkdir()
+
+    res = mcp("configure-mcp", "--codex", "--keep-builtin-tools", "--yes", key=False)
+    assert res.code == 0, res.err
+    text = codex_cfg(home).read_text()
+    assert "[mcp_servers.keenable]" in text
+    assert "web_search" not in text
+
+    # Status shows the choice, not an issue.
+    status = mcp("configure-mcp", key=False)
+    assert "kept on (--keep-builtin-tools)" in status.err
+    assert "web_search" not in status.err
+
+    # Without the flag, status reports web search still on.
+    codex_cfg(home).write_text(text)
+    assert mcp("reset", "--codex", "--yes", key=False).code == 0
+    codex_cfg(home).write_text(text)
+    status = mcp("configure-mcp", key=False)
+    assert "Built-in web search not disabled" in status.err
 
 
 @pytest.mark.offline
