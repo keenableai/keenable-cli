@@ -1,0 +1,13 @@
+{
+  "name": "keep-release-branches",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/heads/release/**"],
+      "exclude": []
+    }
+  },
+  "rules": [{ "type": "deletion" }],
+  "bypass_actors": []
+}

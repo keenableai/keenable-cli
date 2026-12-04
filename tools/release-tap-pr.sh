@@ -97,5 +97,5 @@ only_formula=$(gh api "repos/$tap/compare/main...$head" \
   --jq '(.files | length) == 1 and .files[0].status == "modified" and .files[0].filename == "'"$formula"'"')
 [ "$only_formula" = true ] ||
   die "tap PR #$pr at ${head:0:7} changes more than $formula, or not that file alone; review it, then merge by hand"
-gh pr merge "$pr" --repo "$tap" --squash --delete-branch --match-head-commit "$head"
+gh pr merge "$pr" --repo "$tap" --squash --delete-branch --match-head-commit "$head" # release-branches-kept: other-branch (the tap's formula branch)
 log "Homebrew: keenable-cli $version is on the tap (brew update && brew upgrade keenable-cli)"

@@ -155,7 +155,8 @@ extra=$(printf '%s\n' "$files" | grep -v -E "$allowed" || true)
 [ -z "$extra" ] || die "PR #$pr changes more than the release files ($extra); review it, then merge by hand"
 
 log "merging PR #$pr"
-gh pr merge "$pr" --repo "$repo" --squash --delete-branch --match-head-commit "$head"
+# Release branches are kept for good (see .github/rulesets/keep-release-branches.json).
+gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head"
 
 log "waiting for the dist release of v$next"
 # Asks for your one approval (browser + notification) and returns once the
