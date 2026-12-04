@@ -1,0 +1,54 @@
+# Pricing changes with backend #956/#962 (KEE-1972); update claims when those ship.
+# The page's JSON blocks are output examples, so run is empty. Check the usage shape live with a keyed call.
+page: credits
+family: policy
+surfaces: [rest, mcp, cli]
+auth: keyed
+run: []
+claims:
+  - text: "With an API key, the organization gets 100,000 requests a month free, worth $400 at $4 per 1,000, and the allowance resets each month"
+    source: "live: GET /v1/billing with the docs-qa key"
+  - text: "A top-up can be any amount from $5 to $999,999.99"
+    source: "live: console Billing page (tab=add)"
+  - text: "GET /v1/billing and the MCP tool get_billing return prices and balance, both in beta"
+    source: "openapi:/v1/billing"
+  - text: "Keyless calls aren't charged and don't use the allowance; pay-per-request calls don't use it either"
+    source: "openapi:/v1/search#Usage"
+  - text: "SKUs: search.realtime, search.pro, fetch, fetch.live; each $4 per 1,000 at standard prices"
+    source: "live: GET /v1/billing"
+  - text: "fetch.live is billed with retrieval.max_age_hours 0, or when Keenable has no indexed copy"
+    source: "openapi:/v1/search#Usage.sku"
+  - text: "Time Machine bills search.time_machine and fetch.time_machine at $4 per 1,000, and fetch.time_machine_versions at $0"
+    source: "backend:src/services/time-machine.service.ts"
+  - text: "Without mode, a search runs in pro unless the organization has another default; the response includes the mode that served it"
+    source: "openapi:/v1/search#mode"
+  - text: "1 credit is $0.004, so $1 is 250 credits and a call at $4 per 1,000 costs 1 credit"
+    source: "live: keyed POST /v1/search, read usage.credits and usage.cost"
+  - text: "usage has sku, amount, credits, paid, credits_remaining, cost and balance; cost and balance are Money objects with amount, amount_decimal and currency"
+    source: "openapi:/v1/search#Usage"
+  - text: "Over MCP, every keyed tool call reports the same object under _meta[\"keenable/usage\"]"
+    source: "live: keyed tools/call search_web_pages on https://api.keenable.ai/mcp"
+  - text: "paid is false for the free allowance and true for the prepaid balance"
+    source: "openapi:/v1/search#Usage.paid"
+  - text: "When balance reaches 0, billed calls return 402 unless the organization may go negative"
+    source: "errors:insufficient_credits"
+  - text: "On a multi-URL fetch every page carries the same call-wide balance"  # suspect: since backend #951 the call has one top-level usage and pages carry none
+    source: "live: keyed POST /v1/fetch with 2 URLs: top-level usage.balance is present and no page has usage"
+  - text: "credits_remaining is left out when the balance couldn't be read"
+    source: "openapi:/v1/search#Usage.credits_remaining"
+  - text: "The CLI with -p shows 'Balance left' from balance, or 'Credits left' from credits_remaining"
+    source: "cli:search"
+  - text: "Calls that cost nothing report no usage: keyless, x402, ZeroClick and failed calls"
+    source: "openapi:/v1/search#Usage"
+  - text: "Usage page CSV columns: Date (UTC), API key, Key, Product, Requests, Cost (USD) with 4 decimal places"
+    source: "live: download CSV from https://app.keenable.ai/console/usage"
+  - text: "GET /v1/usage reads the same per-key figures, in beta"
+    source: "openapi:/v1/usage"
+  - text: "Low-credit email goes out when 20% of the allowance or less is left (20,000 requests or $80 at the standard allowance), at most once per billing period"
+    source: "backend:src/services/low-credits.service.ts"
+  - text: "Out of credits returns 402 with code insufficient_credits and billing_url in the body"
+    source: "errors:insufficient_credits"
+agent:
+  task: "Using only this page, make one keyed search with curl and report its SKU, what it cost in US dollars and how much balance is left, and estimate how many more pro searches that balance covers."
+  expect: "The agent reads usage.sku, usage.cost and usage.balance from a keyed /v1/search response (amount as an exact decimal string; amount_decimal on older responses), and divides the balance by the search.pro unit price (from GET /v1/billing or $0.004). The numbers come from the real response."
+findings: []

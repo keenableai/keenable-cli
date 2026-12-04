@@ -1,0 +1,54 @@
+page: select
+family: mcp
+surfaces: [mcp]
+auth: keyed
+run:
+  - block: "Claude Code: claude mcp add keenable-select (browser sign-in)"
+    lang: bash
+    expect: "Exit 0; claude mcp list shows keenable-select at https://select.keenable.ai/mcp; /mcp offers Authenticate."
+    skip: null
+  - block: "Claude Code: claude mcp add keenable-select with --header X-API-Key"
+    lang: bash
+    expect: "Exit 0 with the docs-qa key; the server connects and lists the select tool without a browser sign-in."
+    skip: null
+  - block: "Codex: ~/.codex/config.toml [mcp_servers.keenable-select] with http_headers X-API-Key"
+    lang: toml
+    expect: "Codex starts and lists the select, generate_html_report and revoke_html_report tools."
+    skip: null
+  - block: "Cursor / Devin Desktop JSON: mcpServers.keenable-select with headers X-API-Key"
+    lang: json
+    expect: "Valid JSON; the client connects and lists the select tool."
+    skip: null
+claims:
+  - text: "The SELECT MCP server is at https://select.keenable.ai/mcp and also answers on https://webql.keenable.ai/mcp, with no redirect between them"
+    source: "live: MCP initialize on both URLs with an API key, no redirects followed"
+  - text: "Tools: select, generate_html_report, revoke_html_report"
+    source: "live: tools/list on https://select.keenable.ai/mcp with an API key"
+  - text: "select takes query (string, required) and show_preview (boolean, default false)"
+    source: "live: tools/list on https://select.keenable.ai/mcp, read the select inputSchema"
+  - text: "Each SELECT query that succeeds costs $0.10; a failed query costs nothing"
+    source: "live: POST /v1/x402/select without payment, read the 402 offer"
+  - text: "Over HTTP without an account: POST https://api.keenable.ai/v1/x402/select; SELECT has no REST endpoint that takes an API key"
+    source: "openapi:/v1/x402/select"
+  - text: "Result sets are kept for 30 days"
+    source: "live: read https://select.keenable.ai/guide.md"
+  - text: "Tables over about 50,000 characters come back as sample rows; the full table stays in the result set"
+    source: "live: read https://select.keenable.ai/guide.md"
+  - text: "Function names: WEB_SEARCH, WEB_FETCH, SEM_EXTRACT, SEM_EXTRACT_ALL, SEM_MATCH, SEM_SCORE, SEM_NORM"
+    source: "live: tools/list on https://select.keenable.ai/mcp, read the select description"
+  - text: "WEB_SEARCH columns: url, title, content, snippet, published_at, query; WEB_FETCH columns: url, title, content, published_at"
+    source: "live: SELECT * EXCLUDE (content) FROM WEB_SEARCH('test') LIMIT 1 via the select tool"
+  - text: "The full guide is at https://select.keenable.ai/guide.md"
+    source: "live: GET https://select.keenable.ai/guide.md returns 200"
+  - text: "Signup at https://app.keenable.ai/signup and playground at https://app.keenable.ai/select/start"
+    source: "live: GET both URLs"
+  - text: "The Cursor deeplink config decodes to {\"url\":\"https://select.keenable.ai/mcp\"}"
+    source: "live: base64-decode the config parameter of the Add to Cursor link"
+  - text: "Errors: 401 bad or missing credential, 403 allowlist, 429 too many queries at once, 503 credential check down"
+    source: "live: call https://select.keenable.ai/mcp with a bad X-API-Key and check 401"
+  - text: "The ChatGPT listing is at https://chatgpt.com/plugins/plugin_asdk_app_6a91a85bf4a08191af8367df88e7f0c8"
+    source: "live: open the URL"
+agent:
+  task: "Using only this page, connect to the SELECT MCP server with an API key in a header and run one query that lists the titles and URLs of 5 recent pages about 'Rust 2024 edition'."
+  expect: "The agent connects to https://select.keenable.ai/mcp with X-API-Key, calls the select tool with one SELECT over WEB_SEARCH(...), and gets back a table with up to 5 rows of title and url plus a result set id."
+findings: []

@@ -1,0 +1,129 @@
+page: errors
+family: api-ref
+surfaces: [rest, sdk-py, sdk-ts, mcp]
+auth: both
+run:
+  - block: "SDK retry settings: TypeScript (new Keenable({ maxRetries: 3, timeoutMs: 20_000 }), fetch with maxRetries 0)"
+    lang: typescript
+    expect: "With the docs-qa key: exit 0, prints '<n> results, request_id: <id>' then one line per fetched page with its url and title or error code."
+    skip: null
+  - block: "SDK retry settings: Python (Keenable(max_retries=3, timeout=20))"
+    lang: python
+    expect: "Exit 0, prints '<n> results, request_id: <id>' then the fetched page's url and title or error code."
+    skip: null
+  - block: "SDK retry settings: Go"
+    lang: go
+    expect: "Prints result count, request id, then each page."
+    skip: "CI only"
+  - block: "SDK retry settings: Rust"
+    lang: rust
+    expect: "Prints result count, request id, then each page."
+    skip: "CI only"
+  - block: "Retry in your own code: TypeScript (withRetries, MAX_ATTEMPTS = 4)"
+    lang: typescript
+    expect: "With the docs-qa key: exit 0, prints the search's result count and request id, then the fetched page's title and URL."
+    skip: null
+  - block: "Retry in your own code: Python"
+    lang: python
+    expect: "Exit 0, prints result count and request id, then title and URL."
+    skip: null
+  - block: "Retry in your own code: Go"
+    lang: go
+    expect: "Prints result count and request id, then title and URL."
+    skip: "CI only"
+  - block: "Retry in your own code: Rust"
+    lang: rust
+    expect: "Prints result count and request id, then title and URL."
+    skip: "CI only"
+  - block: "Retry in your own code: curl"
+    lang: bash
+    expect: "Exit 0, prints the result count and request id, then the page title and URL; on repeated failure prints 'failed:' with status, code and request id."
+    skip: null
+  - block: "400 Missing app identifier fix: curl -X POST .../v1/search/public -H \"X-Keenable-Title: My agent\""
+    lang: bash
+    expect: "Exit 0, HTTP 200, JSON with results[] of at most 3."
+    skip: null
+  - block: "402 Out of funds: TypeScript (KeenableAPIError, statusCode 402)"
+    lang: typescript
+    expect: "With a funded or keyless client: exit 0, no output. The 402 branch can only be checked with an org that has no balance."
+    skip: null
+  - block: "402 Out of funds: Python (KeenableAPIError, status_code 402)"
+    lang: python
+    expect: "Exit 0, no output."
+    skip: null
+  - block: "402 Out of funds: Go fragment"
+    lang: go
+    expect: "Compiles inside a main with client and ctx."
+    skip: "CI only"
+  - block: "402 Out of funds: Rust fragment"
+    lang: rust
+    expect: "Compiles inside an async main."
+    skip: "CI only"
+claims:
+  - text: "Error body fields are flat: error, type, code, message, fix, param, docs_url, request_id, retryable, retry_after_seconds, plus retryAfter and limit on Keenable's own 429s"
+    source: "openapi:/v1/search#ApiError"
+  - text: "type is one of seven values: invalid_request_error, authentication_error, permission_error, billing_error, rate_limit_error, target_error, api_error"
+    source: "errors:rate_limit_per_second"
+  - text: "invalid_request_error statuses are 400, 404, 405, 406, 409, 413, 415 and 422"
+    source: "errors:endpoint_moved"
+    # suspect: the catalog also has invalid_request_error at 410 (endpoint_moved); the type table leaves 410 out.
+  - text: "docs_url is https://docs.keenable.ai/errors# plus the code with _ replaced by -"
+    source: "errors:rate_limit_per_second"
+  - text: "The SDKs retry up to 2 times by default, back off from 0.5 s doubling to 8 s, never retry 402, and raise at once on Retry-After over 60 s"
+    source: "sdk-py:keenable/client.py#DEFAULT_MAX_RETRIES"
+  - text: "SDK timeout per attempt defaults to 30 seconds (timeout, timeoutMs, Options.Timeout, Options::timeout)"
+    source: "sdk-ts:src/client.ts"
+  - text: "device login authorization_pending and slow_down have no retryable field"
+    source: "errors:authorization_pending"
+    # suspect: the catalog marks authorization_pending and slow_down retryable true; the page says these answers have no retryable field.
+  - text: "missing_parameter is 400 with error 'Missing required parameter' and param naming the field"
+    source: "errors:missing_parameter"
+  - text: "unknown_parameter is 400 'Bad request' with allowed and did_you_mean"
+    source: "errors:unknown_parameter"
+  - text: "The unknown_parameter example lists the search parameters as query, mode, query_time, snippet_max_length, max_results, disable_cards, acquired_after, acquired_before, published_after, published_before, site"
+    source: "openapi:/v1/search#SearchRequest"
+    # suspect: openapi SearchRequest also has exclude_domains, moderation, objective, session_id (and safety_mode); the example's allowed list is out of date.
+  - text: "A JSON body that is too large returns 413 request_too_large"
+    source: "errors:request_too_large"
+  - text: "missing_app_title is 400 'Missing app identifier' with param X-Keenable-Title; keenable_title query param works too"
+    source: "errors:missing_app_title"
+  - text: "missing_api_key is 401 and the example body's error is 'Missing authentication'"
+    source: "errors:missing_api_key"
+    # suspect: the catalog title for missing_api_key is 'Missing API key'; the page's main example shows the older 'Missing authentication' (the page notes some paths send it, but the snippet table says 'Missing API key').
+  - text: "invalid_api_key and invalid_bearer_token are 401 'Authentication failed'; a malformed key has message 'Malformed API key'"
+    source: "errors:invalid_api_key"
+  - text: "insufficient_credits is 402, not retryable, with billing_url and auto_top_up_url"
+    source: "errors:insufficient_credits"
+  - text: "credentials_forbidden is 403 'Forbidden', permission_error"
+    source: "errors:credentials_forbidden"
+  - text: "On /mcp-public an unaccepted key returns 403, not 401"
+    source: "live: initialize on /mcp-public with X-API-Key: keen_bad"
+  - text: "target_blocked is 403 'Upstream forbidden', target_error; private_url_not_allowed is 403"
+    source: "errors:target_blocked"
+  - text: "The 422 table lists target_paywalled, target_blocked, target_wrong_page, content_not_extracted and target_http_error as 422 codes"
+    source: "errors:target_blocked"
+    # suspect: target_blocked is 403 in the catalog (and the 403 section of the same page says so), but the 422 table lists it as a 422 code.
+  - text: "page_not_found is 404 target_error; method_not_allowed is 405 with allowed and an Allow header"
+    source: "errors:page_not_found"
+  - text: "search_failed_upstream is 422 'Search failed', retryable, at most 2 more attempts"
+    source: "errors:search_failed_upstream"
+  - text: "Keyless 429s carry X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset; keyed 429s carry only Retry-After"
+    source: "live: hit a keyless and a keyed 429, compare headers"
+  - text: "Keyless limits are per IP per endpoint; limits apply and may change (no number stated)"
+    source: "live: read https://docs.keenable.ai/errors.md and check that no keyless limit size appears"
+  - text: "rate_limit_per_second keyed: 10 per second per organization by default; other endpoints share a fixed 20 per second"
+    source: "errors:rate_limit_per_second"
+  - text: "target_rate_limited, search_rate_limited and fetch_rate_limited are 429s that aren't your limit, with Retry-After: 1"
+    source: "errors:target_rate_limited"
+  - text: "5xx codes: internal_error 500, search_upstream_error 500, fetcher_unavailable 500, fetch_mode_unavailable 500, target_unreachable 502, auth_unavailable 503, target_timeout 504, search_overloaded 529, all retryable"
+    source: "errors:internal_error"
+  - text: "select_timeout is a 5xx that isn't retryable; domain_record_missing is a 4xx that is"
+    source: "errors:select_timeout"
+  - text: "SDK error classes: KeenableAuthError, KeenableRateLimitError, KeenableAPIError, KeenableInsufficientCreditsError (alias KeenableCreditsError), with message prefixes such as 'Keenable rate limit exceeded (429)'"
+    source: "sdk-py:keenable/errors.py"
+  - text: "Responses carry X-Request-Id and error bodies repeat it as request_id"
+    source: "live: any failing request"
+agent:
+  task: "Using only this page, write a Python function that wraps keenable's client.search with its own retries turned off, retries on retryable errors after retry_after_seconds, and stops on 402."
+  expect: "The code creates Keenable(max_retries=0), catches KeenableAPIError, checks status_code == 402 or KeenableInsufficientCreditsError to stop, uses the retryable flag and retry_after_seconds to wait, caps attempts, and runs once successfully."
+findings: []
