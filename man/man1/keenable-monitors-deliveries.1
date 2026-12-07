@@ -2,21 +2,21 @@
 .el .ds Aq '
 .TH keenable-monitors-deliveries 1 "" keenable "Keenable CLI"
 .SH NAME
-keenable\-monitors\-deliveries \- List a monitor\*(Aqs webhook deliveries of the last 7 days
+keenable\-monitors\-deliveries \- Read deliveries in ascending ID order
 .SH SYNOPSIS
-\fBkeenable monitors deliveries\fR [\fB\-\-limit\fR <\fILIMIT\fR>] [\fB\-\-cursor\fR <\fICURSOR\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
+\fBkeenable monitors deliveries\fR [\fB\-\-after\fR <\fIAFTER\fR>] [\fB\-\-limit\fR <\fILIMIT\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
 .SH DESCRIPTION
-List a monitor\*(Aqs webhook deliveries of the last 7 days
+Read deliveries in ascending ID order
 .SH OPTIONS
 .TP
-\fB\-\-limit\fR \fI<LIMIT>\fR
-How many to return (1\-100, default 50)
+\fB\-\-after\fR \fI<AFTER>\fR
+
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
 .TP
-\fB\-\-cursor\fR \fI<CURSOR>\fR
-next_cursor of the previous page
+\fB\-\-limit\fR \fI<LIMIT>\fR
+
 .TP
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
@@ -31,17 +31,10 @@ Print only these keys of each result (search result, fetched page, monitor, run.
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
 .TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
-API key (overrides stored key)
+
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
 <\fIID\fR>
-The monitor\*(Aqs id (mon_...)
-.SH EXTRA
-.nf
-The place to look when a webhook seems quiet.
 
-Example:
-  keenable monitors deliveries mon_123 \-p
-.fi

@@ -2,11 +2,10 @@
 .el .ds Aq '
 .TH keenable-monitors-get 1 "" keenable "Keenable CLI"
 .SH NAME
-keenable\-monitors\-get \- Show one monitor
+keenable\-monitors\-get
 .SH SYNOPSIS
 \fBkeenable monitors get\fR [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
 .SH DESCRIPTION
-Show one monitor
 .SH OPTIONS
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
@@ -25,15 +24,10 @@ Print only these keys of each result (search result, fetched page, monitor, run.
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
 .TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
-API key (overrides stored key)
+
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
 <\fIID\fR>
-The monitor\*(Aqs id (mon_...)
-.SH EXTRA
-.nf
-Example:
-  keenable monitors get mon_123 \-p
-.fi
+

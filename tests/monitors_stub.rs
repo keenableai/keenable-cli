@@ -200,7 +200,7 @@ async fn monitors_with_env(
     envs: &[(&str, &str)],
 ) -> (Output, String, String) {
     let home = Home::new("run");
-    let mut all = vec!["monitors"];
+    let mut all = vec!["monitors-v1"];
     all.extend_from_slice(args);
     all.extend_from_slice(&["--api-key", "keen_test"]);
     let out = keenable(&home.0, &stub.base, &all, envs).await;
@@ -567,7 +567,7 @@ async fn keenable_yes_does_not_approve_a_delete() {
 async fn without_a_key_nothing_is_sent() {
     let stub = Stub::start(Routes::new()).await;
     let home = Home::new("no-key");
-    let out = keenable(&home.0, &stub.base, &["monitors", "list"], &[]).await;
+    let out = keenable(&home.0, &stub.base, &["monitors-v1", "list"], &[]).await;
     assert_eq!(out.status.code(), Some(3));
     let stdout = text(&out.stdout);
     assert!(stdout.contains("authentication_error"), "{stdout}");
@@ -597,4 +597,48 @@ async fn pretty_output_drops_terminal_control_characters() {
         assert!(!stream.contains('\u{1b}'), "{stream:?}");
         assert!(!stream.contains('\u{7}'), "{stream:?}");
     }
+}
+
+#[tokio::test]
+async fn live_monitor_create_and_read_deliveries() {
+    let stub = Stub::start(Routes::from([
+        (
+            "POST /v2/monitors",
+            (201, json!({"id":"m","query":"banks"})),
+        ),
+        (
+            "GET /v2/monitors/m/deliveries",
+            (200, json!({"data":[],"has_more":false})),
+        ),
+    ]))
+    .await;
+    let home = Home::new("live");
+    for args in [
+        vec![
+            "monitors",
+            "create",
+            "--query",
+            "banks",
+            "--daily-at",
+            "09:00",
+            "--timezone",
+            "UTC",
+            "--max-matches",
+            "5",
+        ],
+        vec!["monitors", "deliveries", "m", "--after", "13"],
+    ] {
+        let mut args = args;
+        args.extend(["--api-key", "keen_test", "--json"]);
+        let out = keenable(&home.0, &stub.base, &args, &[]).await;
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    let seen = stub.seen();
+    assert_eq!(
+        seen[0].body,
+        Some(
+            json!({"query":"banks","max_matches":5,"schedule":{"daily_at":"09:00","timezone":"UTC"}})
+        )
+    );
+    assert_eq!(seen[1].target, "/v2/monitors/m/deliveries?after=13");
 }

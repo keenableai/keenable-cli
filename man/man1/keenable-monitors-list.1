@@ -2,16 +2,14 @@
 .el .ds Aq '
 .TH keenable-monitors-list 1 "" keenable "Keenable CLI"
 .SH NAME
-keenable\-monitors\-list \- List your organization\*(Aqs monitors, newest first
+keenable\-monitors\-list \- List active, paused or restorable monitors
 .SH SYNOPSIS
-\fBkeenable monitors list\fR [\fB\-\-status\fR <\fISTATUS\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-limit\fR <\fILIMIT\fR>] [\fB\-\-cursor\fR <\fICURSOR\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+\fBkeenable monitors list\fR [\fB\-\-status\fR <\fISTATUS\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-cursor\fR <\fICURSOR\fR>] [\fB\-\-limit\fR <\fILIMIT\fR>] [\fB\-\-metadata\fR <\fIMETADATA\fR>]... [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
 .SH DESCRIPTION
-List your organization\*(Aqs monitors, newest first
+List active, paused or restorable monitors
 .SH OPTIONS
 .TP
 \fB\-\-status\fR \fI<STATUS>\fR
-Only monitors with this status
-.br
 
 .br
 \fIPossible values:\fR
@@ -21,22 +19,23 @@ active
 .IP \(bu 2
 paused
 .IP \(bu 2
-disabled
-.IP \(bu 2
-completed
+deleted
 .RE
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
 .TP
 \fB\-\-name\fR \fI<NAME>\fR
-Only monitors whose name contains this
-.TP
-\fB\-\-limit\fR \fI<LIMIT>\fR
-How many to return (1\-100, default 50)
+
 .TP
 \fB\-\-cursor\fR \fI<CURSOR>\fR
-next_cursor of the previous page
+
+.TP
+\fB\-\-limit\fR \fI<LIMIT>\fR
+
+.TP
+\fB\-\-metadata\fR \fI<METADATA>\fR
+
 .TP
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
@@ -51,14 +50,7 @@ Print only these keys of each result (search result, fetched page, monitor, run.
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
 .TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
-API key (overrides stored key)
+
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
-.SH EXTRA
-.nf
-Examples:
-  keenable monitors list
-  keenable monitors list \-\-status active \-p
-  keenable monitors list \-\-name robotics \-\-limit 5
-.fi
