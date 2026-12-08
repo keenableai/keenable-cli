@@ -24,7 +24,7 @@ irm https://github.com/keenableai/keenable-cli/releases/latest/download/keenable
 
 ## API key
 
-Search and one-URL fetch work without a key, on a free tier with per-IP rate limits.
+Search and fetch work without a key, on a free tier with per-IP rate limits.
 A key raises the limits and unlocks multi-URL fetch, `--schema`, `--links`, `--images`
 and monitors.
 

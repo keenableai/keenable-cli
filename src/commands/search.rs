@@ -1088,11 +1088,8 @@ impl FetchOptions {
     }
 
     /// What this call asks for that the keyless route does not take.
-    fn needs_key(&self, urls: &[String]) -> Vec<&'static str> {
+    fn needs_key(&self) -> Vec<&'static str> {
         let mut needs = Vec::new();
-        if urls.len() > 1 {
-            needs.push("more than one URL");
-        }
         if self.schema.is_some() {
             needs.push("--schema");
         }
@@ -1105,13 +1102,13 @@ impl FetchOptions {
         needs
     }
 
-    fn keyless_request(self, url: &str) -> DaemonRequest {
-        let body = self.post_body(&[url.to_string()]);
+    fn keyless_request(&self, urls: &[String]) -> DaemonRequest {
+        let body = self.post_body(urls);
         DaemonRequest {
             command: "fetch".to_string(),
             body: Some(body),
             keyless: true,
-            session_id: self.session_id,
+            session_id: self.session_id.clone(),
             ..Default::default()
         }
     }
@@ -1131,7 +1128,7 @@ fn key_required(needs: &[&str]) -> ApiError {
         error: "API key required".into(),
         message: Some(format!("Not available without a key: {}.", needs.join(", "))),
         transport_hint: Some(
-            "Log in with `keenable login`, or pass --api-key. Without a key, fetch takes one URL with --max-chars, --prompt and --max-age-hours."
+            "Log in with `keenable login`, or pass --api-key. Without a key, fetch takes up to 20 URLs with --max-chars, --prompt and --max-age-hours."
                 .into(),
         ),
         ..Default::default()
@@ -1311,48 +1308,53 @@ fn not_a_page() -> ApiError {
     malformed_response("The fetched result is not a page object.")
 }
 
+/// URLs one keyless call (POST /v1/fetch/public) takes. A keyless fetch of
+/// more URLs is sent as several calls, one after another.
+pub const KEYLESS_URLS_PER_CALL: usize = 10;
+
+/// The keyless fetch of `urls`: one POST /v1/fetch/public per
+/// `KEYLESS_URLS_PER_CALL` URLs, their `results` joined in order. A call that
+/// fails stops the command with its error, like a keyed call that fails.
+async fn keyless_fetch(
+    urls: &[String],
+    options: &FetchOptions,
+    api_key: Option<&str>,
+    output: Output,
+) -> Value {
+    let mut results = Vec::with_capacity(urls.len());
+    for chunk in urls.chunks(KEYLESS_URLS_PER_CALL) {
+        let mut data = match execute(&options.keyless_request(chunk), api_key).await {
+            Ok(data) => data,
+            Err(e) => handle_api_error(*e, output),
+        };
+        match data.get_mut("results").and_then(Value::as_array_mut) {
+            Some(r) => results.append(r),
+            None => handle_api_error((missing_results(), false), output),
+        }
+    }
+    json!({ "results": results })
+}
+
 pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_key: Option<&str>) {
     let api_key = key_override_or_exit(api_key, output);
     let keyed = api_key.is_some() || !matches!(config::stored_key(), config::StoredKey::None);
     let api_key = api_key.as_deref();
 
-    if !keyed {
-        let needs = options.needs_key(urls);
+    let mut data = if keyed {
+        match execute(&options.keyed_request(urls), api_key).await {
+            Ok(data) => data,
+            Err(e) => handle_api_error(*e, output),
+        }
+    } else {
+        let needs = options.needs_key();
         if !needs.is_empty() {
             report_api_error(&key_required(&needs), false, output);
             std::process::exit(EXIT_INVALID_ARGUMENTS);
         }
-        let Some(url) = urls.first() else {
-            return;
-        };
-        let mut data = match execute(&options.keyless_request(url), api_key).await {
-            Ok(data) => data,
-            Err(e) => handle_api_error(*e, output),
-        };
-        let Some(page) = data
-            .get_mut("results")
-            .and_then(Value::as_array_mut)
-            .and_then(|r| r.first_mut())
-        else {
-            handle_api_error((missing_results(), false), output);
-        };
-        if is_page_error(page) {
-            handle_api_error((page_error(page), false), output);
-        }
-        if !page.is_object() {
-            handle_api_error((not_a_page(), false), output);
-        }
-        normalize_page(page);
-        print_single_page(page, output);
-        return;
-    }
-
-    let mut data = match execute(&options.keyed_request(urls), api_key).await {
-        Ok(data) => data,
-        Err(e) => handle_api_error(*e, output),
+        keyless_fetch(urls, &options, api_key, output).await
     };
     let Some(results) = data.get_mut("results").and_then(Value::as_array_mut) else {
-        handle_api_error((missing_results(), true), output);
+        handle_api_error((missing_results(), keyed), output);
     };
     for entry in results.iter_mut().filter(|e| !is_page_error(e)) {
         normalize_page(entry);
@@ -1361,10 +1363,10 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
 
     if let [only] = results {
         if is_page_error(only) {
-            handle_api_error((page_error(only), true), output);
+            handle_api_error((page_error(only), keyed), output);
         }
         let Some(page) = single_page_with_call_usage(data) else {
-            handle_api_error((not_a_page(), true), output);
+            handle_api_error((not_a_page(), keyed), output);
         };
         print_single_page(&page, output);
         return;
@@ -2446,7 +2448,7 @@ mod tests {
     }
 
     #[test]
-    fn keyless_fetch_needs_one_url_and_free_options() {
+    fn keyless_fetch_takes_only_the_free_options() {
         let plain = FetchOptions {
             max_chars: Some(10),
             prompt: Some("p".into()),
@@ -2454,15 +2456,14 @@ mod tests {
             session_id: Some("s".into()),
             ..Default::default()
         };
-        assert!(plain.needs_key(&urls(1)).is_empty());
-        assert_eq!(plain.needs_key(&urls(2)), ["more than one URL"]);
+        assert!(plain.needs_key().is_empty());
 
         for hours in [-1.0, 0.5, 24.0, 720.0] {
             let aged = FetchOptions {
                 max_age_hours: Some(hours),
                 ..Default::default()
             };
-            assert!(aged.needs_key(&urls(1)).is_empty(), "{hours}");
+            assert!(aged.needs_key().is_empty(), "{hours}");
         }
 
         let post_only = FetchOptions {
@@ -2472,10 +2473,7 @@ mod tests {
             images: Some(0),
             ..Default::default()
         };
-        assert_eq!(
-            post_only.needs_key(&urls(1)),
-            ["--schema", "--links", "--images"]
-        );
+        assert_eq!(post_only.needs_key(), ["--schema", "--links", "--images"]);
     }
 
     #[test]
@@ -2487,7 +2485,7 @@ mod tests {
             session_id: Some("s".into()),
             ..Default::default()
         }
-        .keyless_request("https://example.com");
+        .keyless_request(&["https://example.com".to_string()]);
         assert!(req.keyless);
         assert_eq!(req.session_id.as_deref(), Some("s"));
         assert_eq!(
@@ -2502,21 +2500,21 @@ mod tests {
             max_age_hours: Some(-1.0),
             ..Default::default()
         }
-        .keyless_request("https://example.com");
+        .keyless_request(&["https://example.com".to_string()]);
         assert_eq!(
             stored.body.unwrap(),
             json!({"urls": ["https://example.com"], "retrieval": {"max_age_hours": -1}})
         );
-        let bare = FetchOptions::default().keyless_request("https://example.com");
+        let bare = FetchOptions::default().keyless_request(&["https://example.com".to_string()]);
         assert_eq!(bare.body.unwrap(), json!({"urls": ["https://example.com"]}));
     }
 
     #[test]
     fn key_required_names_what_needs_a_key() {
-        let err = key_required(&["more than one URL", "--schema"]);
+        let err = key_required(&["--schema", "--links"]);
         assert_eq!(
             err.display(),
-            "API key required: Not available without a key: more than one URL, --schema."
+            "API key required: Not available without a key: --schema, --links."
         );
         assert!(err.hint(false).unwrap().contains("--api-key"));
     }

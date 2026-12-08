@@ -463,7 +463,7 @@ async fn path_prefix_base_is_kept() {
 }
 
 #[tokio::test]
-async fn keyless_fetch_is_one_post_and_refuses_what_needs_a_key() {
+async fn keyless_fetch_posts_up_to_10_urls_a_call_and_refuses_what_needs_a_key() {
     let (port, log) = spawn_stub().await;
     let home = temp_home("keyless-fetch");
     let base = format!("http://127.0.0.1:{port}");
@@ -488,8 +488,15 @@ async fn keyless_fetch_is_one_post_and_refuses_what_needs_a_key() {
     )
     .await;
     assert!(out.status.success(), "{}", text(&out.stderr));
+    // 20 URLs: two calls of 10, in order; 11: 10, then 1.
+    let twenty: Vec<String> = (0..20).map(|i| format!("https://{i}.example")).collect();
+    for n in [20, 11] {
+        let mut args = vec!["fetch", "-v"];
+        args.extend(twenty[..n].iter().map(String::as_str));
+        let out = keenable(&home, &base, &args).await;
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
     for args in [
-        &["fetch", "https://example.org", "https://example.com"][..],
         &[
             "fetch",
             "https://example.org",
@@ -507,12 +514,17 @@ async fn keyless_fetch_is_one_post_and_refuses_what_needs_a_key() {
     }
 
     let seen = log.lock().unwrap().clone();
-    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen.len(), 6, "{seen:?}");
     for request in &seen {
         assert_eq!(request.method, "POST");
         assert_eq!(request.path, "/v1/fetch/public");
         assert_eq!(request.api_key, None);
     }
+    let sent = |i: usize| seen[i].body["urls"].clone();
+    assert_eq!(sent(2), json!(twenty[..10]));
+    assert_eq!(sent(3), json!(twenty[10..20]));
+    assert_eq!(sent(4), json!(twenty[..10]));
+    assert_eq!(sent(5), json!(twenty[10..11]));
     std::fs::remove_dir_all(&home).ok();
 }
 
@@ -1011,7 +1023,7 @@ async fn fetch_dash_posts_every_stdin_url_in_one_call() {
 }
 
 #[tokio::test]
-async fn keyless_fetch_dash_takes_one_url() {
+async fn keyless_fetch_dash_takes_several_urls() {
     let (port, log) = spawn_stub().await;
     let home = temp_home("stdin-keyless");
     let base = format!("http://127.0.0.1:{port}");
@@ -1019,7 +1031,7 @@ async fn keyless_fetch_dash_takes_one_url() {
     let out = keenable_with_input(&home, &base, &["fetch", "-", "-v"], "https://a.example\n").await;
     assert!(out.status.success(), "{}", text(&out.stderr));
 
-    // Two URLs after expansion: the keyless one-URL rule applies.
+    // Two URLs after expansion: one keyless call with both.
     let out = keenable_with_input(
         &home,
         &base,
@@ -1027,13 +1039,17 @@ async fn keyless_fetch_dash_takes_one_url() {
         "https://a.example\nhttps://b.example\n",
     )
     .await;
-    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
-    assert!(text(&out.stdout).contains("error: API key required"));
+    assert!(out.status.success(), "{}", text(&out.stderr));
 
     let seen = log.lock().unwrap().clone();
-    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen.len(), 2, "{seen:?}");
     assert_eq!(seen[0].path, "/v1/fetch/public");
     assert_eq!(seen[0].body["urls"], json!(["https://a.example"]));
+    assert_eq!(seen[1].path, "/v1/fetch/public");
+    assert_eq!(
+        seen[1].body["urls"],
+        json!(["https://a.example", "https://b.example"])
+    );
     std::fs::remove_dir_all(&home).ok();
 }
 

@@ -52,11 +52,11 @@ API key (overrides stored key)
 Print help
 .TP
 <\fIURL\fR>
-URLs to fetch (1 to 20, each once; more than one needs an API key); "\-" reads URLs from stdin, one per line
+URLs to fetch (1 to 20, each once); "\-" reads URLs from stdin, one per line
 .SH EXTRA
 .nf
-Without a key, fetch takes one URL with \-\-max\-chars, \-\-prompt and \-\-max\-age\-hours (free tier).
-Several URLs, \-\-schema, \-\-links and \-\-images need an API key (keenable login).
+Without a key, fetch takes up to 20 URLs with \-\-max\-chars, \-\-prompt and \-\-max\-age\-hours (free tier);
+over 10 URLs go out as one call per 10. \-\-schema, \-\-links and \-\-images need an API key (keenable login).
 With a key, each URL is billed as one fetch; the call counts as one request toward the rate limit.
 
 Examples:

@@ -142,7 +142,6 @@ def test_free_tier_refusal_in_json(kn_fresh):
 
 
 @pytest.mark.parametrize("extra", [
-    ["https://example.org"],
     ["--schema", '{"type": "object"}'],
     ["--links", "5"],
     ["--images", "2"],

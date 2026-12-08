@@ -44,7 +44,7 @@ def test_fetch_dash_keeps_its_position_among_urls(kn):
     assert [urlparse(u).hostname for u in urls] == ["example.com", "example.org"]
 
 
-def test_keyless_fetch_from_stdin_takes_one_url(kn_fresh):
+def test_keyless_fetch_from_stdin(kn_fresh):
     res = kn_fresh("fetch", "-", key=False, input="https://example.com\n")
     # The public endpoint is IP-rate-limited: a 429 (exit 4) still shows
     # the one stdin URL went out keyless; tests/api_url.rs checks the body.
