@@ -334,7 +334,7 @@ Build every HTTP client through `net::client_builder()` (or the `api::api_key_cl
 
 ### Retries and Timeouts (`src/retry.rs`)
 
-`search` and `fetch` take `--retries N` (0 to 10, default `DEFAULT_RETRIES` = 2) and `--timeout SECS` (1 to 3600, default 60), declared once in `RequestArgs` in `main.rs` (flattened into both, like `OutputArgs`) and recorded by `main` with `retry::install`. `monitors` has neither: one attempt, `retry::timeout()`'s default.
+`search` and `fetch` take `--retries N` (0 to 10, default `DEFAULT_RETRIES` = 2) and `--timeout SECS` (1 to 3600, default 30), declared once in `RequestArgs` in `main.rs` (flattened into both, like `OutputArgs`) and recorded by `main` with `retry::install`. `monitors` has neither: one attempt, `api::CLIENT_TIMEOUT` (60s), which status, doctor and login use too.
 
 - **Timeout:** `retry::timeout()` is every `api_key_client` / `bare_client`'s timeout. `search::execute` puts it in `DaemonRequest::timeout_secs`, which the daemon applies per request (`DaemonRequest::with_timeout`; its own client was built with the default).
 - **What is retried** (`retry::wait_before_retry`): the body's v1 `retryable` decides when sent (`ApiError::retryable`, forwarded by the daemon); otherwise a transport failure (timeouts included), 408, 429 and 5xx, except `public_domain_requires_api_key`. A transport failure that would fail the same way (`net::TransportFailure::permanent`: a refused redirect, a request builder error, an untrusted certificate) is `retryable: false`. Page errors inside a 200 multi-URL fetch are never retried.

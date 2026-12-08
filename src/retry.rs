@@ -17,7 +17,7 @@ use crate::api::ApiError;
 /// Retries after the first attempt, when `--retries` is not given.
 pub const DEFAULT_RETRIES: u32 = 2;
 /// Seconds each attempt may take, when `--timeout` is not given.
-pub const DEFAULT_TIMEOUT_SECS: u64 = 60;
+pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// The longest wait before a retry. A server that asks for more (a keyless
 /// hourly limit) is not retried: the error says when to try again.
 pub const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);

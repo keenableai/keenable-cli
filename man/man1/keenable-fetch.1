@@ -46,7 +46,7 @@ Print only these keys of each result (search result, fetched page, monitor, run.
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
 .TP
 \fB\-\-timeout\fR \fI<SECS>\fR
-Seconds each attempt may take, response included, before it fails with a timeout (1 to 3600, default 60)
+Seconds each attempt may take, response included, before it fails with a timeout (1 to 3600, default 30)
 .TP
 \fB\-\-retries\fR \fI<N>\fR
 Retries after a failed attempt: network errors, timeouts, 408, 429 and 5xx (0 to 10, default 2)
@@ -104,7 +104,7 @@ error, unfiltered.
 
 Retries: a network error, a timeout, a 408, a 429 or a 5xx is retried (2 times by default,
 \-\-retries N), after the server\*(Aqs Retry\-After or a short backoff; a wait over 60s is not retried.
-Each retry prints a warning on stderr. \-\-timeout SECS caps each attempt (default 60).
+Each retry prints a warning on stderr. \-\-timeout SECS caps each attempt (default 30).
 
 Exit codes:
   0 success   1 other error   2 invalid arguments   3 authentication or permission

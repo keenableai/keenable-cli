@@ -645,16 +645,20 @@ pub fn api_key_client(api_key: &str) -> Result<Client, net::CertFileError> {
     Ok(net::client_builder()?
         .user_agent(USER_AGENT)
         .default_headers(headers)
-        .timeout(crate::retry::timeout())
+        .timeout(CLIENT_TIMEOUT)
         .build()
         .expect("HTTP client config is valid"))
 }
+
+/// Timeout of every API client. Search and fetch set their own per request
+/// (`--timeout`, `retry::timeout()`); monitors, status, doctor and login keep this.
+pub const CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub fn bare_client() -> Result<Client, net::CertFileError> {
     Ok(net::client_builder()?
         .user_agent(USER_AGENT)
         .default_headers(base_headers())
-        .timeout(crate::retry::timeout())
+        .timeout(CLIENT_TIMEOUT)
         .build()
         .expect("HTTP client config is valid"))
 }

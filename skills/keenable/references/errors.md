@@ -10,7 +10,7 @@ by default, and print `warning: HTTP 503, retrying in 1s (attempt 2 of 3)` on st
 before each retry. By the time the command exits, those retries are done. A server that
 asks for a wait over 60 seconds is not retried: `retry_after` says how long. Change the
 count with `--retries N` (0 turns it off) and the time each attempt may take with
-`--timeout SECS` (default 60).
+`--timeout SECS` (default 30).
 
 | Exit | Meaning | What to do |
 |---|---|---|

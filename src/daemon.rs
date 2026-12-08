@@ -15,7 +15,7 @@ pub struct DaemonRequest {
     #[serde(default)]
     pub session_id: Option<String>,
     /// `--timeout`: seconds the daemon gives this request, response body
-    /// included. None: its client's own timeout (`retry::timeout()`).
+    /// included. None: `retry::timeout()`.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
     /// The client's resolved API base URL. Filled in by `daemon_request`;

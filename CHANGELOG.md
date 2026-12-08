@@ -18,7 +18,7 @@ that heading into the version number.
   each retry. A wait over 60 seconds, `retryable: false`, a refused redirect
   and an untrusted certificate are not retried. `--retries N` (0 to 10, 0
   turns retries off) changes the count, and `--timeout SECS` (1 to 3600,
-  default 60) the time each attempt may take. A keyed fetch is retried too,
+  default 30) the time each attempt may take. A keyed fetch is retried too,
   and each retry can bill its pages again: use `--retries 0` to send it once.
   Before, a failure was never retried, except one direct resend after a
   daemon network failure. `monitors` is unchanged: one attempt, 60 seconds.

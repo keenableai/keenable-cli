@@ -369,12 +369,12 @@ warning: HTTP 503, retrying in 1s (attempt 2 of 3)
 ```bash
 keenable search "query" --retries 4     # Up to 4 retries (default 2, at most 10)
 keenable search "query" --retries 0     # One attempt only
-keenable fetch https://example.com --timeout 20   # 20s per attempt (default 60, 1 to 3600)
+keenable fetch https://example.com --timeout 20   # 20s per attempt (default 30, 1 to 3600)
 ```
 
 `--timeout` is the time each attempt may take, the response included. With the
-defaults, a server that never answers takes up to 3 minutes before the command
-fails; set `--timeout` lower for a faster failure. With an API key, a retried
+defaults, a server that never answers takes about a minute and a half before
+the command fails; set `--timeout` lower for a faster failure. With an API key, a retried
 fetch can bill its pages again: pass `--retries 0` when it must not repeat.
 `monitors` sends each call once, with a 60-second timeout.
 

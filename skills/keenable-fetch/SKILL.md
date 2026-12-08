@@ -77,7 +77,7 @@ keenable fetch https://example.com/docs --links 50 --fields url,links
   the rate limit. Before you fetch a large batch, tell the user how many pages you plan.
 - The CLI retries a network error, timeout, 429 or 5xx by itself, twice by default. A
   keyed fetch is retried too, and a retry can bill the pages again: add `--retries 0` when
-  that matters. `--timeout <SECS>` caps each attempt (default 60).
+  that matters. `--timeout <SECS>` caps each attempt (default 30).
 - Exit 6 means the page or site failed: use another source. Exit 4 is a rate limit: wait
   `retry_after` seconds. Exit 5 is out of credits: stop and tell the user.
 
