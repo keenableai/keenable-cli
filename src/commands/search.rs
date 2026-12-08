@@ -1315,24 +1315,61 @@ pub const KEYLESS_URLS_PER_CALL: usize = 10;
 /// The keyless fetch of `urls`: one POST /v1/fetch/public per
 /// `KEYLESS_URLS_PER_CALL` URLs, their `results` joined in order. A call that
 /// fails stops the command with its error, like a keyed call that fails.
-async fn keyless_fetch(
-    urls: &[String],
-    options: &FetchOptions,
-    api_key: Option<&str>,
-    output: Output,
-) -> Value {
+///
+/// Every call goes direct on one bare client (no `X-API-Key`), never through
+/// the daemon or the stored key: a `keenable login` between two calls must
+/// not turn the rest of a free batch into a billed POST /v1/fetch.
+async fn keyless_fetch(urls: &[String], options: &FetchOptions, output: Output) -> Value {
+    if urls.len() > KEYLESS_URLS_PER_CALL {
+        // One call refuses a URL listed twice; split across calls, the
+        // server would never see the pair, so check it here.
+        if let Some(url) = first_duplicate(urls) {
+            report_api_error(&duplicate_url(url), false, output);
+            std::process::exit(EXIT_INVALID_ARGUMENTS);
+        }
+    }
+    if let Err(e) = net::check_cert_file() {
+        handle_api_error((ApiError::from(e), false), output);
+    }
+    let client = match bare_client() {
+        Ok(client) => client,
+        Err(e) => handle_api_error((ApiError::from(e), false), output),
+    };
     let mut results = Vec::with_capacity(urls.len());
     for chunk in urls.chunks(KEYLESS_URLS_PER_CALL) {
-        let mut data = match execute(&options.keyless_request(chunk), api_key).await {
+        let mut data = match send_direct(&client, &options.keyless_request(chunk), false).await {
             Ok(data) => data,
-            Err(e) => handle_api_error(*e, output),
+            Err(e) => handle_api_error((*e, false), output),
         };
         match data.get_mut("results").and_then(Value::as_array_mut) {
-            Some(r) => results.append(r),
+            Some(r) if r.len() == chunk.len() => results.append(r),
+            Some(r) => handle_api_error((wrong_result_count(chunk.len(), r.len()), false), output),
             None => handle_api_error((missing_results(), false), output),
         }
     }
     json!({ "results": results })
+}
+
+/// The first URL listed a second time, as written.
+fn first_duplicate(urls: &[String]) -> Option<&str> {
+    let mut seen = std::collections::HashSet::new();
+    urls.iter().map(String::as_str).find(|u| !seen.insert(*u))
+}
+
+fn duplicate_url(url: &str) -> ApiError {
+    ApiError {
+        error: "Duplicate URL".into(),
+        message: Some(format!(
+            "{} is listed more than once; each URL may appear once.",
+            shown_url(url)
+        )),
+        transport_hint: Some("Remove the repeated URL and run the command again.".into()),
+        ..Default::default()
+    }
+}
+
+fn wrong_result_count(asked: usize, got: usize) -> ApiError {
+    malformed_response(&format!("The response has {got} results for {asked} URLs."))
 }
 
 pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_key: Option<&str>) {
@@ -1351,7 +1388,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
             report_api_error(&key_required(&needs), false, output);
             std::process::exit(EXIT_INVALID_ARGUMENTS);
         }
-        keyless_fetch(urls, &options, api_key, output).await
+        keyless_fetch(urls, &options, output).await
     };
     let Some(results) = data.get_mut("results").and_then(Value::as_array_mut) else {
         handle_api_error((missing_results(), keyed), output);
@@ -1393,7 +1430,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
                 outln!("   {url}: failed ({})", ui::one_line(what));
                 outln!();
                 ui::error(&format!("{url}: {}", err.display()));
-                if let Some(hint) = err.hint(true) {
+                if let Some(hint) = err.hint(keyed) {
                     ui::hint(&ui::printable(&hint));
                 }
                 eprintln!();
@@ -2507,6 +2544,20 @@ mod tests {
         );
         let bare = FetchOptions::default().keyless_request(&["https://example.com".to_string()]);
         assert_eq!(bare.body.unwrap(), json!({"urls": ["https://example.com"]}));
+    }
+
+    #[test]
+    fn first_duplicate_finds_a_url_listed_twice() {
+        let urls = |list: &[&str]| list.iter().map(|u| u.to_string()).collect::<Vec<_>>();
+        assert_eq!(first_duplicate(&urls(&["https://a", "https://b"])), None);
+        assert_eq!(
+            first_duplicate(&urls(&["https://a", "https://b", "https://a"])),
+            Some("https://a")
+        );
+        // http and https are different URLs, as the API reads them.
+        assert_eq!(first_duplicate(&urls(&["http://a", "https://a"])), None);
+        let err = duplicate_url("https://user:pw@a.example/");
+        assert!(!err.display().contains("pw"), "{}", err.display());
     }
 
     #[test]

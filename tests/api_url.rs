@@ -69,8 +69,26 @@ async fn serve(stream: TcpStream, seen: Log) -> std::io::Result<()> {
     let fails = body["urls"]
         .as_array()
         .is_some_and(|urls| urls.iter().any(|u| u == "https://fail.example/"));
+    let urls: Vec<&str> = body["urls"]
+        .as_array()
+        .map(|urls| urls.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    // A keyless call naming `https://limited.example/` is refused with a
+    // 429; one naming `https://short.example/` gets a result too few.
+    let limited = urls.contains(&"https://limited.example/");
+    let short = urls.contains(&"https://short.example/");
     let payload = if fails {
         r#"{"results":[{"url":"https://example.org/","title":"stub"},{"url":"https://fail.example/","error":{"status":404,"error":"Target failed","type":"target_error","code":"target_http_error","message":"The site answered 404 for /private-detail"}}]}"#.to_string()
+    } else if limited {
+        r#"{"error":"Rate limit exceeded","type":"rate_limit_error","code":"public_rate_limit_per_second","message":"Too many requests"}"#.to_string()
+    } else if path == "/v1/fetch/public" && !urls.is_empty() {
+        // Keyless: one result per URL, each naming it, so the order shows.
+        let kept = urls.len() - usize::from(short);
+        let results: Vec<Value> = urls[..kept]
+            .iter()
+            .map(|u| serde_json::json!({"url": u, "title": "stub"}))
+            .collect();
+        serde_json::json!({ "results": results }).to_string()
     } else {
         format!(r#"{{"results":[{{"url":"https://stub.example{path}","title":"stub"}}]}}"#)
     };
@@ -92,8 +110,13 @@ async fn serve(stream: TcpStream, seen: Log) -> std::io::Result<()> {
         stream.get_mut().write_all(response.as_bytes()).await?;
         return stream.get_mut().shutdown().await;
     }
+    let status = if limited {
+        "429 Too Many Requests"
+    } else {
+        "200 OK"
+    };
     let response = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
         payload.len(),
         payload
     );
@@ -488,13 +511,22 @@ async fn keyless_fetch_posts_up_to_10_urls_a_call_and_refuses_what_needs_a_key()
     )
     .await;
     assert!(out.status.success(), "{}", text(&out.stderr));
-    // 20 URLs: two calls of 10, in order; 11: 10, then 1.
+    // 20 URLs: two calls of 10, in order; 11: 10, then 1. The output lists
+    // every URL's result in the order given.
     let twenty: Vec<String> = (0..20).map(|i| format!("https://{i}.example")).collect();
     for n in [20, 11] {
-        let mut args = vec!["fetch", "-v"];
+        let mut args = vec!["fetch", "-v", "--json"];
         args.extend(twenty[..n].iter().map(String::as_str));
         let out = keenable(&home, &base, &args).await;
         assert!(out.status.success(), "{}", text(&out.stderr));
+        let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let urls: Vec<&str> = printed["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["url"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(urls, twenty[..n], "n = {n}");
     }
     for args in [
         &[
@@ -525,6 +557,52 @@ async fn keyless_fetch_posts_up_to_10_urls_a_call_and_refuses_what_needs_a_key()
     assert_eq!(sent(3), json!(twenty[10..20]));
     assert_eq!(sent(4), json!(twenty[..10]));
     assert_eq!(sent(5), json!(twenty[10..11]));
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn a_split_keyless_fetch_fails_on_a_refused_or_short_call_and_a_duplicate() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("keyless-split-fail");
+    let base = format!("http://127.0.0.1:{port}");
+    let urls = |last: &str| -> Vec<String> {
+        let mut urls: Vec<String> = (0..10).map(|i| format!("https://{i}.example")).collect();
+        urls.push(last.to_string());
+        urls
+    };
+    let run = |urls: Vec<String>| {
+        let (home, base) = (home.clone(), base.clone());
+        async move {
+            let mut args = vec!["fetch".to_string(), "-v".to_string()];
+            args.extend(urls);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            keenable(&home, &base, &args).await
+        }
+    };
+
+    // The second call is rate limited: the command fails with exit 4.
+    let out = run(urls("https://limited.example/")).await;
+    assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("Rate limit exceeded"));
+
+    // The second call answers a result too few: a malformed response.
+    let out = run(urls("https://short.example/")).await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("0 results for 1 URLs"),
+        "{}",
+        text(&out.stdout)
+    );
+
+    // A URL in slots 1 and 11 would be split across calls: refused first.
+    let before = log.lock().unwrap().len();
+    let out = run(urls("https://0.example")).await;
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("Duplicate URL"));
+    assert_eq!(log.lock().unwrap().len(), before, "nothing sent");
+
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 4, "{seen:?}");
     std::fs::remove_dir_all(&home).ok();
 }
 
@@ -892,7 +970,7 @@ async fn json_and_pretty_output_go_to_stdout() {
     );
     assert!(!text(&out.stderr).contains("https://stub.example"));
     let out = keenable(&home, &base, &["fetch", "https://example.org", "-p"]).await;
-    assert!(text(&out.stdout).contains("https://stub.example/v1/fetch/public"));
+    assert!(text(&out.stdout).contains("https://example.org"));
     let out = keenable(
         &home,
         &base,

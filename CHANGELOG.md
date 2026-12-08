@@ -12,9 +12,11 @@ that heading into the version number.
 
 - `keenable fetch` without an API key takes up to 20 URLs, like a keyed fetch, with
   `--max-chars`, `--prompt` and `--max-age-hours` (before: one URL). The free endpoint
-  takes 10 URLs a call, so more go out as two calls, one after the other; each counts
-  toward the free tier's rate limit, and a call that fails stops the command with its
-  error. `--schema`, `--links` and `--images` still need a key.
+  takes 10 URLs a call, so more go out as two calls, one after the other. Each URL
+  counts as one request toward the free tier's rate limits, so 20 URLs use 20. A call
+  that fails stops the command with its error, and a URL listed twice in a list of more
+  than 10 stops it before any request (exit code 2). `--schema`, `--links` and
+  `--images` still need a key.
 
 ## 0.12.0 - 2026-11-30
 

@@ -25,8 +25,7 @@ irm https://github.com/keenableai/keenable-cli/releases/latest/download/keenable
 ## API key
 
 Search and fetch work without a key, on a free tier with per-IP rate limits.
-A key raises the limits and unlocks multi-URL fetch, `--schema`, `--links`, `--images`
-and monitors.
+A key raises the limits and unlocks `--schema`, `--links`, `--images` and monitors.
 
 - If `KEENABLE_API_KEY` is set, the CLI uses it. Nothing else is needed.
 - To log in without blocking on a browser, use the two-step flow. Step 1 prints one line

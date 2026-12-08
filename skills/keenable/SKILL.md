@@ -38,7 +38,7 @@ YAML (or JSON) on stdout too, with a one-line `error: …` summary on stderr.
 
 ## Keys and cost
 
-- Without an API key, search and one-URL fetch use the free tier, rate limited per IP.
+- Without an API key, search and fetch (up to 20 URLs) use the free tier, rate limited per IP.
 - With a key (from `keenable login` or `KEENABLE_API_KEY`), each search and each fetched
   URL is billed to the account. The `usage` block in each response shows the balance.
   Before you start a large batch of calls, tell the user how many you plan.

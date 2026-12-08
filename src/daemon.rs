@@ -46,7 +46,8 @@ impl DaemonRequest {
         base: &str,
         authenticated: bool,
     ) -> Option<reqwest::RequestBuilder> {
-        let path = if authenticated {
+        // A keyless request stays on the free route whatever the client.
+        let path = if authenticated && !self.keyless {
             "/v1/fetch"
         } else {
             "/v1/fetch/public"

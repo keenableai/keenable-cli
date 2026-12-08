@@ -72,8 +72,8 @@ keenable fetch https://example.com/docs --links 50 --fields url,links
 ## Cost and errors
 
 - Without a key, fetch takes up to 20 URLs with `--max-chars`, `--prompt` and
-  `--max-age-hours`. Over 10 URLs it sends one call per 10, and each call counts toward the
-  free tier's rate limit.
+  `--max-age-hours`. Over 10 URLs it sends one call per 10. Each URL counts as one request
+  toward the free tier's rate limits, so 20 URLs use 20.
 - With a key, each URL is billed as one fetch, and the call counts as one request toward
   the rate limit. A failed keyed fetch is not resent automatically, because it may already
   have been billed. Before you fetch a large batch, tell the user how many pages you plan.
