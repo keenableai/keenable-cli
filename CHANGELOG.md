@@ -10,6 +10,13 @@ that heading into the version number.
 
 ## Unreleased
 
+- Error objects (YAML and `--json`) of `search`, `fetch`, `monitors` and the agent
+  login steps end with `status`, the HTTP status code of the failed request. A network
+  error has no `status`. New keys go after the existing ones, so scripts that read the
+  other keys are unaffected.
+- An error response whose body names no error, such as a proxy's or gateway's HTML
+  page, now reads `Request failed (HTTP 502 Bad Gateway)` instead of `Request failed`.
+
 ## 0.12.0 - 2026-11-30
 
 - **Agent skills**, built on the skills @elliottwaves-20 proposed in #147

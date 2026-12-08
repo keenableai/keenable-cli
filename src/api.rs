@@ -260,6 +260,11 @@ impl ApiError {
         if let Some(url) = self.billing_url(authenticated) {
             val["billing_url"] = Value::String(url);
         }
+        // The HTTP status, last: absent without an HTTP answer (a network or
+        // local error).
+        if self.status != 0 {
+            val["status"] = Value::Number(self.status.into());
+        }
         val
     }
 
@@ -803,6 +808,15 @@ fn request_id(resp: &reqwest::Response) -> Option<String> {
 /// v1 fields and retry time, plus `X-Request-Id` (`request_id`) and, on a
 /// 429, `X-RateLimit-Reset`. Also returns the body when it was JSON, for
 /// callers that read more of it.
+/// `Request failed (HTTP 502 Bad Gateway)`: the error of a response whose
+/// body names none.
+pub fn request_failed(status: reqwest::StatusCode) -> String {
+    match status.canonical_reason() {
+        Some(reason) => format!("Request failed (HTTP {} {reason})", status.as_u16()),
+        None => format!("Request failed (HTTP {})", status.as_u16()),
+    }
+}
+
 pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>, String) {
     let status = resp.status();
     let request_id = request_id(&resp);
@@ -831,8 +845,10 @@ pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>
     let error = body_json
         .as_ref()
         .and_then(|v| v["error"].as_str())
-        .unwrap_or("Request failed")
-        .to_string();
+        .map(str::to_string)
+        // Without an `error` in the body (a proxy's or gateway's HTML page,
+        // an empty body), the status is all there is to go on: name it.
+        .unwrap_or_else(|| request_failed(status));
 
     let message = body_json
         .as_ref()
@@ -1468,6 +1484,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_body_without_an_error_names_the_status() {
+        use reqwest::StatusCode;
+        assert_eq!(
+            request_failed(StatusCode::INTERNAL_SERVER_ERROR),
+            "Request failed (HTTP 500 Internal Server Error)"
+        );
+        assert_eq!(
+            request_failed(StatusCode::from_u16(599).unwrap()),
+            "Request failed (HTTP 599)"
+        );
+    }
+
+    #[test]
     fn machine_value_appends_hint_then_billing_url() {
         let mut e = err(402, "Insufficient credits");
         e.error_type = Some("billing_error".into());
@@ -1489,7 +1518,8 @@ pub(crate) mod tests {
                 "docs_url",
                 "request_id",
                 "hint",
-                "billing_url"
+                "billing_url",
+                "status"
             ]
         );
         assert_eq!(v["billing_url"], CONSOLE_URL);
@@ -1509,16 +1539,25 @@ pub(crate) mod tests {
                 "rate_limit_reset",
                 "request_id",
                 "hint",
-                "billing_url"
+                "billing_url",
+                "status"
             ]
         );
         // Keyed: the same object minus billing_url.
         let v = e.to_machine_value(true);
         assert!(v.get("billing_url").is_none(), "{v}");
         assert!(v.get("hint").is_some(), "{v}");
-        // No hint and no billing_url: just to_yaml_value.
+        // No hint and no billing_url: to_yaml_value plus the status.
         let e = err(500, "boom");
-        assert_eq!(e.to_machine_value(false), e.to_yaml_value());
+        let mut expected = e.to_yaml_value();
+        expected["status"] = 500.into();
+        assert_eq!(e.to_machine_value(false), expected);
+        // No status without an HTTP answer.
+        let transport = ApiError {
+            transport: true,
+            ..Default::default()
+        };
+        assert!(transport.to_machine_value(false).get("status").is_none());
     }
 
     #[test]
