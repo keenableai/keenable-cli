@@ -1328,16 +1328,21 @@ async fn keyless_fetch(urls: &[String], options: &FetchOptions, output: Output) 
             std::process::exit(EXIT_INVALID_ARGUMENTS);
         }
     }
-    if let Err(e) = net::check_cert_file() {
-        handle_api_error((ApiError::from(e), false), output);
-    }
     let client = match bare_client() {
         Ok(client) => client,
         Err(e) => handle_api_error((ApiError::from(e), false), output),
     };
     let mut results = Vec::with_capacity(urls.len());
     for chunk in urls.chunks(KEYLESS_URLS_PER_CALL) {
-        let mut data = match send_direct(&client, &options.keyless_request(chunk), false).await {
+        let req = options.keyless_request(chunk);
+        // A keyless call is free, so a transport failure gets one more
+        // attempt, as the daemon path gives it. Not a timeout (it would
+        // double a long wait), and never an HTTP error such as a 429.
+        let sent = match send_direct(&client, &req, false).await {
+            Err(e) if e.transport && !e.timeout => send_direct(&client, &req, false).await,
+            sent => sent,
+        };
+        let mut data = match sent {
             Ok(data) => data,
             Err(e) => handle_api_error((*e, false), output),
         };

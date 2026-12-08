@@ -76,6 +76,43 @@ async fn serve(stream: TcpStream, seen: Log) -> std::io::Result<()> {
     // A keyless call naming `https://limited.example/` is refused with a
     // 429; one naming `https://short.example/` gets a result too few.
     let limited = urls.contains(&"https://limited.example/");
+    // `https://login.example/?home=<dir>&base=<base>` stands for a login that
+    // lands while this call is in flight: a key for <base> is saved under
+    // <dir> before the answer goes out.
+    if let Some(query) = urls
+        .iter()
+        .find_map(|u| u.strip_prefix("https://login.example/?"))
+    {
+        let param = |name: &str| {
+            query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix(&format!("{name}=")))
+                .unwrap_or_default()
+                .to_string()
+        };
+        let dir = PathBuf::from(param("home")).join(".keenable");
+        std::fs::create_dir_all(&dir)?;
+        let config = serde_json::json!({"api_keys": {param("base"): "keen_logged_in"}});
+        std::fs::write(dir.join("config.json"), config.to_string())?;
+    }
+    // A call naming `https://drop.example/` loses its first connection
+    // without an answer; the next one is answered.
+    if urls.contains(&"https://drop.example/") {
+        let dropped_before = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.body["urls"].to_string().contains("drop.example"));
+        if !dropped_before {
+            seen.lock().unwrap().push(Seen {
+                method,
+                path,
+                api_key,
+                body,
+            });
+            return Ok(()); // Closed with no answer.
+        }
+    }
     let short = urls.contains(&"https://short.example/");
     let payload = if fails {
         r#"{"results":[{"url":"https://example.org/","title":"stub"},{"url":"https://fail.example/","error":{"status":404,"error":"Target failed","type":"target_error","code":"target_http_error","message":"The site answered 404 for /private-detail"}}]}"#.to_string()
@@ -603,6 +640,50 @@ async fn a_split_keyless_fetch_fails_on_a_refused_or_short_call_and_a_duplicate(
 
     let seen = log.lock().unwrap().clone();
     assert_eq!(seen.len(), 4, "{seen:?}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn a_login_during_a_keyless_batch_leaves_the_rest_of_it_keyless() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("keyless-login-midway");
+    let base = format!("http://127.0.0.1:{port}");
+    let login = format!("https://login.example/?home={}&base={base}", home.display());
+    let mut args = vec!["fetch".to_string(), login];
+    args.extend((0..10).map(|i| format!("https://{i}.example")));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // No -v: the path a user takes.
+    let out = keenable(&home, &base, &args).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        home.join(".keenable/config.json").exists(),
+        "the stub saved a key"
+    );
+
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    for request in &seen {
+        assert_eq!(request.path, "/v1/fetch/public");
+        assert_eq!(request.api_key, None);
+    }
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn a_keyless_call_whose_connection_drops_is_sent_once_more() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("keyless-drop");
+    let base = format!("http://127.0.0.1:{port}");
+    let out = keenable(
+        &home,
+        &base,
+        &["fetch", "https://drop.example/", "https://a.example/"],
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].body, seen[1].body);
     std::fs::remove_dir_all(&home).ok();
 }
 
