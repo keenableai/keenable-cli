@@ -804,10 +804,6 @@ fn request_id(resp: &reqwest::Response) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The error a non-2xx response carries: the body's `error`, `message`,
-/// v1 fields and retry time, plus `X-Request-Id` (`request_id`) and, on a
-/// 429, `X-RateLimit-Reset`. Also returns the body when it was JSON, for
-/// callers that read more of it.
 /// `Request failed (HTTP 502 Bad Gateway)`: the error of a response whose
 /// body names none.
 pub fn request_failed(status: reqwest::StatusCode) -> String {
@@ -817,6 +813,10 @@ pub fn request_failed(status: reqwest::StatusCode) -> String {
     }
 }
 
+/// The error a non-2xx response carries: the body's `error`, `message`,
+/// v1 fields and retry time, plus `X-Request-Id` (`request_id`) and, on a
+/// 429, `X-RateLimit-Reset`. Also returns the body when it was JSON, for
+/// callers that read more of it.
 pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>, String) {
     let status = resp.status();
     let request_id = request_id(&resp);

@@ -25,8 +25,10 @@ OFFLINE_KEY = "keen_offline_stub"
 class _Stub(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, status: int, headers: dict, body: dict):
-        self.reply = (status, headers, json.dumps(body).encode())
+    def __init__(self, status: int, headers: dict, body: dict | bytes):
+        # Bytes are sent as they are (a gateway's page); anything else as JSON.
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.reply = (status, headers, raw)
         super().__init__(("127.0.0.1", 0), _Handler)
 
 
@@ -58,7 +60,7 @@ def stub(short_home):
     # `-p` runs start a version check; the seeded cache answers it.
     seed_update_cache(short_home)
 
-    def start(status: int, body: dict, headers: dict | None = None):
+    def start(status: int, body: dict | bytes, headers: dict | None = None):
         server = _Stub(status, headers or {}, body)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
@@ -165,10 +167,16 @@ def test_out_of_credits_has_billing_url(stub):
     assert f"Add credits: {CONSOLE_URL}" in res.err, res.err
 
 
-def test_an_error_body_without_an_error_names_the_status(stub):
-    # A gateway's answer with no `error` in its body: the status is all the
-    # CLI has, so the error names it, and `status` is in the error object.
-    run = stub(502, {})
+@pytest.mark.parametrize("body,headers", [
+    (b"", {}),
+    (b"<html><body>502 Bad Gateway</body></html>", {"Content-Type": "text/html"}),
+    ({}, {}),
+], ids=["empty", "html", "json-without-error"])
+def test_an_error_body_without_an_error_names_the_status(stub, body, headers):
+    # A gateway's answer with no `error` in its body (none, an HTML page, or
+    # JSON without the key): the status is all the CLI has, so the error
+    # names it, and `status` is in the error object.
+    run = stub(502, body, headers)
     res = run("search", "q")
     assert res.code == 9, res.err
     data = res.yaml()

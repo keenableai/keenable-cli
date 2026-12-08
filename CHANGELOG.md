@@ -14,8 +14,10 @@ that heading into the version number.
   login steps end with `status`, the HTTP status code of the failed request. A network
   error has no `status`. New keys go after the existing ones, so scripts that read the
   other keys are unaffected.
-- An error response whose body names no error, such as a proxy's or gateway's HTML
-  page, now reads `Request failed (HTTP 502 Bad Gateway)` instead of `Request failed`.
+- **Breaking:** an error response whose body names no error, such as a proxy's or
+  gateway's HTML page, now reads `Request failed (HTTP 502 Bad Gateway)` instead of
+  `Request failed` in `error`. A script that matched the exact text should check the
+  exit code (9 for a server error) or the new `status` instead.
 
 ## 0.12.0 - 2026-11-30
 
