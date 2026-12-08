@@ -10,6 +10,7 @@ use crate::daemon::{self, DaemonRequest};
 use crate::filter::Shape;
 use crate::net;
 use crate::output::{Output, print_machine, print_result};
+use crate::retry;
 use crate::ui;
 
 pub struct SearchFilters {
@@ -409,23 +410,26 @@ fn dates_line(item: &Value) -> Option<String> {
     (!dates.is_empty()).then(|| dates.join("  "))
 }
 
-/// A failed daemon round-trip that a direct request should retry: the
-/// daemon's network state (OS trust store, system proxy) may be stale, so a
-/// transport failure gets one fresh attempt. Timeouts are not retried — that
-/// would double an already long wait. A response without structured data
-/// comes from an older daemon or a malformed request; retry those too.
-fn retry_directly(req: &DaemonRequest, resp: &daemon::DaemonResponse) -> bool {
-    match &resp.data {
-        None => true,
-        Some(d) => d["transport"] == true && d["timeout"] != true && !bills_every_page(req),
-    }
+/// What a failed daemon answer means for the next attempt.
+#[derive(Debug, PartialEq)]
+enum DaemonFailure {
+    /// No structured error: an older daemon or a malformed request. Not an
+    /// answer from the API, so the same attempt goes direct.
+    Unreadable,
+    /// The daemon's request failed before an HTTP answer. Its network state
+    /// (OS trust store, system proxy) may be stale: stop it, and send any
+    /// retry directly.
+    Transport,
+    /// An answer from the API.
+    Api,
 }
 
-/// A keyed POST /v1/fetch bills each of its up to 20 pages. A transport error
-/// can come after the API read and billed them, so it is never resent.
-/// The keyless POST is free and may be.
-fn bills_every_page(req: &DaemonRequest) -> bool {
-    req.command == "fetch" && req.body.is_some() && !req.keyless
+fn daemon_failure(resp: &daemon::DaemonResponse) -> DaemonFailure {
+    match &resp.data {
+        None => DaemonFailure::Unreadable,
+        Some(d) if d["transport"] == true => DaemonFailure::Transport,
+        Some(_) => DaemonFailure::Api,
+    }
 }
 
 /// A failed request, with whether it was sent with an API key. Captured at
@@ -434,10 +438,32 @@ fn bills_every_page(req: &DaemonRequest) -> bool {
 /// only built on the error path, and keeps `Result` small as ApiError grows.
 type Failure = Box<(ApiError, bool)>;
 
-/// Execute a request. When an API key override is provided, or with
-/// --verbose (so the network details shown are this process's own), go
-/// direct (skip daemon). Otherwise try daemon first, fall back to direct HTTP.
-async fn execute(req: &DaemonRequest, api_key_override: Option<&str>) -> Result<Value, Failure> {
+/// The `retrying` notice on stderr before each retry: `warning: HTTP 503,
+/// retrying in 1s (attempt 2 of 3)`, a `ui::warning` with `-p`.
+pub(crate) fn retry_notice(output: Output) -> impl FnMut(&ApiError, std::time::Duration, u32, u32) {
+    move |err, wait, next, total| {
+        let text = format!(
+            "{}, retrying in {} (attempt {next} of {total})",
+            retry::failure_label(err),
+            retry::wait_label(wait)
+        );
+        if output.is_human() {
+            ui::warning(&text);
+        } else {
+            ui::warning_line(&text);
+        }
+    }
+}
+
+/// Execute a request, retried as `--retries` allows (see `retry`). When an
+/// API key override is provided, or with --verbose (so the network details
+/// shown are this process's own), go direct (skip daemon). Otherwise try
+/// the daemon first, falling back to direct HTTP.
+async fn execute(
+    req: &DaemonRequest,
+    api_key_override: Option<&str>,
+    output: Output,
+) -> Result<Value, Failure> {
     if api_key_override.is_none() {
         // Without a key override the stored key (and the daemon) live under
         // the home directory; report a missing one in the command's own
@@ -450,30 +476,44 @@ async fn execute(req: &DaemonRequest, api_key_override: Option<&str>) -> Result<
             return Err(Box::new((stored_key_not_used(&saved_for), false)));
         }
     }
-    let use_daemon = api_key_override.is_none() && !net::verbose();
     // A bad SSL_CERT_FILE must surface as a clear error, not as a daemon
     // that fails to start. Its hint doesn't depend on the auth state.
     net::check_cert_file().map_err(|e| Box::new((ApiError::from(e), false)))?;
-    if use_daemon && daemon::ensure_daemon().is_ok() {
+    let req = DaemonRequest {
+        timeout_secs: Some(retry::timeout().as_secs()),
+        ..req.clone()
+    };
+    let direct = std::cell::Cell::new(api_key_override.is_some() || net::verbose());
+    retry::run(
+        retry::retries(),
+        |_| attempt(&req, api_key_override, &direct),
+        |failure: &mut Failure| &mut failure.0,
+        retry_notice(output),
+    )
+    .await
+}
+
+/// One attempt: through the daemon unless `direct`, else (or when the
+/// daemon is unavailable) direct HTTP.
+async fn attempt(
+    req: &DaemonRequest,
+    api_key_override: Option<&str>,
+    direct: &std::cell::Cell<bool>,
+) -> Result<Value, Failure> {
+    if !direct.get() && daemon::ensure_daemon().is_ok() {
         match daemon::daemon_request(req).await {
             Ok(resp) if resp.ok => return Ok(resp.data.unwrap_or(Value::Null)),
-            // Every command is a read, so a daemon failure is safe to retry
-            // directly, whether it happened before or after the request may
-            // have reached the API. The exception is a keyed fetch, which
-            // bills every page: see `bills_every_page`. Stop the daemon so the
-            // next command gets one with fresh network state.
-            Ok(resp) if retry_directly(req, &resp) => daemon::kill_daemon(),
-            Ok(resp)
-                if bills_every_page(req)
-                    && resp
-                        .data
-                        .as_ref()
-                        .is_some_and(|d| d["transport"] == true && d["timeout"] != true) =>
-            {
-                daemon::kill_daemon();
-                return Err(daemon_response_to_api_error(resp));
-            }
-            Ok(resp) => return Err(daemon_response_to_api_error(resp)),
+            Ok(resp) => match daemon_failure(&resp) {
+                DaemonFailure::Unreadable => daemon::kill_daemon(),
+                DaemonFailure::Transport => {
+                    // The next command gets a daemon with fresh network
+                    // state; a retry of this one goes direct.
+                    daemon::kill_daemon();
+                    direct.set(true);
+                    return Err(daemon_response_to_api_error(resp));
+                }
+                DaemonFailure::Api => return Err(daemon_response_to_api_error(resp)),
+            },
             Err(_) => {} // Fall through to direct
         }
     }
@@ -532,9 +572,12 @@ async fn send_direct(
     match req.command.as_str() {
         "search" => {
             let body = req.body.as_ref().ok_or_else(|| missing("body"))?;
-            let resp = client
-                .post(endpoint("/v1/search", authenticated))
-                .json(body)
+            let resp = req
+                .with_timeout(
+                    client
+                        .post(endpoint("/v1/search", authenticated))
+                        .json(body),
+                )
                 .send()
                 .await
                 .map_err(send_err)?;
@@ -736,6 +779,9 @@ fn report_api_error(err: &ApiError, authenticated: bool, output: Output) {
 /// request id.
 pub(crate) fn print_error_hints(err: &ApiError, authenticated: bool) {
     err.print_cause();
+    if err.attempts > 1 {
+        ui::hint(&format!("Failed {} attempts (--retries).", err.attempts));
+    }
     if let Some(hint) = err.hint(authenticated) {
         let hint = ui::printable(&hint);
         ui::hint(&hint.replace("`keenable login`", &format!("{}", "keenable login".cyan())));
@@ -870,7 +916,7 @@ pub async fn search(
 
     let api_key = key_override_or_exit(api_key, output);
     let api_key = api_key.as_deref();
-    match execute(&req, api_key).await {
+    match execute(&req, api_key, output).await {
         Ok(mut data) => {
             fold_description_into_snippet(&mut data);
             if output.is_human() {
@@ -931,6 +977,8 @@ pub async fn search(
 }
 
 pub const MAX_FETCH_URLS: usize = 20;
+/// URLs one keyless fetch (POST /v1/fetch/public) takes; more need a key.
+pub const MAX_KEYLESS_FETCH_URLS: usize = 10;
 
 /// clap value parser for the search query: one that is empty after
 /// trimming is a usage error (exit 2) instead of a round trip to the API.
@@ -1090,8 +1138,8 @@ impl FetchOptions {
     /// What this call asks for that the keyless route does not take.
     fn needs_key(&self, urls: &[String]) -> Vec<&'static str> {
         let mut needs = Vec::new();
-        if urls.len() > 1 {
-            needs.push("more than one URL");
+        if urls.len() > MAX_KEYLESS_FETCH_URLS {
+            needs.push("more than 10 URLs");
         }
         if self.schema.is_some() {
             needs.push("--schema");
@@ -1105,8 +1153,8 @@ impl FetchOptions {
         needs
     }
 
-    fn keyless_request(self, url: &str) -> DaemonRequest {
-        let body = self.post_body(&[url.to_string()]);
+    fn keyless_request(self, urls: &[String]) -> DaemonRequest {
+        let body = self.post_body(urls);
         DaemonRequest {
             command: "fetch".to_string(),
             body: Some(body),
@@ -1131,7 +1179,7 @@ fn key_required(needs: &[&str]) -> ApiError {
         error: "API key required".into(),
         message: Some(format!("Not available without a key: {}.", needs.join(", "))),
         transport_hint: Some(
-            "Log in with `keenable login`, or pass --api-key. Without a key, fetch takes one URL with --max-chars, --prompt and --max-age-hours."
+            "Log in with `keenable login`, or pass --api-key. Without a key, fetch takes up to 10 URLs with --max-chars, --prompt and --max-age-hours."
                 .into(),
         ),
         ..Default::default()
@@ -1322,37 +1370,18 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
             report_api_error(&key_required(&needs), false, output);
             std::process::exit(EXIT_INVALID_ARGUMENTS);
         }
-        let Some(url) = urls.first() else {
-            return;
-        };
-        let mut data = match execute(&options.keyless_request(url), api_key).await {
-            Ok(data) => data,
-            Err(e) => handle_api_error(*e, output),
-        };
-        let Some(page) = data
-            .get_mut("results")
-            .and_then(Value::as_array_mut)
-            .and_then(|r| r.first_mut())
-        else {
-            handle_api_error((missing_results(), false), output);
-        };
-        if is_page_error(page) {
-            handle_api_error((page_error(page), false), output);
-        }
-        if !page.is_object() {
-            handle_api_error((not_a_page(), false), output);
-        }
-        normalize_page(page);
-        print_single_page(page, output);
-        return;
     }
-
-    let mut data = match execute(&options.keyed_request(urls), api_key).await {
+    let request = if keyed {
+        options.keyed_request(urls)
+    } else {
+        options.keyless_request(urls)
+    };
+    let mut data = match execute(&request, api_key, output).await {
         Ok(data) => data,
         Err(e) => handle_api_error(*e, output),
     };
     let Some(results) = data.get_mut("results").and_then(Value::as_array_mut) else {
-        handle_api_error((missing_results(), true), output);
+        handle_api_error((missing_results(), keyed), output);
     };
     for entry in results.iter_mut().filter(|e| !is_page_error(e)) {
         normalize_page(entry);
@@ -1361,10 +1390,10 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
 
     if let [only] = results {
         if is_page_error(only) {
-            handle_api_error((page_error(only), true), output);
+            handle_api_error((page_error(only), keyed), output);
         }
         let Some(page) = single_page_with_call_usage(data) else {
-            handle_api_error((not_a_page(), true), output);
+            handle_api_error((not_a_page(), keyed), output);
         };
         print_single_page(&page, output);
         return;
@@ -1391,7 +1420,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
                 outln!("   {url}: failed ({})", ui::one_line(what));
                 outln!();
                 ui::error(&format!("{url}: {}", err.display()));
-                if let Some(hint) = err.hint(true) {
+                if let Some(hint) = err.hint(keyed) {
                     ui::hint(&ui::printable(&hint));
                 }
                 eprintln!();
@@ -1815,50 +1844,24 @@ mod tests {
     }
 
     #[test]
-    fn daemon_transport_failures_retry_directly_except_timeouts() {
-        let search = DaemonRequest {
-            command: "search".into(),
-            body: Some(json!({"query": "q"})),
-            ..Default::default()
-        };
-        assert!(retry_directly(
-            &search,
-            &daemon_err(Some(
-                json!({"error": "Request failed", "status": 0, "transport": true, "timeout": false})
-            ))
-        ));
-        assert!(!retry_directly(
-            &search,
-            &daemon_err(Some(
-                json!({"error": "Request failed", "status": 0, "transport": true, "timeout": true})
-            ))
-        ));
-        // API errors are answers, not network trouble.
-        assert!(!retry_directly(
-            &search,
-            &daemon_err(Some(json!({"error": "Too many requests", "status": 429})))
-        ));
-        // Older daemons sent transport errors as a bare string.
-        assert!(retry_directly(&search, &daemon_err(None)));
-    }
-
-    #[test]
-    fn keyed_fetch_is_not_resent_after_a_transport_error() {
-        let keyed = FetchOptions::default().keyed_request(&["https://a.example/".into()]);
-        let transport = || {
+    fn daemon_failures_are_told_apart() {
+        let transport = |timeout: bool| {
             daemon_err(Some(
-                json!({"error": "Request failed", "status": 0, "transport": true, "timeout": false}),
+                json!({"error": "Request failed", "status": 0, "transport": true, "timeout": timeout}),
             ))
         };
-        assert!(!retry_directly(&keyed, &transport()));
-        let keyless = DaemonRequest {
-            command: "fetch".into(),
-            body: Some(json!({"urls": ["https://a.example/"]})),
-            keyless: true,
-            ..Default::default()
-        };
-        assert!(retry_directly(&keyless, &transport()));
-        assert!(retry_directly(&keyed, &daemon_err(None)));
+        // Transport failures, timeouts included, are retried (directly).
+        assert_eq!(daemon_failure(&transport(false)), DaemonFailure::Transport);
+        assert_eq!(daemon_failure(&transport(true)), DaemonFailure::Transport);
+        // API errors are answers, not network trouble.
+        assert_eq!(
+            daemon_failure(&daemon_err(Some(
+                json!({"error": "Too many requests", "status": 429})
+            ))),
+            DaemonFailure::Api
+        );
+        // Older daemons sent transport errors as a bare string.
+        assert_eq!(daemon_failure(&daemon_err(None)), DaemonFailure::Unreadable);
     }
 
     #[test]
@@ -2446,7 +2449,7 @@ mod tests {
     }
 
     #[test]
-    fn keyless_fetch_needs_one_url_and_free_options() {
+    fn keyless_fetch_takes_up_to_10_urls_and_free_options() {
         let plain = FetchOptions {
             max_chars: Some(10),
             prompt: Some("p".into()),
@@ -2455,7 +2458,11 @@ mod tests {
             ..Default::default()
         };
         assert!(plain.needs_key(&urls(1)).is_empty());
-        assert_eq!(plain.needs_key(&urls(2)), ["more than one URL"]);
+        assert!(plain.needs_key(&urls(MAX_KEYLESS_FETCH_URLS)).is_empty());
+        assert_eq!(
+            plain.needs_key(&urls(MAX_KEYLESS_FETCH_URLS + 1)),
+            ["more than 10 URLs"]
+        );
 
         for hours in [-1.0, 0.5, 24.0, 720.0] {
             let aged = FetchOptions {
@@ -2487,7 +2494,7 @@ mod tests {
             session_id: Some("s".into()),
             ..Default::default()
         }
-        .keyless_request("https://example.com");
+        .keyless_request(&["https://example.com".to_string()]);
         assert!(req.keyless);
         assert_eq!(req.session_id.as_deref(), Some("s"));
         assert_eq!(
@@ -2502,21 +2509,21 @@ mod tests {
             max_age_hours: Some(-1.0),
             ..Default::default()
         }
-        .keyless_request("https://example.com");
+        .keyless_request(&["https://example.com".to_string()]);
         assert_eq!(
             stored.body.unwrap(),
             json!({"urls": ["https://example.com"], "retrieval": {"max_age_hours": -1}})
         );
-        let bare = FetchOptions::default().keyless_request("https://example.com");
+        let bare = FetchOptions::default().keyless_request(&["https://example.com".to_string()]);
         assert_eq!(bare.body.unwrap(), json!({"urls": ["https://example.com"]}));
     }
 
     #[test]
     fn key_required_names_what_needs_a_key() {
-        let err = key_required(&["more than one URL", "--schema"]);
+        let err = key_required(&["more than 10 URLs", "--schema"]);
         assert_eq!(
             err.display(),
-            "API key required: Not available without a key: more than one URL, --schema."
+            "API key required: Not available without a key: more than 10 URLs, --schema."
         );
         assert!(err.hint(false).unwrap().contains("--api-key"));
     }

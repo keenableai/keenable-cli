@@ -272,7 +272,7 @@ keenable fetch https://example.com --max-chars 200000   # Raise the 50000-char c
 keenable fetch https://example.com --session-id agent-run-42   # Group with related calls in a session
 ```
 
-With a key (`keenable login`, `--api-key` or `KEENABLE_API_KEY`), fetch sends one `POST /v1/fetch` for all URLs. The call counts as one request toward the rate limit, and each page is billed at the fetch price. Without a key, fetch sends one `POST /v1/fetch/public` for one URL through the free tier and takes only `--max-chars`, `--prompt` and `--max-age-hours` (0.6.1 and older: only `--max-age-hours 0`); several URLs, `--schema`, `--links` or `--images` stop before any request with `API key required` and exit code 2.
+With a key (`keenable login`, `--api-key` or `KEENABLE_API_KEY`), fetch sends one `POST /v1/fetch` for all URLs. The call counts as one request toward the rate limit, and each page is billed at the fetch price. Without a key, fetch sends one `POST /v1/fetch/public` for up to 10 URLs through the free tier (0.12.0 and older: one URL) and takes only `--max-chars`, `--prompt` and `--max-age-hours` (0.6.1 and older: only `--max-age-hours 0`); more than 10 URLs, `--schema`, `--links` or `--images` stop before any request with `API key required` and exit code 2.
 
 A `-` among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed, with blank lines and lines starting with `#` skipped (`keenable fetch https://a.com -` works). Each URL must be an absolute `http://` or `https://` URL (anything else, from argv or stdin, is a usage error, exit 2, before any request). `-` can appear once, and the total after reading stdin must still be 1 to 20 URLs; anything else, or `-` when stdin is a terminal, is a usage error (exit 2) before any request. Without a key, the one-URL rule applies to the total.
 
@@ -308,7 +308,9 @@ keenable monitors delete mon_123 --yes                                  # Delete
 On a failed `search`, `fetch` or `monitors` call, YAML mode prints the structured
 error on stdout (`error`, `type`, `code`, `message`, `fix`, `retry_after`, `hint`, ...)
 and a one-line summary on stderr; `--json` prints the same error object as one
-line of JSON. With `-p`, errors go only to stderr, and the results of a
+line of JSON. The object ends with the HTTP `status` (none for a network error)
+and, after retries, `attempts`. A response without an error body (a proxy's or
+gateway's page) reads `Request failed (HTTP 502 Bad Gateway)`. With `-p`, errors go only to stderr, and the results of a
 successful call go to stdout (the header, warnings and hints stay on stderr).
 
 A wait of a minute or more also reads as minutes and hours
@@ -348,6 +350,33 @@ YAML output includes the `usage` object as sent, and `-p` prints the balance
 exactly as sent, as `Balance left: $399.996 (https://keenable.ai/console)`.
 A fetch of several URLs reports one `usage` for the whole call. Older servers
 send `usage.credits_remaining` instead, which `-p` shows as `Credits left: N`.
+
+### Retries and timeouts
+
+`search` and `fetch` retry a failed attempt by themselves: a network error, a
+timeout, a `408`, a `429` or a `5xx`, and any error whose body says
+`retryable: true`. They wait for the API's `Retry-After` (or until
+`X-RateLimit-Reset`), else 0.5s, 1s, 2s, ... (at most 8s, with a little
+jitter). A server that asks for a wait over 60 seconds, such as a keyless
+hourly limit, is not retried: the error says how long to wait. Neither is an
+error whose body says `retryable: false`, a refused redirect or an untrusted
+certificate. Each retry prints one line on stderr:
+
+```text
+warning: HTTP 503, retrying in 1s (attempt 2 of 3)
+```
+
+```bash
+keenable search "query" --retries 4     # Up to 4 retries (default 2, at most 10)
+keenable search "query" --retries 0     # One attempt only
+keenable fetch https://example.com --timeout 20   # 20s per attempt (default 60, 1 to 3600)
+```
+
+`--timeout` is the time each attempt may take, the response included. With the
+defaults, a server that never answers takes up to 3 minutes before the command
+fails; set `--timeout` lower for a faster failure. With an API key, a retried
+fetch can bill its pages again: pass `--retries 0` when it must not repeat.
+`monitors` sends each call once, with a 60-second timeout.
 
 ### API endpoint
 

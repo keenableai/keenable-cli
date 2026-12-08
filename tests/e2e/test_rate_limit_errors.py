@@ -96,8 +96,10 @@ def test_keyless_429_wait_hint_and_billing_url(stub):
     assert data["retry_after"] == 622
     assert data["hint"] == hint
     assert data["billing_url"] == CONSOLE_URL
-    # Added after every existing key.
-    assert list(data)[-2:] == ["hint", "billing_url"]
+    # Added after every existing key; the status comes last. A 622s wait
+    # is over the retry limit, so there was one attempt.
+    assert list(data)[-3:] == ["hint", "billing_url", "status"]
+    assert "attempts" not in data
     assert res.err == (
         "error: Rate limit exceeded: Hourly limit for keyless requests reached. "
         "Retry after 10m 22s (622s)\n"
@@ -142,10 +144,23 @@ def test_keyed_429_has_no_billing_url(stub):
 
 def test_short_wait_keeps_the_exact_seconds(stub):
     run = stub(429, {"error": "Rate limit exceeded"}, {"Retry-After": "2"})
-    res = run("search", "q")
+    res = run("search", "q", "--retries", "0")
     assert res.code == 4, res.err
     assert res.yaml()["hint"].startswith("Retry after 2s, or run `keenable login`")
     assert res.err == "error: Rate limit exceeded. Retry after 2s\n"
+
+
+def test_a_short_429_is_retried_after_its_retry_after(stub):
+    run = stub(429, {"error": "Rate limit exceeded"}, {"Retry-After": "1"})
+    res = run("search", "q", "--retries", "1")
+    assert res.code == 4, res.err
+    data = res.yaml()
+    assert data["status"] == 429
+    assert data["attempts"] == 2
+    assert res.err == (
+        "warning: HTTP 429, retrying in 1s (attempt 2 of 2)\n"
+        "error: Rate limit exceeded. Retry after 1s\n"
+    )
 
 
 def test_out_of_credits_has_billing_url(stub):
@@ -157,7 +172,7 @@ def test_out_of_credits_has_billing_url(stub):
     assert res.code == 5, res.err
     data = res.yaml()
     assert data["billing_url"] == CONSOLE_URL
-    assert list(data)[-2:] == ["hint", "billing_url"]
+    assert list(data)[-3:] == ["hint", "billing_url", "status"]
     assert "Out of credits" in data["hint"]
 
     res = run("search", "q", "--api-key", OFFLINE_KEY, "-p")

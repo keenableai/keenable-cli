@@ -40,6 +40,7 @@ mod env;
 mod filter;
 mod net;
 mod output;
+mod retry;
 mod ui;
 mod update;
 
@@ -214,13 +215,13 @@ enum Commands {
 
     /// Search the web (outputs YAML by default, use -p for pretty output or --json for JSON)
     #[command(
-        after_help = "Works without login (free tier). Log in for higher rate limits.\n\nExamples:\n  keenable search \"rust async\"                                    YAML output (for agents)\n  keenable search \"rust async\" -p                                 Pretty output (for humans)\n  keenable search \"rust async\" --json                             Compact JSON output (for scripts)\n  echo \"rust async\" | keenable search -                          Read the query from stdin\n  keenable search \"rust async\" --fields title,url                 Only these keys of each result (JSON)\n  keenable search \"rust async\" --jq '.results[].url'              jq filter: one URL per line\n  keenable search \"rust async\" --fields title,url --jq '.results[] | \"\\(.title): \\(.url)\"'\n                                                                  Both: --fields first, then --jq\n  keenable search \"AI news\" --mode realtime                       Fastest response (default mode: pro)\n  keenable search \"AI news\" --site techcrunch.com                 Restrict to site\n  keenable search \"AI news\" --exclude-domain spam.com,ads.net     Never these domains (repeatable)\n  keenable search \"tax forms\" --exclude-domain .gov               Never any host under .gov\n  keenable search \"dodgers braves\" --published-after 2026-01-01   Date filter (YYYY-MM-DD)\n  keenable search \"AI news\" --acquired-after 7d                   Relative date (min, h, d, w, mo, y)\n  keenable search \"AI news\" --acquired-after 2026-01-15T10:30:00Z ISO 8601 datetime\n  keenable search \"rust async\" --snippet-max-length 2000          Longer snippets (180-10000)\n  keenable search \"rust async\" --max-results 25                   More results (1-50, default 10)\n  keenable search \"AI news\" --query-time 2026-01-01T00:00:00Z     Point-in-time search\n  keenable search \"rust async\" --session-id agent-run-42           Group related calls in a session\n  keenable search \"rust async\" --objective \"Find the tokio docs page on spawn_blocking\"   Say what the search is for (used in ranking)\n  keenable search \"query\" --moderation strict                     Remove unsafe results (moderate or strict)\n  KEENABLE_API_KEY=\"$KEY\" keenable search \"rust async\"          Use a specific API key (or --api-key)\n  keenable search \"rust async\" -p -v                              Show proxy, trusted CAs and full errors\n\nA query of \"-\" reads the query from stdin: all of it, trimmed, its lines joined by single spaces.\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n--fields a,b keeps only those keys in each result; other top-level keys stay. --jq EXPR runs a\njq filter over the JSON and prints each value on its own line, strings without quotes. Both imply\n--json; a field no result has is a warning on stderr. Errors print the JSON error, unfiltered.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
+        after_help = "Works without login (free tier). Log in for higher rate limits.\n\nExamples:\n  keenable search \"rust async\"                                    YAML output (for agents)\n  keenable search \"rust async\" -p                                 Pretty output (for humans)\n  keenable search \"rust async\" --json                             Compact JSON output (for scripts)\n  echo \"rust async\" | keenable search -                          Read the query from stdin\n  keenable search \"rust async\" --fields title,url                 Only these keys of each result (JSON)\n  keenable search \"rust async\" --jq '.results[].url'              jq filter: one URL per line\n  keenable search \"rust async\" --fields title,url --jq '.results[] | \"\\(.title): \\(.url)\"'\n                                                                  Both: --fields first, then --jq\n  keenable search \"AI news\" --mode realtime                       Fastest response (default mode: pro)\n  keenable search \"AI news\" --site techcrunch.com                 Restrict to site\n  keenable search \"AI news\" --exclude-domain spam.com,ads.net     Never these domains (repeatable)\n  keenable search \"tax forms\" --exclude-domain .gov               Never any host under .gov\n  keenable search \"dodgers braves\" --published-after 2026-01-01   Date filter (YYYY-MM-DD)\n  keenable search \"AI news\" --acquired-after 7d                   Relative date (min, h, d, w, mo, y)\n  keenable search \"AI news\" --acquired-after 2026-01-15T10:30:00Z ISO 8601 datetime\n  keenable search \"rust async\" --snippet-max-length 2000          Longer snippets (180-10000)\n  keenable search \"rust async\" --max-results 25                   More results (1-50, default 10)\n  keenable search \"AI news\" --query-time 2026-01-01T00:00:00Z     Point-in-time search\n  keenable search \"rust async\" --session-id agent-run-42           Group related calls in a session\n  keenable search \"rust async\" --objective \"Find the tokio docs page on spawn_blocking\"   Say what the search is for (used in ranking)\n  keenable search \"query\" --moderation strict                     Remove unsafe results (moderate or strict)\n  KEENABLE_API_KEY=\"$KEY\" keenable search \"rust async\"          Use a specific API key (or --api-key)\n  keenable search \"rust async\" -p -v                              Show proxy, trusted CAs and full errors\n  keenable search \"rust async\" --timeout 10 --retries 3           10s per attempt, up to 3 retries\n\nA query of \"-\" reads the query from stdin: all of it, trimmed, its lines joined by single spaces.\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n--fields a,b keeps only those keys in each result; other top-level keys stay. --jq EXPR runs a\njq filter over the JSON and prints each value on its own line, strings without quotes. Both imply\n--json; a field no result has is a warning on stderr. Errors print the JSON error, unfiltered.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nRetries: a network error, a timeout, a 408, a 429 or a 5xx is retried (2 times by default,\n--retries N), after the server's Retry-After or a short backoff; a wait over 60s is not retried.\nEach retry prints a warning on stderr. --timeout SECS caps each attempt (default 60).\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
     Search(Box<SearchArgs>),
 
     /// Fetch pages as markdown (outputs YAML by default, use -p for pretty output or --json for JSON)
     #[command(
-        after_help = "Without a key, fetch takes one URL with --max-chars, --prompt and --max-age-hours (free tier).\nSeveral URLs, --schema, --links and --images need an API key (keenable login).\nWith a key, each URL is billed as one fetch; the call counts as one request toward the rate limit.\n\nExamples:\n  keenable fetch https://example.com                         YAML output\n  keenable fetch https://example.com -p                      Pretty output\n  keenable fetch https://example.com --json                  Compact JSON output\n  keenable fetch https://example.com --fields url,title      Only these keys of the page (JSON)\n  keenable fetch https://example.com --jq .content           The page text alone, as plain text\n  keenable fetch https://a.com https://b.com --fields url,title\n                                                             Each page's keys; a failed entry prints whole\n  keenable fetch https://a.com https://b.com                 Several pages in one call (up to 20)\n  printf \"https://a.com\\nhttps://b.com\\n\" | keenable fetch -   URLs from stdin, one per line\n  cat urls.txt | keenable fetch - -p                         Same (blank lines and # comments skipped)\n  keenable fetch https://example.com --max-age-hours 0       Read the live page\n  keenable fetch https://example.com --max-age-hours 24      Re-read the page if the stored copy is older\n  keenable fetch https://example.com --max-age-hours -1      Stored copy only, never the live page\n  keenable fetch https://example.com --prompt \"List all pricing tiers\"     Extract with an LLM\n  keenable fetch https://example.com --schema @plans.json    Typed answer in `structured` (JSON or @file)\n  keenable fetch https://example.com --links 50 --images 5   Links and images found on the page\n  keenable fetch https://example.com --max-chars 200000      Raise the 50000-char content cap\n  keenable fetch https://example.com --session-id agent-run-42   Group with related calls in a session\n  KEENABLE_API_KEY=\"$KEY\" keenable fetch https://example.com   Use a specific API key (or --api-key)\n  keenable fetch https://example.com -p -v                   Show proxy, trusted CAs and full errors\n\nWith several URLs, YAML prints `results`: one page or `{url, error}` per URL, in order. The command\nfails only when the call fails or every URL failed (exit code of the most common error).\nA \"-\" among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed,\nblank lines and lines starting with # skipped. The total is still 1 to 20.\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n--fields a,b keeps only those keys of the page (with several URLs: of each page in `results`;\na failed `{url, error}` entry is kept whole).\n--jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings without\nquotes. Both imply --json; a field no page has is a warning on stderr. Errors print the JSON\nerror, unfiltered.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
+        after_help = "Without a key, fetch takes up to 10 URLs with --max-chars, --prompt and --max-age-hours (free tier).\nMore URLs (up to 20), --schema, --links and --images need an API key (keenable login).\nWith a key, each URL is billed as one fetch; the call counts as one request toward the rate limit.\n\nExamples:\n  keenable fetch https://example.com                         YAML output\n  keenable fetch https://example.com -p                      Pretty output\n  keenable fetch https://example.com --json                  Compact JSON output\n  keenable fetch https://example.com --fields url,title      Only these keys of the page (JSON)\n  keenable fetch https://example.com --jq .content           The page text alone, as plain text\n  keenable fetch https://a.com https://b.com --fields url,title\n                                                             Each page's keys; a failed entry prints whole\n  keenable fetch https://a.com https://b.com                 Several pages in one call (up to 20)\n  printf \"https://a.com\\nhttps://b.com\\n\" | keenable fetch -   URLs from stdin, one per line\n  cat urls.txt | keenable fetch - -p                         Same (blank lines and # comments skipped)\n  keenable fetch https://example.com --max-age-hours 0       Read the live page\n  keenable fetch https://example.com --max-age-hours 24      Re-read the page if the stored copy is older\n  keenable fetch https://example.com --max-age-hours -1      Stored copy only, never the live page\n  keenable fetch https://example.com --prompt \"List all pricing tiers\"     Extract with an LLM\n  keenable fetch https://example.com --schema @plans.json    Typed answer in `structured` (JSON or @file)\n  keenable fetch https://example.com --links 50 --images 5   Links and images found on the page\n  keenable fetch https://example.com --max-chars 200000      Raise the 50000-char content cap\n  keenable fetch https://example.com --session-id agent-run-42   Group with related calls in a session\n  KEENABLE_API_KEY=\"$KEY\" keenable fetch https://example.com   Use a specific API key (or --api-key)\n  keenable fetch https://example.com -p -v                   Show proxy, trusted CAs and full errors\n  keenable fetch https://example.com --timeout 20 --retries 4   20s per attempt, up to 4 retries\n  keenable fetch https://a.com https://b.com --retries 0     Never resend (a keyed retry bills again)\n\nWith several URLs, YAML prints `results`: one page or `{url, error}` per URL, in order. The command\nfails only when the call fails or every URL failed (exit code of the most common error).\nA \"-\" among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed,\nblank lines and lines starting with # skipped. The total is still 1 to 20.\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n--fields a,b keeps only those keys of the page (with several URLs: of each page in `results`;\na failed `{url, error}` entry is kept whole).\n--jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings without\nquotes. Both imply --json; a field no page has is a warning on stderr. Errors print the JSON\nerror, unfiltered.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nRetries: a network error, a timeout, a 408, a 429 or a 5xx is retried (2 times by default,\n--retries N), after the server's Retry-After or a short backoff; a wait over 60s is not retried.\nEach retry prints a warning on stderr. --timeout SECS caps each attempt (default 60).\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
     Fetch(Box<FetchArgs>),
 
@@ -723,6 +724,9 @@ struct FetchArgs {
     #[command(flatten)]
     output: OutputArgs,
 
+    #[command(flatten)]
+    request: RequestArgs,
+
     /// API key (overrides stored key)
     #[arg(long = "api-key")]
     api_key: Option<String>,
@@ -791,6 +795,9 @@ struct SearchArgs {
 
     #[command(flatten)]
     output: OutputArgs,
+
+    #[command(flatten)]
+    request: RequestArgs,
 
     /// API key (overrides stored key)
     #[arg(long = "api-key")]
@@ -961,6 +968,28 @@ impl OutputArgs {
     /// The `--fields` / `--jq` to apply to a successful answer.
     fn selection(&self) -> filter::Selection {
         filter::Selection::new(self.fields.clone(), self.jq.clone())
+    }
+}
+
+/// `--timeout` / `--retries` of search and fetch, declared once and
+/// flattened into each, like `OutputArgs`. (Monitors: one attempt, 60s.)
+#[derive(clap::Args)]
+struct RequestArgs {
+    /// Seconds each attempt may take, response included, before it fails with a timeout (1 to 3600, default 60)
+    #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=3600))]
+    timeout: Option<u64>,
+
+    /// Retries after a failed attempt: network errors, timeouts, 408, 429 and 5xx (0 to 10, default 2)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(0..=10))]
+    retries: Option<u32>,
+}
+
+/// `--timeout` / `--retries` of the agent-facing commands.
+fn tool_request_args(command: &Commands) -> Option<&RequestArgs> {
+    match command {
+        Commands::Search(args) => Some(&args.request),
+        Commands::Fetch(args) => Some(&args.request),
+        _ => None,
     }
 }
 
@@ -1176,6 +1205,9 @@ async fn run(mut cli: Cli) {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     filter::install(tool_selection(&cli.command, &argv));
+    if let Some(r) = tool_request_args(&cli.command) {
+        retry::install(r.retries, r.timeout);
+    }
     apply_live_alias(&mut cli.command);
     net::set_verbose(cli.verbose);
     check_fetch_urls(&cli.command);
@@ -1300,6 +1332,7 @@ async fn run(mut cli: Cli) {
                 images,
                 session_id,
                 output: _,
+                request: _,
                 api_key,
             } = *args;
             commands::search::fetch(

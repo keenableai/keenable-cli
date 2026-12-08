@@ -484,18 +484,26 @@ pub struct FailureContext<'a> {
 
 const PROXY_EXAMPLE: &str = "for example HTTPS_PROXY=http://proxy.example.com:8080";
 
+const CERTIFICATE_NEEDLES: &[&str] = &[
+    "certificate",
+    "unknownissuer",
+    "unknown issuer",
+    "self-signed",
+    "self signed",
+];
+
+/// The chain says the server's certificate isn't trusted.
+fn is_certificate_failure(chain: &[String]) -> bool {
+    let text = chain.join(" ").to_lowercase();
+    CERTIFICATE_NEEDLES.iter().any(|n| text.contains(n))
+}
+
 /// A one-line fix suggestion for a transport failure, from its error chain.
 pub fn transport_hint(chain: &[String], ctx: &FailureContext) -> Option<String> {
     let text = chain.join(" ").to_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
 
-    if has(&[
-        "certificate",
-        "unknownissuer",
-        "unknown issuer",
-        "self-signed",
-        "self signed",
-    ]) {
+    if is_certificate_failure(chain) {
         return Some(match ctx.cert_file {
             Some(path) => format!(
                 "The server's certificate isn't trusted. Check that SSL_CERT_FILE ({}) contains your network's CA certificate.",
@@ -562,6 +570,9 @@ pub struct TransportFailure {
     pub chain: Vec<String>,
     pub hint: Option<String>,
     pub timeout: bool,
+    /// The same request fails the same way: a refused redirect, a request
+    /// that couldn't be built, an untrusted certificate. Not retried.
+    pub permanent: bool,
 }
 
 /// The host a failed request went to: from its URL, else from the API base
@@ -595,10 +606,12 @@ pub fn describe_at(err: &reqwest::Error, url: &str, host: Option<&str>) -> Trans
         host: Some(&host),
     };
     let hint = transport_hint(&chain, &ctx);
+    let permanent = err.is_redirect() || err.is_builder() || is_certificate_failure(&chain);
     TransportFailure {
         chain,
         hint,
         timeout: err.is_timeout(),
+        permanent,
     }
 }
 

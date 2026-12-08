@@ -85,6 +85,31 @@ async fn serve(stream: TcpStream, seen: Log) -> std::io::Result<()> {
         api_key,
         body,
     });
+    // `/status/<code>/...` answers with that status and an HTML body (a
+    // gateway's page, no JSON error); `/slow/...` answers after 3 seconds.
+    let status = seen.lock().unwrap().last().and_then(|r| {
+        r.path
+            .strip_prefix("/status/")
+            .and_then(|rest| rest.split_once('/'))
+            .and_then(|(code, _)| code.parse::<u16>().ok())
+    });
+    if seen
+        .lock()
+        .unwrap()
+        .last()
+        .is_some_and(|r| r.path.starts_with("/slow/"))
+    {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+    if let Some(code) = status {
+        let page = "<html>gateway error</html>";
+        let response = format!(
+            "HTTP/1.1 {code} Stub\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+            page.len()
+        );
+        stream.get_mut().write_all(response.as_bytes()).await?;
+        return stream.get_mut().shutdown().await;
+    }
     if let Some(location) = redirect {
         let response = format!(
             "HTTP/1.1 307 Temporary Redirect\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
@@ -488,8 +513,19 @@ async fn keyless_fetch_is_one_post_and_refuses_what_needs_a_key() {
     )
     .await;
     assert!(out.status.success(), "{}", text(&out.stderr));
+    // Up to 10 URLs go in one keyless call; 11 need a key.
+    let ten: Vec<String> = (0..10).map(|i| format!("https://e{i}.example/")).collect();
+    let mut args = vec!["fetch".to_string()];
+    args.extend(ten.iter().cloned());
+    args.push("-v".into());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = keenable(&home, &base, &args).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let eleven: Vec<String> = (0..11).map(|i| format!("https://e{i}.example/")).collect();
+    let mut over = vec!["fetch"];
+    over.extend(eleven.iter().map(String::as_str));
     for args in [
-        &["fetch", "https://example.org", "https://example.com"][..],
+        &over[..],
         &[
             "fetch",
             "https://example.org",
@@ -507,12 +543,13 @@ async fn keyless_fetch_is_one_post_and_refuses_what_needs_a_key() {
     }
 
     let seen = log.lock().unwrap().clone();
-    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen.len(), 3, "{seen:?}");
     for request in &seen {
         assert_eq!(request.method, "POST");
         assert_eq!(request.path, "/v1/fetch/public");
         assert_eq!(request.api_key, None);
     }
+    assert_eq!(seen[2].body["urls"], json!(ten));
     std::fs::remove_dir_all(&home).ok();
 }
 
@@ -1011,15 +1048,11 @@ async fn fetch_dash_posts_every_stdin_url_in_one_call() {
 }
 
 #[tokio::test]
-async fn keyless_fetch_dash_takes_one_url() {
+async fn keyless_fetch_dash_takes_up_to_10_urls() {
     let (port, log) = spawn_stub().await;
     let home = temp_home("stdin-keyless");
     let base = format!("http://127.0.0.1:{port}");
     // -v goes direct, so no daemon is left behind.
-    let out = keenable_with_input(&home, &base, &["fetch", "-", "-v"], "https://a.example\n").await;
-    assert!(out.status.success(), "{}", text(&out.stderr));
-
-    // Two URLs after expansion: the keyless one-URL rule applies.
     let out = keenable_with_input(
         &home,
         &base,
@@ -1027,13 +1060,85 @@ async fn keyless_fetch_dash_takes_one_url() {
         "https://a.example\nhttps://b.example\n",
     )
     .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+
+    // 11 URLs after expansion: over the keyless limit.
+    let eleven: String = (0..11).map(|i| format!("https://e{i}.example\n")).collect();
+    let out = keenable_with_input(&home, &base, &["fetch", "-", "-v"], &eleven).await;
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     assert!(text(&out.stdout).contains("error: API key required"));
 
     let seen = log.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert_eq!(seen[0].path, "/v1/fetch/public");
-    assert_eq!(seen[0].body["urls"], json!(["https://a.example"]));
+    assert_eq!(
+        seen[0].body["urls"],
+        json!(["https://a.example", "https://b.example"])
+    );
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn a_5xx_is_retried_then_reported_with_its_status() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("retry-5xx");
+    let base = format!("http://127.0.0.1:{port}/status/503");
+    let out = keenable(&home, &base, &["search", "q", "--json", "-v"]).await;
+    assert_eq!(out.status.code(), Some(9), "{}", text(&out.stderr));
+    assert_eq!(log.lock().unwrap().len(), 3, "the first try and 2 retries");
+    let err: Value = serde_json::from_str(text(&out.stdout).trim()).unwrap();
+    assert_eq!(
+        err["error"],
+        "Request failed (HTTP 503 Service Unavailable)"
+    );
+    assert_eq!(err["status"], 503);
+    assert_eq!(err["attempts"], 3);
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("warning: HTTP 503, retrying in "),
+        "{stderr}"
+    );
+    assert!(stderr.contains("(attempt 3 of 3)"), "{stderr}");
+
+    // --retries 0: one attempt, no `attempts` key.
+    log.lock().unwrap().clear();
+    let out = keenable(
+        &home,
+        &base,
+        &["search", "q", "--json", "-v", "--retries", "0"],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(9));
+    assert_eq!(log.lock().unwrap().len(), 1);
+    let err: Value = serde_json::from_str(text(&out.stdout).trim()).unwrap();
+    assert!(err.get("attempts").is_none(), "{err}");
+
+    // A 400 is not retried.
+    log.lock().unwrap().clear();
+    let base = format!("http://127.0.0.1:{port}/status/400");
+    let out = keenable(&home, &base, &["search", "q", "--json", "-v"]).await;
+    assert_eq!(out.status.code(), Some(8));
+    assert_eq!(log.lock().unwrap().len(), 1);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn timeout_bounds_each_attempt() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("timeout");
+    let base = format!("http://127.0.0.1:{port}/slow");
+    let started = std::time::Instant::now();
+    let out = keenable(
+        &home,
+        &base,
+        &["search", "q", "-v", "--timeout", "1", "--retries", "1"],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
+    assert_eq!(log.lock().unwrap().len(), 2);
+    assert!(text(&out.stderr).contains("warning: timeout, retrying in "));
+    // Two 1s attempts and a short wait, not the 3s the server takes.
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
     std::fs::remove_dir_all(&home).ok();
 }
 

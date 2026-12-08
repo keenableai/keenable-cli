@@ -67,7 +67,7 @@ run:
     skip: null
   - block: "Fetch: every example (YAML, --json, -p, two URLs, --max-age-hours 0/24/-1, --max-chars 200000, --prompt, --session-id)"
     lang: bash
-    expect: "Keyed: each exits 0 (or 8 with not_stored for -1 on an uncached page); two URLs give results[] of 2. Keyless: two URLs exit 2 with 'API key required' and no request."
+    expect: "Keyed: each exits 0 (or 8 with not_stored for -1 on an uncached page); two URLs give results[] of 2. Keyless: two URLs exit 0 with results[] of 2; 11 URLs exit 2 with 'API key required' and no request."
     skip: null
   - block: "Read URLs from stdin: printf ... | keenable fetch -"
     lang: bash
@@ -142,7 +142,7 @@ claims:
     source: "cli:search"
   - text: "fetch: --max-chars default 50000; --max-age-hours 0 to 720 or -1; --links 1 to 1000; --images 0 to 25; up to 20 URLs"
     source: "cli:fetch"
-  - text: "Keyless fetch takes one URL; several URLs, --schema, --links or --images exit 2 with 'API key required'"
+  - text: "Keyless fetch takes up to 10 URLs; more, --schema, --links or --images exit 2 with 'API key required'"
     source: "cli:fetch"
   - text: "A fetch URL that isn't absolute http(s) exits 2 with a 'did you mean' suggestion"
     source: "cli:fetch"

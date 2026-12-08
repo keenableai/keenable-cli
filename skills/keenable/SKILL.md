@@ -38,7 +38,7 @@ YAML (or JSON) on stdout too, with a one-line `error: …` summary on stderr.
 
 ## Keys and cost
 
-- Without an API key, search and one-URL fetch use the free tier, rate limited per IP.
+- Without an API key, search and fetch of up to 10 URLs use the free tier, rate limited per IP.
 - With a key (from `keenable login` or `KEENABLE_API_KEY`), each search and each fetched
   URL is billed to the account. The `usage` block in each response shows the balance.
   Before you start a large batch of calls, tell the user how many you plan.
@@ -55,6 +55,8 @@ keenable doctor
 
 On a non-zero exit, read the `fix` and `hint` fields of the error. The exit codes and
 what to do for each are in [references/errors.md](references/errors.md). Exit 4 is a rate
-limit: wait `retry_after` seconds. Exit 5 is out of credits: stop and tell the user. When
+limit: wait `retry_after` seconds. Exit 5 is out of credits: stop and tell the user. The
+CLI has already retried network errors, timeouts, 429s and 5xx twice before it exits
+(`--retries N` changes that, `--timeout SECS` caps each attempt). When
 a flag is rejected (exit code 2), run `keenable <command> --help` and use what the
 installed version offers.

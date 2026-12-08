@@ -1,8 +1,16 @@
 # Errors and exit codes
 
 On an error, the YAML (or JSON) on stdout has `error`, `message`, and when known `type`,
-`code`, `fix`, `retry_after`, `docs_url`, `request_id`, `hint` and `billing_url`. A
-one-line `error: …` summary goes to stderr.
+`code`, `fix`, `retry_after`, `docs_url`, `request_id`, `hint`, `billing_url`, the HTTP
+`status`, and `attempts` when the CLI retried. A one-line `error: …` summary goes to
+stderr.
+
+Search and fetch retry a network error, a timeout, a 429 and a 5xx by themselves, twice
+by default, and print `warning: HTTP 503, retrying in 1s (attempt 2 of 3)` on stderr
+before each retry. By the time the command exits, those retries are done. A server that
+asks for a wait over 60 seconds is not retried: `retry_after` says how long. Change the
+count with `--retries N` (0 turns it off) and the time each attempt may take with
+`--timeout SECS` (default 60).
 
 | Exit | Meaning | What to do |
 |---|---|---|
@@ -18,9 +26,11 @@ one-line `error: …` summary goes to stderr.
 | 9 | Server error | Retry later (a keyed fetch: see below) |
 
 **A keyed fetch may already be billed when it fails.** With an API key, every fetched URL
-is billed, and on exit 7 or 9 the response can be lost after the pages were billed. Ask
-the user before you repeat a keyed fetch, and never repeat one with `-v` just to see the
-error. Searches and keyless fetches are safe to retry.
+is billed, and on exit 7 or 9 the response can be lost after the pages were billed. The
+CLI's own retries resend a keyed fetch too, so each one can bill the pages again: pass
+`--retries 0` when a repeat must not happen. Ask the user before you repeat a keyed fetch
+that failed, and never repeat one with `-v` just to see the error. Searches and keyless
+fetches are safe to retry.
 
 `keenable docs errors <code>` prints or opens the docs page for an error `code`, for
 example:

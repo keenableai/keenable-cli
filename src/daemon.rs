@@ -1,19 +1,23 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Serialize, Deserialize, Debug, Default)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct DaemonRequest {
     pub command: String,
     /// Search: the POST /v1/search body. Fetch: the POST /v1/fetch body;
     /// keyless fetch posts to /v1/fetch/public.
     #[serde(default)]
     pub body: Option<Value>,
-    /// Keyless fetch: free, so a transport error may be resent.
+    /// Keyless fetch (POST /v1/fetch/public).
     #[serde(default)]
     pub keyless: bool,
     /// Fetch only: groups the call with related searches and fetches.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// `--timeout`: seconds the daemon gives this request, response body
+    /// included. None: its client's own timeout (`retry::timeout()`).
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
     /// The client's resolved API base URL. Filled in by `daemon_request`;
     /// a daemon started against another base refuses the request.
     #[serde(default)]
@@ -37,6 +41,25 @@ pub struct DaemonRequest {
 pub const SESSION_ID_HEADER: &str = "X-Keenable-Session-Id";
 
 impl DaemonRequest {
+    /// `request` with this request's `--timeout`, when one was given.
+    pub fn with_timeout(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match self.timeout_secs {
+            Some(secs) => request.timeout(std::time::Duration::from_secs(secs)),
+            None => request,
+        }
+    }
+
+    /// How long the client waits for the daemon's answer: longer than the
+    /// request's own timeout, so a slow upstream yields the daemon's
+    /// structured error instead of a client timeout.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn answer_wait(&self) -> std::time::Duration {
+        let request = self
+            .timeout_secs
+            .map_or_else(crate::retry::timeout, std::time::Duration::from_secs);
+        request + std::time::Duration::from_secs(15)
+    }
+
     /// The fetch call on `base`, shared by the daemon and the direct HTTP
     /// path: POST /v1/fetch with `body` (/v1/fetch/public without a key).
     /// None when `body` is missing.
@@ -54,10 +77,11 @@ impl DaemonRequest {
         let request = client
             .post(crate::api::api_url_at(base, path))
             .json(self.body.as_ref()?);
-        Some(match &self.session_id {
+        let request = match &self.session_id {
             Some(id) => request.header(SESSION_ID_HEADER, id),
             None => request,
-        })
+        };
+        Some(self.with_timeout(request))
     }
 }
 
@@ -582,6 +606,9 @@ mod platform {
         if let Some(url) = &api_err.server_billing_url {
             data["billing_url"] = serde_json::json!(url);
         }
+        if let Some(flag) = api_err.retryable {
+            data["retryable"] = serde_json::json!(flag);
+        }
         if api_err.transport {
             data["transport"] = serde_json::json!(true);
             data["timeout"] = serde_json::json!(api_err.timeout);
@@ -622,9 +649,11 @@ mod platform {
                     None => return err_response("Missing body"),
                 };
                 send_api(
-                    client
-                        .post(endpoint(base, "/v1/search", authenticated))
-                        .json(&body),
+                    req.with_timeout(
+                        client
+                            .post(endpoint(base, "/v1/search", authenticated))
+                            .json(&body),
+                    ),
                     authenticated,
                 )
                 .await
@@ -819,7 +848,8 @@ mod platform {
         let request = tagged_line(&mut payload)?;
 
         for attempt in 0..2 {
-            if let Some(resp) = exchange(&handshake, &request, &identity).await? {
+            if let Some(resp) = exchange(&handshake, &request, &identity, req.answer_wait()).await?
+            {
                 return Ok(resp);
             }
             if attempt == 0 {
@@ -838,6 +868,7 @@ mod platform {
         handshake: &str,
         request: &str,
         identity: &DaemonIdentity,
+        answer_wait: Duration,
     ) -> Result<Option<DaemonResponse>, DaemonError> {
         let stream = tokio::net::UnixStream::connect(socket_path())
             .await
@@ -858,10 +889,11 @@ mod platform {
             .write_all(request.as_bytes())
             .await
             .map_err(|_| DaemonError::Unavailable)?;
-        // Wait longer than the daemon's own 60s HTTP timeout, so a slow
-        // upstream yields the daemon's structured error instead of a client
-        // timeout that falls back to a second, equally slow direct request.
-        let value = read_value(&mut lines, Duration::from_secs(75)).await?;
+        // Wait longer than the request's own timeout (`answer_wait`), so a
+        // slow upstream yields the daemon's structured error instead of a
+        // client timeout that falls back to a second, equally slow direct
+        // request.
+        let value = read_value(&mut lines, answer_wait).await?;
         if DaemonIdentity::from_tagged(&value).as_ref() != Some(identity) {
             return Ok(None);
         }

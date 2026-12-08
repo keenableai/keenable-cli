@@ -102,6 +102,12 @@ pub struct ApiError {
     pub transport: bool,
     #[cfg_attr(not(unix), allow(dead_code))]
     pub timeout: bool,
+    /// v1 `retryable` from the error body: whether the same request may
+    /// succeed later. Decides `--retries` when the server sent it.
+    pub retryable: Option<bool>,
+    /// How many attempts were sent before this error (`--retries`); 0 when
+    /// no request was sent. Output as `attempts` when more than one.
+    pub attempts: u32,
 }
 
 pub const CAUSE_SEPARATOR: &str = " → ";
@@ -197,6 +203,7 @@ impl ApiError {
         self.fix = field("fix");
         self.docs_url = field("docs_url");
         self.server_billing_url = field("billing_url").filter(|url| is_https_url(url));
+        self.retryable = body["retryable"].as_bool();
         self
     }
 
@@ -260,6 +267,12 @@ impl ApiError {
         if let Some(url) = self.billing_url(authenticated) {
             val["billing_url"] = Value::String(url);
         }
+        if self.status != 0 {
+            val["status"] = Value::Number(self.status.into());
+        }
+        if self.attempts > 1 {
+            val["attempts"] = Value::Number(self.attempts.into());
+        }
         val
     }
 
@@ -320,8 +333,7 @@ impl ApiError {
 
     /// Transport-level failure (no HTTP status): keep the whole cause chain.
     pub fn from_transport(err: &reqwest::Error) -> Self {
-        let failure = net::describe(err);
-        Self::from_chain(failure.chain, failure.hint, failure.timeout)
+        Self::from_failure(net::describe(err))
     }
 
     /// `from_transport` for a request to `url` outside the Keenable API
@@ -330,8 +342,14 @@ impl ApiError {
         let host = reqwest::Url::parse(url)
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned));
-        let failure = net::describe_at(err, url, host.as_deref());
-        Self::from_chain(failure.chain, failure.hint, failure.timeout)
+        Self::from_failure(net::describe_at(err, url, host.as_deref()))
+    }
+
+    fn from_failure(failure: net::TransportFailure) -> Self {
+        ApiError {
+            retryable: failure.permanent.then_some(false),
+            ..Self::from_chain(failure.chain, failure.hint, failure.timeout)
+        }
     }
 
     fn from_chain(chain: Vec<String>, hint: Option<String>, timeout: bool) -> Self {
@@ -627,7 +645,7 @@ pub fn api_key_client(api_key: &str) -> Result<Client, net::CertFileError> {
     Ok(net::client_builder()?
         .user_agent(USER_AGENT)
         .default_headers(headers)
-        .timeout(std::time::Duration::from_secs(60))
+        .timeout(crate::retry::timeout())
         .build()
         .expect("HTTP client config is valid"))
 }
@@ -636,7 +654,7 @@ pub fn bare_client() -> Result<Client, net::CertFileError> {
     Ok(net::client_builder()?
         .user_agent(USER_AGENT)
         .default_headers(base_headers())
-        .timeout(std::time::Duration::from_secs(60))
+        .timeout(crate::retry::timeout())
         .build()
         .expect("HTTP client config is valid"))
 }
@@ -789,6 +807,15 @@ pub async fn handle_response(resp: reqwest::Response) -> Result<Value, Box<ApiEr
     Err(Box::new(error_response(resp).await.0))
 }
 
+/// `Request failed (HTTP 502 Bad Gateway)`: the error of a response whose
+/// body names none.
+pub fn request_failed(status: reqwest::StatusCode) -> String {
+    match status.canonical_reason() {
+        Some(reason) => format!("Request failed (HTTP {} {reason})", status.as_u16()),
+        None => format!("Request failed (HTTP {})", status.as_u16()),
+    }
+}
+
 /// The API's `X-Request-Id`, for support.
 fn request_id(resp: &reqwest::Response) -> Option<String> {
     resp.headers()
@@ -828,11 +855,13 @@ pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>
     let body_text = resp.text().await.unwrap_or_default();
     let body_json: Option<Value> = serde_json::from_str(&body_text).ok();
 
+    // Without an `error` in the body (a proxy's or gateway's HTML page, an
+    // empty body), the status is all there is to go on: name it.
     let error = body_json
         .as_ref()
         .and_then(|v| v["error"].as_str())
-        .unwrap_or("Request failed")
-        .to_string();
+        .map(str::to_string)
+        .unwrap_or_else(|| request_failed(status));
 
     let message = body_json
         .as_ref()
@@ -1468,6 +1497,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_body_without_an_error_names_the_status() {
+        use reqwest::StatusCode;
+        assert_eq!(
+            request_failed(StatusCode::INTERNAL_SERVER_ERROR),
+            "Request failed (HTTP 500 Internal Server Error)"
+        );
+        assert_eq!(
+            request_failed(StatusCode::from_u16(599).unwrap()),
+            "Request failed (HTTP 599)"
+        );
+    }
+
+    #[test]
     fn machine_value_appends_hint_then_billing_url() {
         let mut e = err(402, "Insufficient credits");
         e.error_type = Some("billing_error".into());
@@ -1489,10 +1531,27 @@ pub(crate) mod tests {
                 "docs_url",
                 "request_id",
                 "hint",
-                "billing_url"
+                "billing_url",
+                "status"
             ]
         );
         assert_eq!(v["billing_url"], CONSOLE_URL);
+        assert_eq!(v["status"], 402);
+        // `attempts` only after a retry; no `status` without an HTTP answer.
+        let mut retried = err(503, "Unavailable");
+        retried.attempts = 3;
+        let r = retried.to_machine_value(true);
+        assert_eq!(
+            (r["status"].as_u64(), r["attempts"].as_u64()),
+            (Some(503), Some(3))
+        );
+        retried.attempts = 1;
+        assert!(retried.to_machine_value(true).get("attempts").is_none());
+        let transport = ApiError {
+            transport: true,
+            ..Default::default()
+        };
+        assert!(transport.to_machine_value(false).get("status").is_none());
         assert_eq!(v["hint"], e.hint(true).unwrap());
 
         let mut e = err(429, "Rate limit exceeded");
@@ -1509,16 +1568,19 @@ pub(crate) mod tests {
                 "rate_limit_reset",
                 "request_id",
                 "hint",
-                "billing_url"
+                "billing_url",
+                "status"
             ]
         );
         // Keyed: the same object minus billing_url.
         let v = e.to_machine_value(true);
         assert!(v.get("billing_url").is_none(), "{v}");
         assert!(v.get("hint").is_some(), "{v}");
-        // No hint and no billing_url: just to_yaml_value.
+        // No hint and no billing_url: to_yaml_value plus the status.
         let e = err(500, "boom");
-        assert_eq!(e.to_machine_value(false), e.to_yaml_value());
+        let mut expected = e.to_yaml_value();
+        expected["status"] = 500.into();
+        assert_eq!(e.to_machine_value(false), expected);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 ---
 name: keenable-fetch
-description: Reads web pages as clean markdown with the Keenable CLI (keenable fetch), up to 20 URLs in one call. Use whenever the user gives a URL and wants its content, a summary or a fact from it, or when a search result has to be read in full before relying on it. Can return only what a prompt asks for, read the live page rather than the stored copy, and return a page's links. One URL works without an API key.
+description: Reads web pages as clean markdown with the Keenable CLI (keenable fetch), up to 20 URLs in one call. Use whenever the user gives a URL and wants its content, a summary or a fact from it, or when a search result has to be read in full before relying on it. Can return only what a prompt asks for, read the live page rather than the stored copy, and return a page's links. Up to 10 URLs work without an API key.
 allowed-tools: Bash(keenable fetch *)
 ---
 
@@ -22,7 +22,7 @@ keenable fetch <URL>... [--prompt <PROMPT>] [--max-chars <N>] [--max-age-hours <
 - Several URLs (up to 20) print `results`: one page or one `{url, error}` per URL, in
   order. The CLI sends the list as given, so drop repeated URLs yourself: each one counts
   toward the 20 and, with a key, is billed. The command fails only when the call fails or every URL failed. More
-  than one URL needs an API key; without one, fetch the URLs one at a time.
+  than 10 URLs need an API key; without one, split them into calls of up to 10.
 - `-` reads URLs from stdin, one per line. Blank lines and lines starting with `#` are
   skipped.
 
@@ -72,10 +72,12 @@ keenable fetch https://example.com/docs --links 50 --fields url,links
 
 ## Cost and errors
 
-- Without a key, fetch takes one URL with `--max-chars`, `--prompt` and `--max-age-hours`.
+- Without a key, fetch takes up to 10 URLs with `--max-chars`, `--prompt` and `--max-age-hours`.
 - With a key, each URL is billed as one fetch, and the call counts as one request toward
-  the rate limit. A failed keyed fetch is not resent automatically, because it may already
-  have been billed. Before you fetch a large batch, tell the user how many pages you plan.
+  the rate limit. Before you fetch a large batch, tell the user how many pages you plan.
+- The CLI retries a network error, timeout, 429 or 5xx by itself, twice by default. A
+  keyed fetch is retried too, and a retry can bill the pages again: add `--retries 0` when
+  that matters. `--timeout <SECS>` caps each attempt (default 60).
 - Exit 6 means the page or site failed: use another source. Exit 4 is a rate limit: wait
   `retry_after` seconds. Exit 5 is out of credits: stop and tell the user.
 

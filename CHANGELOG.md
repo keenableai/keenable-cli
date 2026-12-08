@@ -10,6 +10,25 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Retries and timeouts.** `search` and `fetch` now retry a network error, a
+  timeout, a `408`, a `429` or a `5xx` (and any error whose body says
+  `retryable: true`) twice by default, after the API's `Retry-After` (or
+  `X-RateLimit-Reset`) or a short backoff (0.5s, 1s, 2s, ... up to 8s), and
+  print `warning: HTTP 503, retrying in 1s (attempt 2 of 3)` on stderr before
+  each retry. A wait over 60 seconds, `retryable: false`, a refused redirect
+  and an untrusted certificate are not retried. `--retries N` (0 to 10, 0
+  turns retries off) changes the count, and `--timeout SECS` (1 to 3600,
+  default 60) the time each attempt may take. A keyed fetch is retried too,
+  and each retry can bill its pages again: use `--retries 0` to send it once.
+  Before, a failure was never retried, except one direct resend after a
+  daemon network failure. `monitors` is unchanged: one attempt, 60 seconds.
+- Error objects in YAML and JSON output end with the HTTP `status` (none for a
+  network error), and with `attempts` after retries. This also applies to
+  `monitors` and the agent login steps. A response with no error body now
+  reads `Request failed (HTTP 502 Bad Gateway)` instead of `Request failed`.
+- Keyless `fetch` takes up to 10 URLs in one call (`POST /v1/fetch/public`),
+  up from one. More than 10 still need an API key.
+
 ## 0.12.0 - 2026-11-30
 
 - **Agent skills**, built on the skills @elliottwaves-20 proposed in #147
