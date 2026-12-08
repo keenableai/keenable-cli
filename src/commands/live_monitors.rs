@@ -1,8 +1,7 @@
 //! The v2 monitor resource and its delivery feed.
 use clap::{ArgGroup, Args, Subcommand};
 use reqwest::Method;
-use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 use super::monitors::{self, Call, View};
@@ -14,155 +13,250 @@ pub struct LiveArgs {
     action: Action,
     #[command(flatten)]
     pub output: OutputArgs,
+    /// API key (overrides stored key)
     #[arg(long, global = true)]
     pub(crate) api_key: Option<String>,
 }
 
-#[derive(Args, Default, Serialize)]
-#[command(group(ArgGroup::new("schedule_kind").args(["every", "daily_at", "cron"])))]
+const EVENTS: [&str; 7] = [
+    "monitor.delivered",
+    "monitor.created",
+    "monitor.updated",
+    "monitor.deleted",
+    "monitor.restored",
+    "monitor.paused",
+    "monitor.resumed",
+];
+
+/// `--max-results`: a number from 1, or `unlimited` for `null` (no limit).
+fn parse_max_results(raw: &str) -> Result<Value, String> {
+    if raw.trim().eq_ignore_ascii_case("unlimited") {
+        return Ok(Value::Null);
+    }
+    match raw.trim().parse::<u64>() {
+        Ok(n) if n >= 1 => Ok(json!(n)),
+        _ => Err(format!(
+            "expected a whole number from 1, or `unlimited`, got {raw:?}"
+        )),
+    }
+}
+
+/// `--webhook-header "Name: value"`.
+fn parse_header(raw: &str) -> Result<(String, String), String> {
+    match raw.split_once(':') {
+        Some((k, v)) if !k.trim().is_empty() => Ok((k.trim().to_string(), v.trim().to_string())),
+        _ => Err(format!("expected \"Name: value\", got {raw:?}")),
+    }
+}
+
+#[derive(Args, Default)]
+#[command(group(ArgGroup::new("schedule_kind").args(["interval", "cron"])))]
 struct Fields {
+    /// Display name (default: the query)
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=100))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    max_matches: Option<u64>,
-    #[arg(long, value_parser = ["all","notable","major"])]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    importance: Option<String>,
-    #[arg(long, value_parser = ["moderate","strict"])]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    moderation: Option<String>,
-    #[arg(long, value_parser = clap::value_parser!(u64).range(180..=10000))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    snippet_max_length: Option<u64>,
-    #[arg(long = "exclude-domain", value_delimiter = ',')]
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// What the results are for, in one to three sentences; the judge reads it (search.objective)
+    #[arg(long)]
+    objective: Option<String>,
+    /// Never pages of these hosts and their subdomains (search.exclude_domains; comma-separated, repeatable)
+    #[arg(long = "exclude-domain", value_name = "DOMAIN", value_delimiter = ',')]
     exclude_domains: Vec<String>,
-    #[arg(long, value_parser = monitors::parse_metadata)]
-    #[serde(skip)]
+    /// Content moderation level (search.moderation; default moderate)
+    #[arg(long, value_parser = ["moderate", "strict"])]
+    moderation: Option<String>,
+    /// The most results one delivery carries: a number from 1, or `unlimited` (server default 10)
+    #[arg(long, value_name = "N|unlimited", value_parser = parse_max_results)]
+    max_results: Option<Value>,
+    /// Deliver only results of this importance or higher (default regular)
+    #[arg(long, value_parser = ["regular", "notable", "major"])]
+    min_importance: Option<String>,
+    /// Your own tag, key=value (repeatable, up to 50)
+    #[arg(long, value_name = "KEY=VALUE", value_parser = monitors::parse_metadata)]
     metadata: Vec<(String, String)>,
+    /// A delivery every N, counted from the last one: one unit, m, h, d or w (90m, 6h, 1d), from 5m
     #[arg(long)]
-    #[serde(skip)]
-    every: Option<String>,
+    interval: Option<String>,
+    /// Deliveries on a 5-field cron schedule ("0 8 * * *"), at least 5 minutes apart
     #[arg(long)]
-    #[serde(skip)]
-    daily_at: Option<String>,
-    #[arg(long)]
-    #[serde(skip)]
     cron: Option<String>,
-    #[arg(long, requires = "schedule_kind", conflicts_with = "every")]
-    #[serde(skip)]
+    /// IANA time zone for --cron (default UTC)
+    #[arg(long, requires = "cron")]
     timezone: Option<String>,
+    /// Send deliveries to this public https URL
     #[arg(long)]
-    #[serde(skip)]
     webhook: Option<String>,
-    #[arg(long = "event", value_delimiter = ',')]
-    #[serde(skip)]
+    /// Webhook events to send (comma-separated, repeatable; default monitor.delivered)
+    #[arg(long = "event", value_name = "EVENT", value_delimiter = ',', requires = "webhook", value_parser = EVENTS)]
     events: Vec<String>,
-    #[arg(long)]
-    #[serde(skip)]
-    webhook_authorization: Option<String>,
+    /// Header sent with every webhook event, "Name: value" (repeatable, up to 10)
+    #[arg(long = "webhook-header", value_name = "NAME: VALUE", requires = "webhook", value_parser = parse_header)]
+    webhook_headers: Vec<(String, String)>,
 }
 
 impl Fields {
-    fn body(self) -> Value {
-        let mut body = serde_json::to_value(&self).expect("serializable fields");
-        for (key, value) in [
-            ("every", self.every),
-            ("daily_at", self.daily_at),
-            ("cron", self.cron),
-        ] {
-            if let Some(value) = value {
-                body["schedule"][key] = json!(value);
-                if let Some(tz) = &self.timezone {
-                    body["schedule"]["timezone"] = json!(tz);
-                }
+    /// The request body; `search` is sent whole, and only with a query.
+    fn body(self, query: Option<String>) -> Value {
+        let mut body = Map::new();
+        if let Some(name) = self.name {
+            body.insert("name".into(), json!(name));
+        }
+        if let Some(query) = query {
+            let mut search = Map::new();
+            search.insert("query".into(), json!(query));
+            if let Some(objective) = self.objective {
+                search.insert("objective".into(), json!(objective));
             }
+            if !self.exclude_domains.is_empty() {
+                search.insert("exclude_domains".into(), json!(self.exclude_domains));
+            }
+            if let Some(moderation) = self.moderation {
+                search.insert("moderation".into(), json!(moderation));
+            }
+            body.insert("search".into(), Value::Object(search));
         }
-        if let Some(url) = self.webhook {
-            body["webhook"]["url"] = json!(url);
+        if let Some(max) = self.max_results {
+            body.insert("max_results".into(), max);
         }
-        if let Some(auth) = self.webhook_authorization {
-            body["webhook"]["authorization"] = json!(auth);
-        }
-        if !self.events.is_empty() {
-            body["webhook"]["events"] = json!(self.events);
+        if let Some(level) = self.min_importance {
+            body.insert("min_importance".into(), json!(level));
         }
         if !self.metadata.is_empty() {
-            body["metadata"] = json!(self.metadata.into_iter().collect::<BTreeMap<_, _>>());
+            let meta: BTreeMap<_, _> = self.metadata.into_iter().collect();
+            body.insert("metadata".into(), json!(meta));
         }
-        body
+        if let Some(interval) = self.interval {
+            body.insert("schedule".into(), json!({"interval": interval}));
+        } else if let Some(cron) = self.cron {
+            let mut schedule = json!({"cron": cron});
+            if let Some(tz) = self.timezone {
+                schedule["timezone"] = json!(tz);
+            }
+            body.insert("schedule".into(), schedule);
+        }
+        if let Some(url) = self.webhook {
+            let mut webhook = json!({"url": url});
+            if !self.events.is_empty() {
+                webhook["events"] = json!(self.events);
+            }
+            if !self.webhook_headers.is_empty() {
+                let headers: BTreeMap<_, _> = self.webhook_headers.into_iter().collect();
+                webhook["headers"] = json!(headers);
+            }
+            body.insert("webhook".into(), webhook);
+        }
+        Value::Object(body)
     }
 }
 
 #[derive(Subcommand)]
 enum Action {
-    /// Start watching a topic.
-    #[command(group(ArgGroup::new("topic").required(true).args(["query", "positional_query"])))]
+    /// Start watching a topic; the first delivery comes at once
+    #[command(
+        group(ArgGroup::new("topic").required(true).args(["query", "positional_query"])),
+        after_help = "Without --interval or --cron the monitor is live: each result is delivered as soon as it is found.\nWith a schedule, a delivery comes at every scheduled time, also an empty one (free). Only a\ndelivery with results is paid. --webhook prints webhook.secret once: store it to check signatures.\n\nExamples:\n  keenable monitors create \"EU AI Act enforcement\"                         Live; read with `deliveries`\n  keenable monitors create \"chip plant openings\" --min-importance notable --max-results 5\n  keenable monitors create \"Series A rounds in robotics\" --objective 'Only rounds over $10M'\n  keenable monitors create \"CVE in OpenSSL\" --interval 6h                  A delivery every 6 hours\n  keenable monitors create \"rate decisions\" --cron \"0 8 * * 1-5\" --timezone Europe/London\n  keenable monitors create \"OpenSSL CVEs\" --webhook https://example.com/hook --webhook-header \"Authorization: Bearer $TOKEN\"\n  keenable monitors create \"LLM releases\" --idempotency-key llm-1 -p   Safe to retry; readable output\n\nNext: keenable monitors deliveries <ID>"
+    )]
     Create {
+        /// What to watch, in plain words (search.query)
         #[arg(long)]
         query: Option<String>,
+        /// The same as --query
         #[arg(value_name = "TOPIC")]
         positional_query: Option<String>,
         #[command(flatten)]
         fields: Fields,
+        /// Within 24 hours, a retry with the same key and body returns the same monitor
         #[arg(long)]
         idempotency_key: Option<String>,
     },
-    /// List active, paused or restorable monitors.
+    /// List active or paused monitors, newest first
+    #[command(
+        after_help = "Examples:\n  keenable monitors list                          YAML (for agents)\n  keenable monitors list -p                       Readable output\n  keenable monitors list --status paused --json   Paused ones as compact JSON\n  keenable monitors list --fields id,name,status  Only these keys of each monitor\n  keenable monitors list --metadata team=research Only monitors with this tag\n\nMore pages: pass next_cursor as --cursor. Deleted monitors are not listed; restore one by id."
+    )]
     List {
-        #[arg(long, value_parser=["active","paused","deleted"])]
+        /// Only monitors with this status
+        #[arg(long, value_parser=["active","paused"])]
         status: Option<String>,
+        /// Only monitors with this name
         #[arg(long)]
         name: Option<String>,
+        /// The next_cursor of the previous page
         #[arg(long)]
         cursor: Option<String>,
+        /// Monitors per page, 1 to 100 (default 50)
         #[arg(long, value_parser=clap::value_parser!(u64).range(1..=100))]
         limit: Option<u64>,
-        #[arg(long, value_parser=monitors::parse_metadata)]
+        /// Only monitors with this tag, key=value (repeatable)
+        #[arg(long, value_name = "KEY=VALUE", value_parser=monitors::parse_metadata)]
         metadata: Vec<(String, String)>,
     },
-    Get {
-        id: String,
-    },
+    /// Show one monitor
+    #[command(
+        after_help = "Examples:\n  keenable monitors get mon_123\n  keenable monitors get mon_123 -p"
+    )]
+    Get { id: String },
+    /// Change a monitor; only the flags given are sent
+    #[command(
+        override_usage = "keenable monitors update <ID> <OPTIONS>...",
+        group(ArgGroup::new("change").required(true).multiple(true).args([
+            "query", "name", "objective", "exclude_domains", "moderation", "max_results",
+            "min_importance", "metadata", "interval", "cron", "webhook", "no_schedule", "no_webhook",
+        ])),
+        group(ArgGroup::new("search_fields").multiple(true).args(["objective", "exclude_domains", "moderation"]).requires("query")),
+        after_help = "search is replaced as a whole, so --objective, --exclude-domain and --moderation need --query;\nwhat you leave out of it goes back to its default. The same holds for the webhook: --event and\n--webhook-header need --webhook. A new webhook prints its secret once.\n\nExamples:\n  keenable monitors update mon_123 --interval 1d                     A delivery a day\n  keenable monitors update mon_123 --no-schedule                     Live again\n  keenable monitors update mon_123 --max-results unlimited           Every result found\n  keenable monitors update mon_123 --query \"OpenSSL CVEs\" --objective \"Only critical ones\"\n  keenable monitors update mon_123 --no-webhook                      Read with `deliveries` instead"
+    )]
     Update {
         id: String,
+        /// What to watch (search.query); sends search with only the search flags given
         #[arg(long)]
         query: Option<String>,
         #[command(flatten)]
         fields: Fields,
+        /// Remove the schedule: deliver each result as soon as found (schedule: null)
         #[arg(long, conflicts_with = "schedule_kind")]
         no_schedule: bool,
-        #[arg(long, conflicts_with_all=["webhook","webhook_authorization","events"])]
+        /// Remove the webhook and its secret (webhook: null)
+        #[arg(long, conflicts_with_all=["webhook","webhook_headers","events"])]
         no_webhook: bool,
     },
-    Pause {
-        id: String,
-    },
-    Resume {
-        id: String,
-    },
-    Trigger {
-        id: String,
-    },
-    /// Read deliveries in ascending ID order.
+    /// Pause a monitor (status: paused)
+    #[command(
+        after_help = "Examples:\n  keenable monitors pause mon_123\n\nNext: keenable monitors resume mon_123"
+    )]
+    Pause { id: String },
+    /// Resume a paused monitor (status: active)
+    #[command(after_help = "Examples:\n  keenable monitors resume mon_123")]
+    Resume { id: String },
+    /// Run a monitor now; the run always makes a delivery, an empty one free
+    #[command(
+        after_help = "Examples:\n  keenable monitors trigger mon_123\n\nNext: keenable monitors deliveries mon_123"
+    )]
+    Trigger { id: String },
+    /// Read deliveries of the last 10 days, oldest first
+    #[command(
+        after_help = "Each delivery has its results, most important first. Pass the last delivery's id as --after to\nread on.\n\nExamples:\n  keenable monitors deliveries mon_123                         YAML (for agents)\n  keenable monitors deliveries mon_123 -p                      Readable output\n  keenable monitors deliveries mon_123 --after 42 --json       The ones after delivery 42\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'   One URL per line"
+    )]
     Deliveries {
         id: String,
+        /// Only deliveries with an id greater than this one
         #[arg(long)]
-        after: Option<u64>,
+        after: Option<String>,
+        /// Deliveries per page, 1 to 100 (default 50)
         #[arg(long, value_parser=clap::value_parser!(u64).range(1..=100))]
         limit: Option<u64>,
     },
-    /// Delete a monitor. It can be restored within 30 days.
+    /// Delete a monitor. It can be restored within 30 days
+    #[command(
+        after_help = "Asks first, naming the monitor. Without a terminal it refuses unless --yes is on the command\nline; KEENABLE_YES does not apply. Agents: confirm with the user before passing --yes.\n\nExamples:\n  keenable monitors delete mon_123\n  keenable monitors delete mon_123 --yes\n\nUndo within 30 days: keenable monitors restore mon_123"
+    )]
     Delete {
         id: String,
+        /// Delete without asking
         #[arg(short, long)]
         yes: bool,
     },
-    Restore {
-        id: String,
-    },
+    /// Restore a monitor deleted in the last 30 days
+    #[command(after_help = "Examples:\n  keenable monitors restore mon_123")]
+    Restore { id: String },
 }
 
 const ROOT: &str = "/v2/monitors";
@@ -183,9 +277,9 @@ impl LiveArgs {
                 idempotency_key,
             } => {
                 let mut call = Call::new(Method::POST, ROOT.into());
-                let mut body = fields.body();
-                body["query"] = json!(query.or(positional_query).expect("clap requires a topic"));
-                call.body = Some(body);
+                call.body = Some(fields.body(Some(
+                    query.or(positional_query).expect("clap requires a topic"),
+                )));
                 call.idempotency_key = idempotency_key;
                 call
             }
@@ -216,10 +310,7 @@ impl LiveArgs {
                 no_webhook,
             } => {
                 let mut call = one(Method::PATCH, &id, "");
-                let mut body = fields.body();
-                if let Some(q) = query {
-                    body["query"] = json!(q);
-                }
+                let mut body = fields.body(query);
                 if no_schedule {
                     body["schedule"] = Value::Null;
                 }

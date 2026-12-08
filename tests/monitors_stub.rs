@@ -599,13 +599,21 @@ async fn pretty_output_drops_terminal_control_characters() {
     }
 }
 
+async fn live(stub: &Stub, home: &Home, args: &[&str]) -> Output {
+    let mut all = vec!["monitors"];
+    all.extend_from_slice(args);
+    all.extend_from_slice(&["--api-key", "keen_test", "--json"]);
+    keenable(&home.0, &stub.base, &all, &[]).await
+}
+
 #[tokio::test]
-async fn live_monitor_create_and_read_deliveries() {
+async fn live_monitor_flags_map_to_the_v2_body() {
     let stub = Stub::start(Routes::from([
         (
             "POST /v2/monitors",
-            (201, json!({"id":"m","query":"banks"})),
+            (201, json!({"id":"m","search":{"query":"banks"}})),
         ),
+        ("PATCH /v2/monitors/m", (200, json!({"id":"m"}))),
         (
             "GET /v2/monitors/m/deliveries",
             (200, json!({"data":[],"has_more":false})),
@@ -614,31 +622,90 @@ async fn live_monitor_create_and_read_deliveries() {
     .await;
     let home = Home::new("live");
     for args in [
-        vec![
-            "monitors",
+        &[
             "create",
             "--query",
             "banks",
-            "--daily-at",
-            "09:00",
+            "--objective",
+            "only rounds over $10M",
+            "--exclude-domain",
+            "a.com,b.com",
+            "--moderation",
+            "strict",
+            "--cron",
+            "0 9 * * *",
             "--timezone",
             "UTC",
-            "--max-matches",
+            "--max-results",
             "5",
-        ],
-        vec!["monitors", "deliveries", "m", "--after", "13"],
+            "--min-importance",
+            "notable",
+            "--metadata",
+            "team=research",
+            "--webhook",
+            "https://example.com/hook",
+            "--event",
+            "monitor.delivered,monitor.paused",
+            "--webhook-header",
+            "Authorization: Bearer x",
+        ][..],
+        &["create", "banks", "--interval", "90m"][..],
+        &["update", "m", "--max-results", "unlimited", "--no-schedule"][..],
+        &["update", "m", "--query", "banks", "--objective", "deals"][..],
+        &["deliveries", "m", "--after", "13", "--limit", "5"][..],
     ] {
-        let mut args = args;
-        args.extend(["--api-key", "keen_test", "--json"]);
-        let out = keenable(&home.0, &stub.base, &args, &[]).await;
-        assert!(out.status.success(), "{}", text(&out.stderr));
+        let out = live(&stub, &home, args).await;
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
     }
     let seen = stub.seen();
     assert_eq!(
         seen[0].body,
-        Some(
-            json!({"query":"banks","max_matches":5,"schedule":{"daily_at":"09:00","timezone":"UTC"}})
-        )
+        Some(json!({
+            "search": {"query": "banks", "objective": "only rounds over $10M",
+                       "exclude_domains": ["a.com", "b.com"], "moderation": "strict"},
+            "max_results": 5,
+            "min_importance": "notable",
+            "metadata": {"team": "research"},
+            "schedule": {"cron": "0 9 * * *", "timezone": "UTC"},
+            "webhook": {"url": "https://example.com/hook",
+                        "events": ["monitor.delivered", "monitor.paused"],
+                        "headers": {"Authorization": "Bearer x"}},
+        }))
     );
-    assert_eq!(seen[1].target, "/v2/monitors/m/deliveries?after=13");
+    assert_eq!(
+        seen[1].body,
+        Some(json!({"search": {"query": "banks"}, "schedule": {"interval": "90m"}}))
+    );
+    assert_eq!(
+        seen[2].body,
+        Some(json!({"max_results": null, "schedule": null}))
+    );
+    assert_eq!(
+        seen[3].body,
+        Some(json!({"search": {"query": "banks", "objective": "deals"}}))
+    );
+    assert_eq!(seen[4].target, "/v2/monitors/m/deliveries?after=13&limit=5");
+}
+
+#[tokio::test]
+async fn live_monitor_flags_the_api_would_refuse_are_usage_errors() {
+    let stub = Stub::start(Routes::new()).await;
+    let home = Home::new("live-usage");
+    for args in [
+        // search is replaced whole: its other fields need the query.
+        &["update", "m", "--objective", "deals"][..],
+        &["update", "m"][..],
+        &["create", "banks", "--timezone", "UTC"][..],
+        &["create", "banks", "--interval", "1h", "--cron", "0 9 * * *"][..],
+        &["create", "banks", "--event", "monitor.delivered"][..],
+        &["create", "banks", "--max-results", "0"][..],
+        &["create", "banks", "--min-importance", "all"][..],
+        &["create", "banks", "--max-matches", "5"][..],
+        &["create", "banks", "--every", "1d"][..],
+        &["list", "--status", "deleted"][..],
+    ] {
+        let out = live(&stub, &home, args).await;
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    assert!(stub.seen().is_empty());
 }

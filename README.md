@@ -284,16 +284,22 @@ When content is cut at the character cap, it ends with the API's truncation note
 
 ### Monitors
 
-Create a topic monitor and read its deliveries. Use a stable idempotency key when retrying creation.
+A monitor is a standing search: each newly crawled page that is news about its topic is a result. Results are delivered live (as soon as found) or on a schedule (`--interval 6h`, or `--cron` with `--timezone`), to your webhook or read with `deliveries`. Only a delivery with results is paid. Monitors need an API key (`keenable login`). See [Monitors](https://docs.keenable.ai/products/monitors).
 
 ```sh
-keenable monitors create --query "Semiconductor plant openings" --importance notable --max-matches 5 --idempotency-key plants
+keenable monitors create "Semiconductor plant openings" --min-importance notable --max-results 5 --idempotency-key plants
+keenable monitors create "Series A rounds in robotics" --objective 'Only rounds over $10M' --exclude-domain example.com
+keenable monitors create "CVE in OpenSSL" --webhook https://example.com/hook --webhook-header "Authorization: Bearer $TOKEN"
 keenable monitors list --status active
 keenable monitors deliveries mon_123 --after 42 --json
-keenable monitors update mon_123 --daily-at 09:00 --timezone Europe/Paris
+keenable monitors update mon_123 --cron "0 9 * * 1-5" --timezone Europe/Paris
+keenable monitors update mon_123 --max-results unlimited --no-schedule
 keenable monitors trigger mon_123
+keenable monitors delete mon_123        # asks first; restorable for 30 days
 keenable monitors restore mon_123
 ```
+
+Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule` (`--no-schedule` sends `null`: live); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10). `update` sends only the flags given, and since the API replaces `search` and `webhook` whole, `--objective`, `--exclude-domain` and `--moderation` need `--query`, and `--event` / `--webhook-header` need `--webhook`.
 
 Use `keenable monitors-v1` for existing v1 monitors and page watches.
 

@@ -13,7 +13,7 @@ Delete a monitor. It can be restored within 30 days
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
 .TP
 \fB\-y\fR, \fB\-\-yes\fR
-
+Delete without asking
 .TP
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
@@ -28,10 +28,21 @@ Print only these keys of each result (search result, fetched page, monitor, run.
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
 .TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
-
+API key (overrides stored key)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
 <\fIID\fR>
 
+.SH EXTRA
+.nf
+Asks first, naming the monitor. Without a terminal it refuses unless \-\-yes is on the command
+line; KEENABLE_YES does not apply. Agents: confirm with the user before passing \-\-yes.
+
+Examples:
+  keenable monitors delete mon_123
+  keenable monitors delete mon_123 \-\-yes
+
+Undo within 30 days: keenable monitors restore mon_123
+.fi
