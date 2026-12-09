@@ -475,7 +475,7 @@ async fn confirm_delete(id: &str, yes: bool, output: Output, api_key: Option<&st
             if live {
                 ApiError {
                     message: Some(format!("Delete {label}? It can be restored for 30 days.")),
-                    transport_hint: Some("Confirm deletion with --yes.".into()),
+                    transport_hint: Some("Confirm with the user before passing --yes.".into()),
                     ..confirmation_required(&label)
                 }
             } else {
@@ -715,6 +715,9 @@ fn print_pretty(view: View, data: &Value) {
         View::Plain | View::LiveList => {
             let yaml = Output::Yaml.render(data);
             ui::out_indented(&ui::printable(&yaml), "   ");
+            if view == View::LiveList {
+                more_hint(data);
+            }
         }
     }
     eprintln!();

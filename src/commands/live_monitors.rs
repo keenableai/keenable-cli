@@ -41,12 +41,11 @@ fn parse_max_results(raw: &str) -> Result<Value, String> {
     }
 }
 
-/// `--webhook-header "Name: value"`.
-fn parse_header(raw: &str) -> Result<(String, String), String> {
-    match raw.split_once(':') {
-        Some((k, v)) if !k.trim().is_empty() => Ok((k.trim().to_string(), v.trim().to_string())),
-        _ => Err(format!("expected \"Name: value\", got {raw:?}")),
-    }
+fn header_pair(raw: &str, delimiter: char) -> Option<(&str, &str)> {
+    let (name, value) = raw.split_once(delimiter)?;
+    let name = name.trim();
+    http::header::HeaderName::from_bytes(name.as_bytes()).ok()?;
+    Some((name, value.trim()))
 }
 
 #[derive(Args, Default)]
@@ -92,8 +91,19 @@ struct Fields {
     #[arg(long = "event", value_name = "EVENT", value_delimiter = ',', requires = "webhook", value_parser = EVENTS)]
     events: Vec<String>,
     /// Header sent with every webhook event, "Name: value" (repeatable, up to 10)
-    #[arg(long = "webhook-header", value_name = "NAME: VALUE", requires = "webhook", value_parser = parse_header)]
-    webhook_headers: Vec<(String, String)>,
+    #[arg(
+        long = "webhook-header",
+        value_name = "NAME: VALUE",
+        requires = "webhook"
+    )]
+    webhook_headers: Vec<String>,
+    /// Extra webhook header from an environment variable, e.g. Authorization=HOOK_AUTH
+    #[arg(
+        long = "webhook-header-env",
+        value_name = "HEADER=VARIABLE",
+        requires = "webhook"
+    )]
+    webhook_header_env: Vec<String>,
 }
 
 impl Fields {
@@ -144,8 +154,38 @@ impl Fields {
             if !self.events.is_empty() {
                 webhook["events"] = json!(self.events);
             }
-            if !self.webhook_headers.is_empty() {
-                let headers: BTreeMap<_, _> = self.webhook_headers.into_iter().collect();
+            let mut headers = BTreeMap::new();
+            for raw in self.webhook_headers {
+                let (name, value) = header_pair(&raw, ':').unwrap_or_else(|| {
+                    crate::exit_usage_error(
+                        &["monitors"],
+                        clap::error::ErrorKind::InvalidValue,
+                        "--webhook-header expects Name: value",
+                    )
+                });
+                headers.insert(name.to_owned(), value.to_owned());
+            }
+            for binding in self.webhook_header_env {
+                let (name, var) = header_pair(&binding, '=').unwrap_or_else(|| {
+                    crate::exit_usage_error(
+                        &["monitors"],
+                        clap::error::ErrorKind::InvalidValue,
+                        "--webhook-header-env expects HEADER=VARIABLE",
+                    )
+                });
+                let value = std::env::var(var)
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| {
+                        crate::exit_usage_error(
+                            &["monitors"],
+                            clap::error::ErrorKind::InvalidValue,
+                            "the webhook header environment variable is unset or empty",
+                        )
+                    });
+                headers.insert(name.to_owned(), value);
+            }
+            if !headers.is_empty() {
                 webhook["headers"] = json!(headers);
             }
             body.insert("webhook".into(), webhook);
@@ -174,13 +214,13 @@ enum Action {
         #[arg(long)]
         idempotency_key: Option<String>,
     },
-    /// List active or paused monitors, newest first
+    /// List monitors, newest first; use --status deleted to list restorable monitors
     #[command(
-        after_help = "Examples:\n  keenable monitors list                          YAML (for agents)\n  keenable monitors list -p                       Readable output\n  keenable monitors list --status paused --json   Paused ones as compact JSON\n  keenable monitors list --fields id,name,status  Only these keys of each monitor\n  keenable monitors list --metadata team=research Only monitors with this tag\n\nMore pages: pass next_cursor as --cursor. Deleted monitors are not listed; restore one by id."
+        after_help = "Examples:\n  keenable monitors list                          YAML (for agents)\n  keenable monitors list -p                       Readable output\n  keenable monitors list --status paused --json   Paused ones as compact JSON\n  keenable monitors list --fields id,name,status  Only these keys of each monitor\n  keenable monitors list --metadata team=research Only monitors with this tag\n\nMore pages: pass next_cursor as --cursor. Use --status deleted to list monitors you can restore."
     )]
     List {
         /// Only monitors with this status
-        #[arg(long, value_parser=["active","paused"])]
+        #[arg(long, value_parser=["active","paused","deleted"])]
         status: Option<String>,
         /// Only monitors with this name
         #[arg(long)]
@@ -205,10 +245,10 @@ enum Action {
         override_usage = "keenable monitors update <ID> <OPTIONS>...",
         group(ArgGroup::new("change").required(true).multiple(true).args([
             "query", "name", "objective", "exclude_domains", "moderation", "max_results",
-            "min_importance", "metadata", "interval", "cron", "webhook", "no_schedule", "no_webhook",
+            "min_importance", "deduplicate", "metadata", "interval", "cron", "webhook", "no_schedule", "no_webhook",
         ])),
         group(ArgGroup::new("search_fields").multiple(true).args(["objective", "exclude_domains", "moderation"]).requires("query")),
-        after_help = "search is replaced as a whole, so --objective, --exclude-domain and --moderation need --query;\nwhat you leave out of it goes back to its default. The same holds for the webhook: --event and\n--webhook-header need --webhook. A new webhook prints its secret once.\n\nExamples:\n  keenable monitors update mon_123 --interval 1d                     A delivery a day\n  keenable monitors update mon_123 --no-schedule                     Live again\n  keenable monitors update mon_123 --max-results unlimited           Every result found\n  keenable monitors update mon_123 --query \"OpenSSL CVEs\" --objective \"Only critical ones\"\n  keenable monitors update mon_123 --no-webhook                      Read with `deliveries` instead"
+        after_help = "Pass --query with --objective, --exclude-domain or --moderation. Omitted search settings are kept. The same holds for the webhook: --event and\n--webhook-header need --webhook. A new webhook prints its secret once.\n\nExamples:\n  keenable monitors update mon_123 --interval 1d                     A delivery a day\n  keenable monitors update mon_123 --no-schedule                     Live again\n  keenable monitors update mon_123 --max-results unlimited           Every result found\n  keenable monitors update mon_123 --query \"OpenSSL CVEs\" --objective \"Only critical ones\"\n  keenable monitors update mon_123 --no-webhook                      Read with `deliveries` instead"
     )]
     Update {
         id: String,
