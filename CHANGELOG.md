@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-09
+
 - **Breaking:** `keenable monitors` now calls Live Monitors v2 (`/v2/monitors`).
   Commands: `create`, `list`, `get`, `update`, `pause`, `resume`, `trigger`,
   `deliveries` (the deliveries and their `results`, `--after` to read on),
