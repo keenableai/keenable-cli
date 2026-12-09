@@ -306,7 +306,7 @@ Use `keenable monitors-v1` for existing v1 monitors and page watches.
 
 ### Legacy v1 commands
 
-A monitor watches the web for news about a topic: every newly crawled page that is news about it is kept as a result of that monitor, and sent to your webhook or returned in scheduled runs. Monitors need an API key (`keenable login`); they are free for now, with up to 100 active monitors per organization. See [Monitors](https://docs.keenable.ai/products/monitors).
+A monitor watches the web for news about a topic: every newly crawled page that is news about it is kept as a result of that monitor, and sent to your webhook or returned in scheduled runs. Monitors need an API key (`keenable login`). v1 monitors are not billed: their requests, runs and webhook deliveries cost nothing. An organization can have 20 active monitors by default, v1 and v2 together. See [Monitors](https://docs.keenable.ai/products/monitors).
 
 ```bash
 keenable monitors-v1 create "new open-weights LLM releases" --every 1d     # Daily runs
