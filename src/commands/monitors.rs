@@ -176,7 +176,7 @@ pub struct Call {
 }
 
 impl Call {
-    fn new(method: Method, path: String) -> Self {
+    pub(super) fn new(method: Method, path: String) -> Self {
         Call {
             method,
             path,
@@ -186,7 +186,7 @@ impl Call {
         }
     }
 
-    fn param(mut self, name: &str, value: Option<impl ToString>) -> Self {
+    pub(super) fn param(mut self, name: &str, value: Option<impl ToString>) -> Self {
         if let Some(v) = value {
             self.query.push((name.to_string(), v.to_string()));
         }
@@ -196,7 +196,7 @@ impl Call {
 
 /// Percent-encodes everything but the unreserved characters, so a value
 /// stays one path segment.
-fn segment(raw: &str) -> String {
+pub(super) fn segment(raw: &str) -> String {
     raw.trim()
         .bytes()
         .map(|b| match b {
@@ -269,6 +269,8 @@ async fn send(call: &Call, key: &str) -> Result<Value, Box<ApiError>> {
 pub enum View {
     Monitor,
     Monitors,
+    LiveList,
+    LiveDeliveryList,
     Results,
     Run,
     Runs,
@@ -281,7 +283,12 @@ impl View {
     /// answer, else the answer itself.
     pub fn shape(self) -> Shape {
         match self {
-            Self::Monitors | Self::Results | Self::Runs | Self::Deliveries => Shape::Items("data"),
+            Self::LiveList
+            | Self::LiveDeliveryList
+            | Self::Monitors
+            | Self::Results
+            | Self::Runs
+            | Self::Deliveries => Shape::Items("data"),
             Self::Monitor | Self::Run | Self::Plain => Shape::Object,
         }
     }
@@ -449,18 +456,46 @@ fn confirmation_required(label: &str) -> ApiError {
 /// answered "no" exits 0. Before asking, a read-only GET names the monitor
 /// in the prompt and the refusal (best effort: the id alone when it fails).
 pub async fn delete(id: &str, yes: bool, output: Output, api_key: Option<&str>) {
+    confirm_delete(id, yes, output, api_key, false).await;
+}
+
+pub(super) async fn delete_live(id: &str, yes: bool, output: Output, api_key: Option<&str>) {
+    confirm_delete(id, yes, output, api_key, true).await;
+}
+
+async fn confirm_delete(id: &str, yes: bool, output: Output, api_key: Option<&str>, live: bool) {
     let key = key_or_exit(key_override_or_exit(api_key, output), output);
+    let call = |method: Method| {
+        if live {
+            Call::new(method, format!("/v2/monitors/{}", segment(id)))
+        } else {
+            Call::new(method, monitor_path(id, ""))
+        }
+    };
     if !yes {
-        let monitor = send(&get_call(id), &key).await.ok();
+        let monitor = send(&call(Method::GET), &key).await.ok();
         let label = monitor_label(id, monitor.as_ref());
+        let refusal = || {
+            if live {
+                ApiError {
+                    message: Some(format!("Delete {label}? It can be restored for 30 days.")),
+                    transport_hint: Some("Confirm with the user before passing --yes.".into()),
+                    ..confirmation_required(&label)
+                }
+            } else {
+                confirmation_required(&label)
+            }
+        };
         use std::io::IsTerminal;
         if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-            handle_api_error((confirmation_required(&label), true), output);
+            handle_api_error((refusal(), true), output);
         }
         let answer = dialoguer::Confirm::new()
-            .with_prompt(format!(
-                "Delete {label} and every result it found? This cannot be undone"
-            ))
+            .with_prompt(if live {
+                format!("Delete {label}? It can be restored for 30 days")
+            } else {
+                format!("Delete {label} and every result it found? This cannot be undone")
+            })
             .default(false)
             .interact();
         match answer {
@@ -469,10 +504,20 @@ pub async fn delete(id: &str, yes: bool, output: Output, api_key: Option<&str>) 
                 ui::info("Nothing deleted.");
                 return;
             }
-            Err(_) => handle_api_error((confirmation_required(&label), true), output),
+            Err(_) => handle_api_error((refusal(), true), output),
         }
     }
-    run_with_key(delete_call(id), View::Monitor, output, &key).await;
+    run_with_key(
+        if live {
+            call(Method::DELETE)
+        } else {
+            delete_call(id)
+        },
+        if live { View::Plain } else { View::Monitor },
+        output,
+        &key,
+    )
+    .await;
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -671,9 +716,17 @@ fn print_pretty(view: View, data: &Value) {
             }
             more_hint(data);
         }
-        View::Plain => {
+        View::Plain | View::LiveList | View::LiveDeliveryList => {
             let yaml = Output::Yaml.render(data);
             ui::out_indented(&ui::printable(&yaml), "   ");
+            if view == View::LiveList {
+                more_hint(data);
+            } else if view == View::LiveDeliveryList
+                && data["has_more"] == true
+                && let Some(id) = list_of(data).last().and_then(|item| item["id"].as_str())
+            {
+                ui::hint(&format!("More: add --after {}", ui::one_line(id)));
+            }
         }
     }
     eprintln!();
