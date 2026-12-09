@@ -35,7 +35,7 @@ keenable\-monitors\-create(1)
 Start watching a topic; the first delivery comes at once
 .TP
 keenable\-monitors\-list(1)
-List active or paused monitors, newest first
+List monitors, newest first; use \-\-status deleted to list restorable monitors
 .TP
 keenable\-monitors\-get(1)
 Show one monitor
@@ -54,6 +54,9 @@ Run a monitor now; the run always makes a delivery, an empty one free
 .TP
 keenable\-monitors\-deliveries(1)
 Read deliveries of the last 10 days, oldest first
+.TP
+keenable\-monitors\-delivery\-page(1)
+Read more results within one delivery using its next_cursor
 .TP
 keenable\-monitors\-delete(1)
 Delete a monitor. It can be restored within 30 days

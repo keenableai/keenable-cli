@@ -299,7 +299,7 @@ keenable monitors delete mon_123        # asks first; restorable for 30 days
 keenable monitors restore mon_123
 ```
 
-Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule` (`--no-schedule` sends `null`: live); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10). `update` sends only the flags given, and since the API replaces `search` and `webhook` whole, `--objective`, `--exclude-domain` and `--moderation` need `--query`, and `--event` / `--webhook-header` need `--webhook`.
+Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule` (`--no-schedule` sends `null`: live); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10). `update` sends only the flags given, with the query required for any nested search update. Omitted search settings keep their values. Use `--webhook` with `--event`, `--webhook-header` or `--webhook-header-env`.
 
 Use `keenable monitors-v1` for existing v1 monitors and page watches.
 

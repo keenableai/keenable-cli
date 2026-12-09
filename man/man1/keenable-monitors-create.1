@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-monitors\-create \- Start watching a topic; the first delivery comes at once
 .SH SYNOPSIS
-\fBkeenable monitors create\fR [\fB\-\-query\fR <\fIQUERY\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-objective\fR <\fIOBJECTIVE\fR>] [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-moderation\fR <\fIMODERATION\fR>] [\fB\-\-max\-results\fR <\fIN|unlimited\fR>] [\fB\-\-min\-importance\fR <\fIMIN_IMPORTANCE\fR>] [\fB\-\-metadata\fR <\fIKEY=VALUE\fR>]... [\fB\-\-interval\fR <\fIINTERVAL\fR>] [\fB\-\-cron\fR <\fICRON\fR>] [\fB\-\-timezone\fR <\fITIMEZONE\fR>] [\fB\-\-webhook\fR <\fIWEBHOOK\fR>] [\fB\-\-event\fR <\fIEVENT\fR>]... [\fB\-\-webhook\-header\fR <\fINAME: VALUE\fR>]... [\fB\-\-idempotency\-key\fR <\fIIDEMPOTENCY_KEY\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [<\fITOPIC\fR>]
+\fBkeenable monitors create\fR [\fB\-\-query\fR <\fIQUERY\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-objective\fR <\fIOBJECTIVE\fR>] [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-moderation\fR <\fIMODERATION\fR>] [\fB\-\-max\-results\fR <\fIN|unlimited\fR>] [\fB\-\-deduplicate\fR <\fIDEDUPLICATE\fR>] [\fB\-\-min\-importance\fR <\fIMIN_IMPORTANCE\fR>] [\fB\-\-metadata\fR <\fIKEY=VALUE\fR>]... [\fB\-\-interval\fR <\fIINTERVAL\fR>] [\fB\-\-cron\fR <\fICRON\fR>] [\fB\-\-timezone\fR <\fITIMEZONE\fR>] [\fB\-\-webhook\fR <\fIWEBHOOK\fR>] [\fB\-\-event\fR <\fIEVENT\fR>]... [\fB\-\-webhook\-header\fR <\fINAME: VALUE\fR>]... [\fB\-\-webhook\-header\-env\fR <\fIHEADER=VARIABLE\fR>]... [\fB\-\-idempotency\-key\fR <\fIIDEMPOTENCY_KEY\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [<\fITOPIC\fR>]
 .SH DESCRIPTION
 Start watching a topic; the first delivery comes at once
 .SH OPTIONS
@@ -39,6 +39,19 @@ strict
 .TP
 \fB\-\-max\-results\fR \fI<N|unlimited>\fR
 The most results one delivery carries: a number from 1, or `unlimited` (server default 10)
+.TP
+\fB\-\-deduplicate\fR \fI<DEDUPLICATE>\fR
+Group repeated reports of the same story (true or false)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+true
+.IP \(bu 2
+false
+.RE
 .TP
 \fB\-\-min\-importance\fR \fI<MIN_IMPORTANCE>\fR
 Deliver only results of this importance or higher (default regular)
@@ -110,6 +123,9 @@ Header sent with every webhook event, "Name: value" (repeatable, up to 10)
 .TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
 API key (overrides stored key)
+.TP
+\fB\-\-webhook\-header\-env\fR \fI<HEADER=VARIABLE>\fR
+Extra webhook header from an environment variable, e.g. Authorization=HOOK_AUTH
 .TP
 \fB\-\-idempotency\-key\fR \fI<IDEMPOTENCY_KEY>\fR
 Within 24 hours, a retry with the same key and body returns the same monitor

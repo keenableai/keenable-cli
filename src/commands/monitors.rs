@@ -270,6 +270,7 @@ pub enum View {
     Monitor,
     Monitors,
     LiveList,
+    LiveDeliveryList,
     Results,
     Run,
     Runs,
@@ -282,9 +283,12 @@ impl View {
     /// answer, else the answer itself.
     pub fn shape(self) -> Shape {
         match self {
-            Self::LiveList | Self::Monitors | Self::Results | Self::Runs | Self::Deliveries => {
-                Shape::Items("data")
-            }
+            Self::LiveList
+            | Self::LiveDeliveryList
+            | Self::Monitors
+            | Self::Results
+            | Self::Runs
+            | Self::Deliveries => Shape::Items("data"),
             Self::Monitor | Self::Run | Self::Plain => Shape::Object,
         }
     }
@@ -475,7 +479,7 @@ async fn confirm_delete(id: &str, yes: bool, output: Output, api_key: Option<&st
             if live {
                 ApiError {
                     message: Some(format!("Delete {label}? It can be restored for 30 days.")),
-                    transport_hint: Some("Confirm deletion with --yes.".into()),
+                    transport_hint: Some("Confirm with the user before passing --yes.".into()),
                     ..confirmation_required(&label)
                 }
             } else {
@@ -712,9 +716,17 @@ fn print_pretty(view: View, data: &Value) {
             }
             more_hint(data);
         }
-        View::Plain | View::LiveList => {
+        View::Plain | View::LiveList | View::LiveDeliveryList => {
             let yaml = Output::Yaml.render(data);
             ui::out_indented(&ui::printable(&yaml), "   ");
+            if view == View::LiveList {
+                more_hint(data);
+            } else if view == View::LiveDeliveryList
+                && data["has_more"] == true
+                && let Some(id) = list_of(data).last().and_then(|item| item["id"].as_str())
+            {
+                ui::hint(&format!("More: add --after {}", ui::one_line(id)));
+            }
         }
     }
     eprintln!();

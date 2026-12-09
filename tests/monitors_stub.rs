@@ -613,6 +613,10 @@ async fn live_monitor_flags_map_to_the_v2_body() {
             "POST /v2/monitors",
             (201, json!({"id":"m","search":{"query":"banks"}})),
         ),
+        (
+            "GET /v2/monitors/m/deliveries/42",
+            (200, json!({"results":[], "next_cursor":null})),
+        ),
         ("PATCH /v2/monitors/m", (200, json!({"id":"m"}))),
         (
             "GET /v2/monitors/m/deliveries",
@@ -653,6 +657,8 @@ async fn live_monitor_flags_map_to_the_v2_body() {
         &["update", "m", "--max-results", "unlimited", "--no-schedule"][..],
         &["update", "m", "--query", "banks", "--objective", "deals"][..],
         &["deliveries", "m", "--after", "13", "--limit", "5"][..],
+        &["update", "m", "--deduplicate", "false"][..],
+        &["delivery-page", "m", "42", "--cursor", "42.50"][..],
     ] {
         let out = live(&stub, &home, args).await;
         assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
@@ -684,6 +690,8 @@ async fn live_monitor_flags_map_to_the_v2_body() {
         seen[3].body,
         Some(json!({"search": {"query": "banks", "objective": "deals"}}))
     );
+    assert_eq!(seen[5].body, Some(json!({"deduplicate": false})));
+    assert_eq!(seen[6].target, "/v2/monitors/m/deliveries/42?cursor=42.50");
     assert_eq!(seen[4].target, "/v2/monitors/m/deliveries?after=13&limit=5");
 }
 
@@ -702,10 +710,69 @@ async fn live_monitor_flags_the_api_would_refuse_are_usage_errors() {
         &["create", "banks", "--min-importance", "all"][..],
         &["create", "banks", "--max-matches", "5"][..],
         &["create", "banks", "--every", "1d"][..],
-        &["list", "--status", "deleted"][..],
+        &["list", "--status", "invalid"][..],
     ] {
         let out = live(&stub, &home, args).await;
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
     assert!(stub.seen().is_empty());
+}
+
+#[tokio::test]
+async fn live_deleted_filter_and_credential_binding() {
+    let stub = Stub::start(Routes::from([
+        (
+            "GET /v2/monitors",
+            (200, json!({"data":[],"has_more":false})),
+        ),
+        ("POST /v2/monitors", (201, json!({"id":"m"}))),
+    ]))
+    .await;
+    let home = Home::new("binding");
+    assert!(
+        live(&stub, &home, &["list", "--status", "deleted"])
+            .await
+            .status
+            .success()
+    );
+    let args = [
+        "monitors",
+        "create",
+        "topic",
+        "--webhook",
+        "https://example.com/hook",
+        "--webhook-header-env",
+        "Authorization=HOOK_TEST",
+        "--api-key",
+        "test",
+        "--json",
+    ];
+    let out = keenable(
+        &home.0,
+        &stub.base,
+        &args,
+        &[("HOOK_TEST", "Bearer sample")],
+    )
+    .await;
+    assert!(out.status.success());
+    assert_eq!(stub.seen()[0].target, "/v2/monitors?status=deleted");
+    assert_eq!(
+        stub.seen()[1].body.as_ref().unwrap()["webhook"]["headers"]["Authorization"],
+        "Bearer sample"
+    );
+    let out = live(
+        &stub,
+        &home,
+        &[
+            "create",
+            "topic",
+            "--webhook",
+            "https://example.com/hook",
+            "--webhook-header",
+            "private-value",
+        ],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("private-value"));
 }
