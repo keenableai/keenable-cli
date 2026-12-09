@@ -660,6 +660,7 @@ async fn live_monitor_flags_map_to_the_v2_body() {
         &["update", "m", "--deduplicate", "false"][..],
         &["delivery-page", "m", "dlv_42", "--cursor", "dlv_42.50"][..],
         &["update", "m", "--objective", "deals"][..],
+        &["create", "banks", "--schedule", "live"][..],
     ] {
         let out = live(&stub, &home, args).await;
         assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
@@ -685,7 +686,7 @@ async fn live_monitor_flags_map_to_the_v2_body() {
     );
     assert_eq!(
         seen[2].body,
-        Some(json!({"max_results": null, "schedule": null}))
+        Some(json!({"max_results": null, "schedule": "live"}))
     );
     assert_eq!(
         seen[3].body,
@@ -694,6 +695,10 @@ async fn live_monitor_flags_map_to_the_v2_body() {
     assert_eq!(
         seen[7].body,
         Some(json!({"search": {"objective": "deals"}}))
+    );
+    assert_eq!(
+        seen[8].body,
+        Some(json!({"search": {"query": "banks"}, "schedule": "live"}))
     );
     assert_eq!(seen[5].body, Some(json!({"deduplicate": false})));
     assert_eq!(

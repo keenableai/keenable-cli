@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-monitors\-create \- Start watching a topic; the first delivery comes at once
 .SH SYNOPSIS
-\fBkeenable monitors create\fR [\fB\-\-query\fR <\fIQUERY\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-objective\fR <\fIOBJECTIVE\fR>] [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-moderation\fR <\fIMODERATION\fR>] [\fB\-\-max\-results\fR <\fIN|unlimited\fR>] [\fB\-\-deduplicate\fR <\fIDEDUPLICATE\fR>] [\fB\-\-min\-importance\fR <\fIMIN_IMPORTANCE\fR>] [\fB\-\-metadata\fR <\fIKEY=VALUE\fR>]... [\fB\-\-interval\fR <\fIINTERVAL\fR>] [\fB\-\-cron\fR <\fICRON\fR>] [\fB\-\-timezone\fR <\fITIMEZONE\fR>] [\fB\-\-webhook\fR <\fIWEBHOOK\fR>] [\fB\-\-event\fR <\fIEVENT\fR>]... [\fB\-\-webhook\-header\fR <\fINAME: VALUE\fR>]... [\fB\-\-webhook\-header\-env\fR <\fIHEADER=VARIABLE\fR>]... [\fB\-\-idempotency\-key\fR <\fIIDEMPOTENCY_KEY\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [<\fITOPIC\fR>]
+\fBkeenable monitors create\fR [\fB\-\-query\fR <\fIQUERY\fR>] [\fB\-\-schedule\fR <\fISCHEDULE\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-objective\fR <\fIOBJECTIVE\fR>] [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-moderation\fR <\fIMODERATION\fR>] [\fB\-\-max\-results\fR <\fIN|unlimited\fR>] [\fB\-\-deduplicate\fR <\fIDEDUPLICATE\fR>] [\fB\-\-min\-importance\fR <\fIMIN_IMPORTANCE\fR>] [\fB\-\-metadata\fR <\fIKEY=VALUE\fR>]... [\fB\-\-interval\fR <\fIINTERVAL\fR>] [\fB\-\-cron\fR <\fICRON\fR>] [\fB\-\-timezone\fR <\fITIMEZONE\fR>] [\fB\-\-webhook\fR <\fIWEBHOOK\fR>] [\fB\-\-event\fR <\fIEVENT\fR>]... [\fB\-\-webhook\-header\fR <\fINAME: VALUE\fR>]... [\fB\-\-webhook\-header\-env\fR <\fIHEADER=VARIABLE\fR>]... [\fB\-\-idempotency\-key\fR <\fIIDEMPOTENCY_KEY\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [<\fITOPIC\fR>]
 .SH DESCRIPTION
 Start watching a topic; the first delivery comes at once
 .SH OPTIONS
@@ -14,6 +14,17 @@ What to watch, in plain words (search.query)
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-\-schedule\fR \fI<SCHEDULE>\fR
+Deliver each new result as soon as it is found
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+live
+.RE
 .TP
 \fB\-\-name\fR \fI<NAME>\fR
 Display name (default: the query)
@@ -80,11 +91,14 @@ Deliveries on a 5\-field cron schedule ("0 8 * * *"), at least 5 minutes apart
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
 .TP
+\fB\-\-json\fR
+Print compact JSON on stdout instead of YAML
+.TP
 \fB\-\-timezone\fR \fI<TIMEZONE>\fR
 IANA time zone for \-\-cron (default UTC)
 .TP
-\fB\-\-json\fR
-Print compact JSON on stdout instead of YAML
+\fB\-\-fields\fR \fI<FIELDS>\fR
+Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
 .TP
 \fB\-\-webhook\fR \fI<WEBHOOK>\fR
 Send deliveries to this public https URL
@@ -112,17 +126,14 @@ monitor.paused
 monitor.resumed
 .RE
 .TP
-\fB\-\-fields\fR \fI<FIELDS>\fR
-Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
-.TP
 \fB\-\-jq\fR \fI<EXPR>\fR
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
 .TP
-\fB\-\-webhook\-header\fR \fI<NAME: VALUE>\fR
-Header sent with every webhook event, "Name: value" (repeatable, up to 10)
-.TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
 API key (overrides stored key)
+.TP
+\fB\-\-webhook\-header\fR \fI<NAME: VALUE>\fR
+Header sent with every webhook event, "Name: value" (repeatable, up to 10)
 .TP
 \fB\-\-webhook\-header\-env\fR \fI<HEADER=VARIABLE>\fR
 Extra webhook header from an environment variable, e.g. Authorization=HOOK_AUTH
@@ -137,12 +148,12 @@ Print help
 The same as \-\-query
 .SH EXTRA
 .nf
-Without \-\-interval or \-\-cron the monitor is live: each result is delivered as soon as it is found.
+The default schedule delivers every 10 minutes. Pass \-\-schedule live to receive each result as soon as it is found.
 With a schedule, a delivery comes at every scheduled time, also an empty one (free). Only a
 delivery with results is paid. \-\-webhook prints webhook.secret once: store it to check signatures.
 
 Examples:
-  keenable monitors create "EU AI Act enforcement"                         Live; read with `deliveries`
+  keenable monitors create "EU AI Act enforcement" \-\-schedule live                  Live; read with `deliveries`
   keenable monitors create "chip plant openings" \-\-min\-importance notable \-\-max\-results 5
   keenable monitors create "Series A rounds in robotics" \-\-objective \*(AqOnly rounds over $10M\*(Aq
   keenable monitors create "CVE in OpenSSL" \-\-interval 6h                  A delivery every 6 hours

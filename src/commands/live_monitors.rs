@@ -49,8 +49,11 @@ fn header_pair(raw: &str, delimiter: char) -> Option<(&str, &str)> {
 }
 
 #[derive(Args, Default)]
-#[command(group(ArgGroup::new("schedule_kind").args(["interval", "cron"])))]
+#[command(group(ArgGroup::new("schedule_kind").args(["interval", "cron", "schedule"])))]
 struct Fields {
+    /// Deliver each new result as soon as it is found
+    #[arg(long, value_parser = ["live"])]
+    schedule: Option<String>,
     /// Display name (default: the query)
     #[arg(long)]
     name: Option<String>,
@@ -142,7 +145,9 @@ impl Fields {
             let meta: BTreeMap<_, _> = self.metadata.into_iter().collect();
             body.insert("metadata".into(), json!(meta));
         }
-        if let Some(interval) = self.interval {
+        if self.schedule.is_some() {
+            body.insert("schedule".into(), json!("live"));
+        } else if let Some(interval) = self.interval {
             body.insert("schedule".into(), json!({"interval": interval}));
         } else if let Some(cron) = self.cron {
             let mut schedule = json!({"cron": cron});
@@ -201,7 +206,7 @@ enum Action {
     /// Start watching a topic; the first delivery comes at once
     #[command(
         group(ArgGroup::new("topic").required(true).args(["query", "positional_query"])),
-        after_help = "Without --interval or --cron the monitor is live: each result is delivered as soon as it is found.\nWith a schedule, a delivery comes at every scheduled time, also an empty one (free). Only a\ndelivery with results is paid. --webhook prints webhook.secret once: store it to check signatures.\n\nExamples:\n  keenable monitors create \"EU AI Act enforcement\"                         Live; read with `deliveries`\n  keenable monitors create \"chip plant openings\" --min-importance notable --max-results 5\n  keenable monitors create \"Series A rounds in robotics\" --objective 'Only rounds over $10M'\n  keenable monitors create \"CVE in OpenSSL\" --interval 6h                  A delivery every 6 hours\n  keenable monitors create \"rate decisions\" --cron \"0 8 * * 1-5\" --timezone Europe/London\n  keenable monitors create \"OpenSSL CVEs\" --webhook https://example.com/hook --webhook-header \"Authorization: Bearer $TOKEN\"\n  keenable monitors create \"LLM releases\" --idempotency-key llm-1 -p   Safe to retry; readable output\n\nNext: keenable monitors deliveries <ID>"
+        after_help = "The default schedule delivers every 10 minutes. Pass --schedule live to receive each result as soon as it is found.\nWith a schedule, a delivery comes at every scheduled time, also an empty one (free). Only a\ndelivery with results is paid. --webhook prints webhook.secret once: store it to check signatures.\n\nExamples:\n  keenable monitors create \"EU AI Act enforcement\" --schedule live                  Live; read with `deliveries`\n  keenable monitors create \"chip plant openings\" --min-importance notable --max-results 5\n  keenable monitors create \"Series A rounds in robotics\" --objective 'Only rounds over $10M'\n  keenable monitors create \"CVE in OpenSSL\" --interval 6h                  A delivery every 6 hours\n  keenable monitors create \"rate decisions\" --cron \"0 8 * * 1-5\" --timezone Europe/London\n  keenable monitors create \"OpenSSL CVEs\" --webhook https://example.com/hook --webhook-header \"Authorization: Bearer $TOKEN\"\n  keenable monitors create \"LLM releases\" --idempotency-key llm-1 -p   Safe to retry; readable output\n\nNext: keenable monitors deliveries <ID>"
     )]
     Create {
         /// What to watch, in plain words (search.query)
@@ -247,7 +252,7 @@ enum Action {
         override_usage = "keenable monitors update <ID> <OPTIONS>...",
         group(ArgGroup::new("change").required(true).multiple(true).args([
             "query", "name", "objective", "exclude_domains", "moderation", "max_results",
-            "min_importance", "deduplicate", "metadata", "interval", "cron", "webhook", "no_schedule", "no_webhook",
+            "min_importance", "deduplicate", "metadata", "interval", "cron", "schedule", "webhook", "no_schedule", "no_webhook",
         ])),
         after_help = "Each search setting can change on its own. Omitted settings are kept. For webhooks, --event and\n--webhook-header need --webhook. A new webhook prints its secret once.\n\nExamples:\n  keenable monitors update mon_123 --interval 1d                     A delivery a day\n  keenable monitors update mon_123 --no-schedule                     Live again\n  keenable monitors update mon_123 --max-results unlimited           Every result found\n  keenable monitors update mon_123 --query \"OpenSSL CVEs\" --objective \"Only critical ones\"\n  keenable monitors update mon_123 --no-webhook                      Read with `deliveries` instead"
     )]
@@ -258,7 +263,7 @@ enum Action {
         query: Option<String>,
         #[command(flatten)]
         fields: Fields,
-        /// Remove the schedule: deliver each result as soon as found (schedule: null)
+        /// Deliver each result as soon as found (alias for --schedule live)
         #[arg(long, conflicts_with = "schedule_kind")]
         no_schedule: bool,
         /// Remove the webhook and its secret (webhook: null)
@@ -366,7 +371,7 @@ impl LiveArgs {
                 let mut call = one(Method::PATCH, &id, "");
                 let mut body = fields.body(query);
                 if no_schedule {
-                    body["schedule"] = Value::Null;
+                    body["schedule"] = json!("live");
                 }
                 if no_webhook {
                     body["webhook"] = Value::Null;

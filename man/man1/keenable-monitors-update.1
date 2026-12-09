@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-monitors\-update \- Change a monitor; only the flags given are sent
 .SH SYNOPSIS
-\fBkeenable monitors update\fR [\fB\-\-query\fR <\fIQUERY\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-objective\fR <\fIOBJECTIVE\fR>] [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-moderation\fR <\fIMODERATION\fR>] [\fB\-\-max\-results\fR <\fIN|unlimited\fR>] [\fB\-\-deduplicate\fR <\fIDEDUPLICATE\fR>] [\fB\-\-min\-importance\fR <\fIMIN_IMPORTANCE\fR>] [\fB\-\-metadata\fR <\fIKEY=VALUE\fR>]... [\fB\-\-interval\fR <\fIINTERVAL\fR>] [\fB\-\-cron\fR <\fICRON\fR>] [\fB\-\-timezone\fR <\fITIMEZONE\fR>] [\fB\-\-webhook\fR <\fIWEBHOOK\fR>] [\fB\-\-event\fR <\fIEVENT\fR>]... [\fB\-\-webhook\-header\fR <\fINAME: VALUE\fR>]... [\fB\-\-webhook\-header\-env\fR <\fIHEADER=VARIABLE\fR>]... [\fB\-\-no\-schedule\fR] [\fB\-\-no\-webhook\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
+\fBkeenable monitors update\fR [\fB\-\-query\fR <\fIQUERY\fR>] [\fB\-\-schedule\fR <\fISCHEDULE\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-objective\fR <\fIOBJECTIVE\fR>] [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-moderation\fR <\fIMODERATION\fR>] [\fB\-\-max\-results\fR <\fIN|unlimited\fR>] [\fB\-\-deduplicate\fR <\fIDEDUPLICATE\fR>] [\fB\-\-min\-importance\fR <\fIMIN_IMPORTANCE\fR>] [\fB\-\-metadata\fR <\fIKEY=VALUE\fR>]... [\fB\-\-interval\fR <\fIINTERVAL\fR>] [\fB\-\-cron\fR <\fICRON\fR>] [\fB\-\-timezone\fR <\fITIMEZONE\fR>] [\fB\-\-webhook\fR <\fIWEBHOOK\fR>] [\fB\-\-event\fR <\fIEVENT\fR>]... [\fB\-\-webhook\-header\fR <\fINAME: VALUE\fR>]... [\fB\-\-webhook\-header\-env\fR <\fIHEADER=VARIABLE\fR>]... [\fB\-\-no\-schedule\fR] [\fB\-\-no\-webhook\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
 .SH DESCRIPTION
 Change a monitor; only the flags given are sent
 .SH OPTIONS
@@ -14,6 +14,17 @@ What to watch (search.query); sends search with only the search flags given
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-\-schedule\fR \fI<SCHEDULE>\fR
+Deliver each new result as soon as it is found
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+live
+.RE
 .TP
 \fB\-\-name\fR \fI<NAME>\fR
 Display name (default: the query)
@@ -80,11 +91,14 @@ Deliveries on a 5\-field cron schedule ("0 8 * * *"), at least 5 minutes apart
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
 .TP
+\fB\-\-json\fR
+Print compact JSON on stdout instead of YAML
+.TP
 \fB\-\-timezone\fR \fI<TIMEZONE>\fR
 IANA time zone for \-\-cron (default UTC)
 .TP
-\fB\-\-json\fR
-Print compact JSON on stdout instead of YAML
+\fB\-\-fields\fR \fI<FIELDS>\fR
+Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
 .TP
 \fB\-\-webhook\fR \fI<WEBHOOK>\fR
 Send deliveries to this public https URL
@@ -112,23 +126,20 @@ monitor.paused
 monitor.resumed
 .RE
 .TP
-\fB\-\-fields\fR \fI<FIELDS>\fR
-Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
-.TP
 \fB\-\-jq\fR \fI<EXPR>\fR
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
 .TP
-\fB\-\-webhook\-header\fR \fI<NAME: VALUE>\fR
-Header sent with every webhook event, "Name: value" (repeatable, up to 10)
-.TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
 API key (overrides stored key)
+.TP
+\fB\-\-webhook\-header\fR \fI<NAME: VALUE>\fR
+Header sent with every webhook event, "Name: value" (repeatable, up to 10)
 .TP
 \fB\-\-webhook\-header\-env\fR \fI<HEADER=VARIABLE>\fR
 Extra webhook header from an environment variable, e.g. Authorization=HOOK_AUTH
 .TP
 \fB\-\-no\-schedule\fR
-Remove the schedule: deliver each result as soon as found (schedule: null)
+Deliver each result as soon as found (alias for \-\-schedule live)
 .TP
 \fB\-\-no\-webhook\fR
 Remove the webhook and its secret (webhook: null)

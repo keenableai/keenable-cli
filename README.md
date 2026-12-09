@@ -284,7 +284,7 @@ When content is cut at the character cap, it ends with the API's truncation note
 
 ### Monitors
 
-A monitor is a standing search: each newly crawled page that is news about its topic is a result. Results are delivered live (as soon as found) or on a schedule (`--interval 6h`, or `--cron` with `--timezone`), to your webhook or read with `deliveries`. Only a delivery with results is paid. Monitors need an API key (`keenable login`). See [Monitors](https://docs.keenable.ai/products/monitors).
+A monitor is a standing search: each newly crawled page that is news about its topic is a result. The default delivery interval is 10 minutes. Use `--schedule live` for results as soon as found, or choose a schedule (`--interval 6h`, or `--cron` with `--timezone`), to your webhook or read with `deliveries`. Only a delivery with results is paid. Monitors need an API key (`keenable login`). See [Monitors](https://docs.keenable.ai/products/monitors).
 
 ```sh
 keenable monitors create "Semiconductor plant openings" --min-importance notable --max-results 5 --idempotency-key plants
@@ -299,7 +299,7 @@ keenable monitors delete mon_123        # asks first; restorable for 30 days
 keenable monitors restore mon_123
 ```
 
-Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule` (`--no-schedule` sends `null`: live); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10). `update` sends only the flags given, with the query required for any nested search update. Omitted search settings keep their values. Use `--webhook` with `--event`, `--webhook-header` or `--webhook-header-env`.
+Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule` (`--schedule live` and the update alias `--no-schedule` send `"live"`); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10). `update` sends only the flags given. Omitted search settings keep their values. Use `--webhook` with `--event`, `--webhook-header` or `--webhook-header-env`.
 
 Use `keenable monitors-v1` for existing v1 monitors and page watches.
 
