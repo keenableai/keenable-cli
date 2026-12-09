@@ -24,6 +24,12 @@ that heading into the version number.
   `--webhook-header "Name: value"`, `--metadata`, `--idempotency-key`;
   `--every`, `--once`, `--include-domain` and `--text` are gone.
 - Bodyless monitor trigger and restore requests send an explicit zero content length.
+- `keenable monitors create` and `update` take `--live` (`"schedule": "live"`: each result
+  as soon as it is found). Without a schedule flag, `create` gets the API's default, a
+  delivery every 10 minutes. `update --no-schedule` sends `"live"` too, with a deprecation
+  warning: use `--live`.
+- `keenable monitors create` and `update` take `--snippet-max-length` (180 to 10000, or
+  `default`).
 - Error objects (YAML and `--json`) of `search`, `fetch`, `monitors` and the agent
   login steps end with `status`, the HTTP status code of the failed request. A network
   error has no `status`. New keys go after the existing ones, so scripts that read the

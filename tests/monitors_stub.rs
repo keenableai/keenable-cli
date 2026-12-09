@@ -660,7 +660,10 @@ async fn live_monitor_flags_map_to_the_v2_body() {
         &["update", "m", "--deduplicate", "false"][..],
         &["delivery-page", "m", "dlv_42", "--cursor", "dlv_42.50"][..],
         &["update", "m", "--objective", "deals"][..],
-        &["create", "banks", "--schedule", "live"][..],
+        &["create", "banks", "--live"][..],
+        &["update", "m", "--live", "--snippet-max-length", "300"][..],
+        &["update", "m", "--snippet-max-length", "default"][..],
+        &["create", "banks", "--snippet-max-length", "10000"][..],
     ] {
         let out = live(&stub, &home, args).await;
         assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
@@ -700,6 +703,15 @@ async fn live_monitor_flags_map_to_the_v2_body() {
         seen[8].body,
         Some(json!({"search": {"query": "banks"}, "schedule": "live"}))
     );
+    assert_eq!(
+        seen[9].body,
+        Some(json!({"schedule": "live", "snippet_max_length": 300}))
+    );
+    assert_eq!(seen[10].body, Some(json!({"snippet_max_length": null})));
+    assert_eq!(
+        seen[11].body,
+        Some(json!({"search": {"query": "banks"}, "snippet_max_length": 10000}))
+    );
     assert_eq!(seen[5].body, Some(json!({"deduplicate": false})));
     assert_eq!(
         seen[6].target,
@@ -724,6 +736,11 @@ async fn live_monitor_flags_the_api_would_refuse_are_usage_errors() {
         &["create", "banks", "--min-importance", "all"][..],
         &["create", "banks", "--max-matches", "5"][..],
         &["create", "banks", "--every", "1d"][..],
+        &["create", "banks", "--schedule", "live"][..],
+        &["create", "banks", "--live", "--interval", "1h"][..],
+        &["update", "m", "--live", "--no-schedule"][..],
+        &["create", "banks", "--snippet-max-length", "179"][..],
+        &["create", "banks", "--snippet-max-length", "10001"][..],
         &["list", "--status", "invalid"][..],
     ] {
         let out = live(&stub, &home, args).await;
@@ -812,4 +829,73 @@ async fn live_deleted_filter_and_credential_binding() {
     .await;
     assert_eq!(out.status.code(), Some(2));
     assert!(!String::from_utf8_lossy(&out.stderr).contains("private-value"));
+}
+
+#[tokio::test]
+async fn live_no_schedule_is_a_deprecated_live() {
+    let stub = Stub::start(Routes::from([(
+        "PATCH /v2/monitors/m",
+        (200, json!({"id":"m","schedule":"live"})),
+    )]))
+    .await;
+    let home = Home::new("no-schedule");
+    let out = live(&stub, &home, &["update", "m", "--no-schedule"]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("--no-schedule is deprecated; use --live"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(stub.seen()[0].body, Some(json!({"schedule": "live"})));
+}
+
+#[tokio::test]
+async fn live_delete_shows_when_it_can_be_restored() {
+    let deleted = json!({
+        "id": "m",
+        "status": "deleted",
+        "deleted_at": "2026-12-09T10:00:00Z",
+        "next_delivery_at": null,
+        "restorable_until": "2027-01-08T10:00:00Z",
+    });
+    let stub = Stub::start(Routes::from([
+        ("DELETE /v2/monitors/m", (200, deleted.clone())),
+        (
+            "GET /v2/monitors",
+            (200, json!({"data": [deleted], "has_more": false})),
+        ),
+    ]))
+    .await;
+    let home = Home::new("deleted-view");
+    for args in [
+        &[
+            "monitors",
+            "delete",
+            "m",
+            "--yes",
+            "--api-key",
+            "keen_test",
+            "-p",
+        ][..],
+        &[
+            "monitors",
+            "list",
+            "--status",
+            "deleted",
+            "--api-key",
+            "keen_test",
+            "-p",
+        ][..],
+    ] {
+        let out = keenable(&home.0, &stub.base, args, &[]).await;
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let stdout = text(&out.stdout);
+        for expected in [
+            "status: deleted",
+            "deleted_at: 2026-12-09T10:00:00Z",
+            "restorable_until: 2027-01-08T10:00:00Z",
+        ] {
+            assert!(stdout.contains(expected), "{args:?}: {stdout}");
+        }
+    }
 }
