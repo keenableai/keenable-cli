@@ -67,6 +67,9 @@ struct Fields {
     /// The most results one delivery carries: a number from 1, or `unlimited` (server default 10)
     #[arg(long, value_name = "N|unlimited", value_parser = parse_max_results)]
     max_results: Option<Value>,
+    /// Group repeated reports of the same story (true or false)
+    #[arg(long, action = clap::ArgAction::Set)]
+    deduplicate: Option<bool>,
     /// Deliver only results of this importance or higher (default regular)
     #[arg(long, value_parser = ["regular", "notable", "major"])]
     min_importance: Option<String>,
@@ -113,6 +116,9 @@ impl Fields {
                 search.insert("moderation".into(), json!(moderation));
             }
             body.insert("search".into(), Value::Object(search));
+        }
+        if let Some(enabled) = self.deduplicate {
+            body.insert("deduplicate".into(), json!(enabled));
         }
         if let Some(max) = self.max_results {
             body.insert("max_results".into(), max);
@@ -244,6 +250,13 @@ enum Action {
         #[arg(long, value_parser=clap::value_parser!(u64).range(1..=100))]
         limit: Option<u64>,
     },
+    /// Read more results within one delivery using its next_cursor
+    DeliveryPage {
+        id: String,
+        delivery_id: String,
+        #[arg(long)]
+        cursor: String,
+    },
     /// Delete a monitor. It can be restored within 30 days
     #[command(
         after_help = "Asks first, naming the monitor. Without a terminal it refuses unless --yes is on the command\nline; KEENABLE_YES does not apply. Agents: confirm with the user before passing --yes.\n\nExamples:\n  keenable monitors delete mon_123\n  keenable monitors delete mon_123 --yes\n\nUndo within 30 days: keenable monitors restore mon_123"
@@ -329,6 +342,14 @@ impl LiveArgs {
                 one(Method::GET, &id, "/deliveries")
                     .param("after", after)
                     .param("limit", limit)
+            }
+            Action::DeliveryPage {
+                id,
+                delivery_id,
+                cursor,
+            } => {
+                let suffix = format!("/deliveries/{}", monitors::segment(&delivery_id));
+                one(Method::GET, &id, &suffix).param("cursor", Some(cursor))
             }
             Action::Delete { id, yes } => {
                 monitors::delete_live(&id, yes, output, key).await;
