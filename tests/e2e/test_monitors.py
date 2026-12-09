@@ -113,11 +113,18 @@ def _delete_leftovers(kn):
     assert res.code == 0, res.err
     for m in res.yaml()["data"]:
         if (m.get("name") or "").startswith(E2E_PREFIX):
-            kn("monitors-v1", "delete", m["id"], "--yes")
+            gone = kn("monitors-v1", "delete", m["id"], "--yes")
+            assert gone.code == 0, (m["id"], gone.out, gone.err)
 
 
-def test_monitor_lifecycle(kn):
+@pytest.fixture(scope="module")
+def no_leftovers(kn):
+    """Free the slots of v1 and v2 monitors an interrupted run left, before either lifecycle creates one."""
     _delete_leftovers(kn)
+    _delete_live_leftovers(kn)
+
+
+def test_monitor_lifecycle(kn, no_leftovers):
 
     name = e2e_name()
     res = kn("monitors-v1", "create", "new Rust compiler releases", "--name", name,
@@ -192,14 +199,14 @@ def _delete_live_leftovers(kn):
             page = res.yaml()
             for m in page["data"]:
                 if (m.get("name") or "").startswith(E2E_PREFIX):
-                    kn("monitors", "delete", m["id"], "--yes")
+                    gone = kn("monitors", "delete", m["id"], "--yes")
+                    assert gone.code == 0, (m["id"], gone.out, gone.err)
             cursor = page.get("next_cursor")
             if not page.get("has_more") or not cursor:
                 break
 
 
-def test_live_monitor_lifecycle(kn):
-    _delete_live_leftovers(kn)
+def test_live_monitor_lifecycle(kn, no_leftovers):
 
     name = e2e_name()
     query = "keenable cli e2e placeholder topic " + name[len(E2E_PREFIX):]
