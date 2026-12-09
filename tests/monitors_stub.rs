@@ -659,6 +659,7 @@ async fn live_monitor_flags_map_to_the_v2_body() {
         &["deliveries", "m", "--after", "13", "--limit", "5"][..],
         &["update", "m", "--deduplicate", "false"][..],
         &["delivery-page", "m", "42", "--cursor", "42.50"][..],
+        &["update", "m", "--objective", "deals"][..],
     ] {
         let out = live(&stub, &home, args).await;
         assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
@@ -690,6 +691,10 @@ async fn live_monitor_flags_map_to_the_v2_body() {
         seen[3].body,
         Some(json!({"search": {"query": "banks", "objective": "deals"}}))
     );
+    assert_eq!(
+        seen[7].body,
+        Some(json!({"search": {"objective": "deals"}}))
+    );
     assert_eq!(seen[5].body, Some(json!({"deduplicate": false})));
     assert_eq!(seen[6].target, "/v2/monitors/m/deliveries/42?cursor=42.50");
     assert_eq!(seen[4].target, "/v2/monitors/m/deliveries?after=13&limit=5");
@@ -700,8 +705,6 @@ async fn live_monitor_flags_the_api_would_refuse_are_usage_errors() {
     let stub = Stub::start(Routes::new()).await;
     let home = Home::new("live-usage");
     for args in [
-        // search is replaced whole: its other fields need the query.
-        &["update", "m", "--objective", "deals"][..],
         &["update", "m"][..],
         &["create", "banks", "--timezone", "UTC"][..],
         &["create", "banks", "--interval", "1h", "--cron", "0 9 * * *"][..],

@@ -107,24 +107,26 @@ struct Fields {
 }
 
 impl Fields {
-    /// The request body; `search` is sent whole, and only with a query.
+    /// Build the request from supplied fields, including individual search settings.
     fn body(self, query: Option<String>) -> Value {
         let mut body = Map::new();
         if let Some(name) = self.name {
             body.insert("name".into(), json!(name));
         }
+        let mut search = Map::new();
         if let Some(query) = query {
-            let mut search = Map::new();
             search.insert("query".into(), json!(query));
-            if let Some(objective) = self.objective {
-                search.insert("objective".into(), json!(objective));
-            }
-            if !self.exclude_domains.is_empty() {
-                search.insert("exclude_domains".into(), json!(self.exclude_domains));
-            }
-            if let Some(moderation) = self.moderation {
-                search.insert("moderation".into(), json!(moderation));
-            }
+        }
+        if let Some(objective) = self.objective {
+            search.insert("objective".into(), json!(objective));
+        }
+        if !self.exclude_domains.is_empty() {
+            search.insert("exclude_domains".into(), json!(self.exclude_domains));
+        }
+        if let Some(moderation) = self.moderation {
+            search.insert("moderation".into(), json!(moderation));
+        }
+        if !search.is_empty() {
             body.insert("search".into(), Value::Object(search));
         }
         if let Some(enabled) = self.deduplicate {
@@ -247,8 +249,7 @@ enum Action {
             "query", "name", "objective", "exclude_domains", "moderation", "max_results",
             "min_importance", "deduplicate", "metadata", "interval", "cron", "webhook", "no_schedule", "no_webhook",
         ])),
-        group(ArgGroup::new("search_fields").multiple(true).args(["objective", "exclude_domains", "moderation"]).requires("query")),
-        after_help = "Pass --query with --objective, --exclude-domain or --moderation. Omitted search settings are kept. The same holds for the webhook: --event and\n--webhook-header need --webhook. A new webhook prints its secret once.\n\nExamples:\n  keenable monitors update mon_123 --interval 1d                     A delivery a day\n  keenable monitors update mon_123 --no-schedule                     Live again\n  keenable monitors update mon_123 --max-results unlimited           Every result found\n  keenable monitors update mon_123 --query \"OpenSSL CVEs\" --objective \"Only critical ones\"\n  keenable monitors update mon_123 --no-webhook                      Read with `deliveries` instead"
+        after_help = "Each search setting can change on its own. Omitted settings are kept. For webhooks, --event and\n--webhook-header need --webhook. A new webhook prints its secret once.\n\nExamples:\n  keenable monitors update mon_123 --interval 1d                     A delivery a day\n  keenable monitors update mon_123 --no-schedule                     Live again\n  keenable monitors update mon_123 --max-results unlimited           Every result found\n  keenable monitors update mon_123 --query \"OpenSSL CVEs\" --objective \"Only critical ones\"\n  keenable monitors update mon_123 --no-webhook                      Read with `deliveries` instead"
     )]
     Update {
         id: String,
