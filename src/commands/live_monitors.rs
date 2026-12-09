@@ -280,7 +280,7 @@ enum Action {
     Trigger { id: String },
     /// Read deliveries of the last 10 days, oldest first
     #[command(
-        after_help = "Each delivery has its results, most important first. Pass the last delivery's id as --after to\nread on.\n\nExamples:\n  keenable monitors deliveries mon_123                         YAML (for agents)\n  keenable monitors deliveries mon_123 -p                      Readable output\n  keenable monitors deliveries mon_123 --after 42 --json       The ones after delivery 42\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'   One URL per line"
+        after_help = "Each delivery has its results, most important first. Pass the last delivery's id as --after to\nread on.\n\nExamples:\n  keenable monitors deliveries mon_123                         YAML (for agents)\n  keenable monitors deliveries mon_123 -p                      Readable output\n  keenable monitors deliveries mon_123 --after dlv_42 --json   The ones after delivery dlv_42\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'   One URL per line"
     )]
     Deliveries {
         id: String,

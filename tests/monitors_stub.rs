@@ -614,7 +614,7 @@ async fn live_monitor_flags_map_to_the_v2_body() {
             (201, json!({"id":"m","search":{"query":"banks"}})),
         ),
         (
-            "GET /v2/monitors/m/deliveries/42",
+            "GET /v2/monitors/m/deliveries/dlv_42",
             (200, json!({"results":[], "next_cursor":null})),
         ),
         ("PATCH /v2/monitors/m", (200, json!({"id":"m"}))),
@@ -656,9 +656,9 @@ async fn live_monitor_flags_map_to_the_v2_body() {
         &["create", "banks", "--interval", "90m"][..],
         &["update", "m", "--max-results", "unlimited", "--no-schedule"][..],
         &["update", "m", "--query", "banks", "--objective", "deals"][..],
-        &["deliveries", "m", "--after", "13", "--limit", "5"][..],
+        &["deliveries", "m", "--after", "dlv_13", "--limit", "5"][..],
         &["update", "m", "--deduplicate", "false"][..],
-        &["delivery-page", "m", "42", "--cursor", "42.50"][..],
+        &["delivery-page", "m", "dlv_42", "--cursor", "dlv_42.50"][..],
         &["update", "m", "--objective", "deals"][..],
     ] {
         let out = live(&stub, &home, args).await;
@@ -696,8 +696,14 @@ async fn live_monitor_flags_map_to_the_v2_body() {
         Some(json!({"search": {"objective": "deals"}}))
     );
     assert_eq!(seen[5].body, Some(json!({"deduplicate": false})));
-    assert_eq!(seen[6].target, "/v2/monitors/m/deliveries/42?cursor=42.50");
-    assert_eq!(seen[4].target, "/v2/monitors/m/deliveries?after=13&limit=5");
+    assert_eq!(
+        seen[6].target,
+        "/v2/monitors/m/deliveries/dlv_42?cursor=dlv_42.50"
+    );
+    assert_eq!(
+        seen[4].target,
+        "/v2/monitors/m/deliveries?after=dlv_13&limit=5"
+    );
 }
 
 #[tokio::test]
