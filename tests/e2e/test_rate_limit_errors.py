@@ -25,8 +25,10 @@ OFFLINE_KEY = "keen_offline_stub"
 class _Stub(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, status: int, headers: dict, body: dict):
-        self.reply = (status, headers, json.dumps(body).encode())
+    def __init__(self, status: int, headers: dict, body: dict | bytes):
+        # Bytes are sent as they are (a gateway's page); anything else as JSON.
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.reply = (status, headers, raw)
         super().__init__(("127.0.0.1", 0), _Handler)
 
 
@@ -58,7 +60,7 @@ def stub(short_home):
     # `-p` runs start a version check; the seeded cache answers it.
     seed_update_cache(short_home)
 
-    def start(status: int, body: dict, headers: dict | None = None):
+    def start(status: int, body: dict | bytes, headers: dict | None = None):
         server = _Stub(status, headers or {}, body)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
@@ -97,7 +99,7 @@ def test_keyless_429_wait_hint_and_billing_url(stub):
     assert data["hint"] == hint
     assert data["billing_url"] == CONSOLE_URL
     # Added after every existing key.
-    assert list(data)[-2:] == ["hint", "billing_url"]
+    assert list(data)[-3:] == ["hint", "billing_url", "status"]
     assert res.err == (
         "error: Rate limit exceeded: Hourly limit for keyless requests reached. "
         "Retry after 10m 22s (622s)\n"
@@ -157,9 +159,28 @@ def test_out_of_credits_has_billing_url(stub):
     assert res.code == 5, res.err
     data = res.yaml()
     assert data["billing_url"] == CONSOLE_URL
-    assert list(data)[-2:] == ["hint", "billing_url"]
+    assert list(data)[-3:] == ["hint", "billing_url", "status"]
     assert "Out of credits" in data["hint"]
 
     res = run("search", "q", "--api-key", OFFLINE_KEY, "-p")
     assert res.code == 5
     assert f"Add credits: {CONSOLE_URL}" in res.err, res.err
+
+
+@pytest.mark.parametrize("body,headers", [
+    (b"", {}),
+    (b"<html><body>502 Bad Gateway</body></html>", {"Content-Type": "text/html"}),
+    ({}, {}),
+], ids=["empty", "html", "json-without-error"])
+def test_an_error_body_without_an_error_names_the_status(stub, body, headers):
+    # A gateway's answer with no `error` in its body (none, an HTML page, or
+    # JSON without the key): the status is all the CLI has, so the error
+    # names it, and `status` is in the error object.
+    run = stub(502, body, headers)
+    res = run("search", "q")
+    assert res.code == 9, res.err
+    data = res.yaml()
+    assert data["error"] == "Request failed (HTTP 502 Bad Gateway)"
+    assert data["status"] == 502
+    assert list(data)[-1] == "status"
+    assert res.err == "error: Request failed (HTTP 502 Bad Gateway)\n"

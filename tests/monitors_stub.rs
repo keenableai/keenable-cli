@@ -719,6 +719,29 @@ async fn live_monitor_flags_the_api_would_refuse_are_usage_errors() {
 }
 
 #[tokio::test]
+async fn live_trigger_and_restore_send_zero_content_length() {
+    let stub = Stub::start(Routes::from([
+        ("POST /v2/monitors/m/trigger", (202, json!({"id":"m"}))),
+        ("POST /v2/monitors/m/restore", (200, json!({"id":"m"}))),
+    ]))
+    .await;
+    let home = Home::new("empty-post");
+    for action in ["trigger", "restore"] {
+        let out = live(&stub, &home, &[action, "m"]).await;
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    let seen = stub.seen();
+    assert_eq!(seen.len(), 2);
+    for call in &seen {
+        assert_eq!(
+            call.headers.get("content-length").map(String::as_str),
+            Some("0")
+        );
+        assert!(call.body.is_none());
+    }
+}
+
+#[tokio::test]
 async fn live_deleted_filter_and_credential_binding() {
     let stub = Stub::start(Routes::from([
         (
