@@ -261,7 +261,7 @@ enum Action {
         #[arg(long, conflicts_with = "schedule_kind")]
         no_schedule: bool,
         /// Remove the webhook and its secret (webhook: null)
-        #[arg(long, conflicts_with_all=["webhook","webhook_headers","events"])]
+        #[arg(long, conflicts_with_all=["webhook","webhook_headers","webhook_header_env","events"])]
         no_webhook: bool,
     },
     /// Pause a monitor (status: paused)
@@ -378,7 +378,7 @@ impl LiveArgs {
             Action::Trigger { id } => one(Method::POST, &id, "/trigger"),
             Action::Restore { id } => one(Method::POST, &id, "/restore"),
             Action::Deliveries { id, after, limit } => {
-                view = View::LiveList;
+                view = View::LiveDeliveryList;
                 one(Method::GET, &id, "/deliveries")
                     .param("after", after)
                     .param("limit", limit)
