@@ -1,11 +1,15 @@
-"""monitors-v1 — the Monitors API (/v1/monitors) through the CLI, against the live API.
+"""monitors-v1 and monitors — the Monitors API (/v1/monitors and /v2/monitors) through the CLI, against the live API.
 
-Read-only calls (list, stats, an unknown id), the keyless refusal, and one
-full lifecycle: create → get → results → pause → resume → delete. The lifecycle monitor
-has no schedule and no webhook, so it never runs or sends anything, and it is
-deleted at the end (monitors are free; an organization holds up to 100 active
-ones). Monitors left behind by an interrupted run carry the same name prefix
-and are deleted before the next create.
+Read-only calls (list, stats, an unknown id), the keyless refusal, and two
+lifecycles. v1: create → get → results → pause → resume → delete; the monitor
+has no schedule and no webhook, so it never runs or sends anything. v2: create
+with --live and a numeric --snippet-max-length → get → update the length to
+`default` → get → delete; it has no webhook, and its query names no real topic,
+so a delivery it makes has no results (only a delivery with results is paid).
+Both are deleted at the end. An organization's active monitors are capped (v1
+and v2 together), so each test frees what it made. Monitors left behind by an
+interrupted run carry the same name prefix and are deleted before the next
+create.
 """
 
 import pytest
@@ -123,7 +127,7 @@ def test_monitor_lifecycle(kn):
     # delete leftovers) in the organization that owns KEENABLE_API_KEY.
     assert "monitor_limit_reached" not in res.out, (
         "the organization behind KEENABLE_API_KEY is at its active-monitor limit "
-        "(100); pause or delete unused monitors there")
+        "(v1 and v2 monitors count together); pause or delete unused monitors there")
     assert res.code == 0, (res.out, res.err)
     created = res.yaml()
     mon_id = created["id"]
@@ -173,3 +177,66 @@ def test_monitor_lifecycle(kn):
     gone = kn("monitors-v1", "get", mon_id)
     assert gone.code == 8, (gone.out, gone.err)
     assert gone.yaml()["code"] == "not_found"
+
+
+def _delete_live_leftovers(kn):
+    """Delete v2 monitors an interrupted earlier run left behind."""
+    for status in ("active", "paused"):
+        cursor = None
+        for _ in range(20):
+            args = ["monitors", "list", "--status", status, "--limit", "100"]
+            if cursor:
+                args += ["--cursor", cursor]
+            res = kn(*args)
+            assert res.code == 0, (res.out, res.err)
+            page = res.yaml()
+            for m in page["data"]:
+                if (m.get("name") or "").startswith(E2E_PREFIX):
+                    kn("monitors", "delete", m["id"], "--yes")
+            cursor = page.get("next_cursor")
+            if not page.get("has_more") or not cursor:
+                break
+
+
+def test_live_monitor_lifecycle(kn):
+    _delete_live_leftovers(kn)
+
+    name = e2e_name()
+    query = "keenable cli e2e placeholder topic " + name[len(E2E_PREFIX):]
+    res = kn("monitors", "create", query, "--name", name, "--live",
+             "--snippet-max-length", "300")
+    assert "monitor_limit_reached" not in res.out, (
+        "the organization behind KEENABLE_API_KEY is at its active-monitor limit "
+        "(v1 and v2 monitors count together); pause or delete unused monitors there")
+    assert res.code == 0, (res.out, res.err)
+    created = res.yaml()
+    mon_id = created["id"]
+    try:
+        assert created["name"] == name
+        assert created["search"]["query"] == query
+        assert created["schedule"] == "live"
+        assert created["snippet_max_length"] == 300
+
+        got = kn("monitors", "get", mon_id)
+        assert got.code == 0, (got.out, got.err)
+        got = got.yaml()
+        assert got["id"] == mon_id
+        assert got["schedule"] == "live"
+        assert got["snippet_max_length"] == 300
+
+        reset = kn("monitors", "update", mon_id, "--snippet-max-length", "default")
+        assert reset.code == 0, (reset.out, reset.err)
+        assert reset.yaml()["snippet_max_length"] is None
+
+        got = kn("monitors", "get", mon_id)
+        assert got.code == 0, (got.out, got.err)
+        got = got.yaml()
+        assert got["snippet_max_length"] is None
+        assert got["schedule"] == "live"
+    finally:
+        deleted = kn("monitors", "delete", mon_id, "--yes")
+        assert deleted.code == 0, (deleted.out, deleted.err)
+
+    gone = kn("monitors", "get", mon_id)
+    assert gone.code == 0, (gone.out, gone.err)
+    assert gone.yaml()["status"] == "deleted"
