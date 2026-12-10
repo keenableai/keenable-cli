@@ -280,10 +280,11 @@ pub(super) async fn delete(id: &str, yes: bool, output: Output, api_key: Option<
 /// A value that pastes unchanged into POSIX shells, zsh and PowerShell
 /// as the `=value` of an attached `--flag=value`: no quoting, globbing,
 /// `~` / `=` expansion (zsh MAGIC_EQUAL_SUBST) or PowerShell array or
-/// splat syntax. A leading `-` is fine in the attached form.
+/// splat syntax, and no leading `/`, which Git Bash rewrites as a Windows
+/// path. A leading `-` is fine in the attached form.
 pub(super) fn paste_safe(value: &str) -> bool {
     !value.is_empty()
-        && !value.starts_with('=')
+        && !value.starts_with(['=', '/'])
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._+/=-".contains(&b))
@@ -416,7 +417,7 @@ mod tests {
             assert!(paste_safe(ok), "{ok}");
         }
         for odd in [
-            "", "a b", "it's", "a$b", "a,b", "a;b", "a`b", "~/p", "a~b", "=x", "@a",
+            "", "a b", "it's", "a$b", "a,b", "a;b", "a`b", "~/p", "a~b", "=x", "@a", "/draft",
         ] {
             assert!(!paste_safe(odd), "{odd}");
         }

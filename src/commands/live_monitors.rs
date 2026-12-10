@@ -369,38 +369,70 @@ fn one(method: Method, id: &str, suffix: &str) -> Call {
     Call::new(method, format!("{ROOT}/{}{suffix}", monitors::segment(id))).on_monitor(id)
 }
 
-/// `keenable monitors list` with these filters, for the next-page hint:
-/// None when a value isn't `paste_safe` or a one-shot `--api-key` was given
-/// (it is never printed).
-fn list_command(
-    status: Option<&str>,
-    name: Option<&str>,
+/// One `list` filter: its query parameter and the `--flag=value` that
+/// asks for it again.
+struct Filter {
+    param: String,
+    value: String,
+    flag: &'static str,
+    arg: String,
+}
+
+/// The list filters as given, in one place for the request and the hint.
+fn list_filters(
+    status: Option<String>,
+    name: Option<String>,
     limit: Option<u64>,
-    metadata: &[(String, String)],
-    api_key: Option<&str>,
-) -> Option<String> {
-    if api_key.is_some() {
+    metadata: Vec<(String, String)>,
+) -> Vec<Filter> {
+    let one = |param: &str, flag, value: String| Filter {
+        param: param.into(),
+        arg: value.clone(),
+        value,
+        flag,
+    };
+    let mut filters = Vec::new();
+    filters.extend(status.map(|v| one("status", "status", v)));
+    filters.extend(name.map(|v| one("name", "name", v)));
+    filters.extend(limit.map(|v| one("limit", "limit", v.to_string())));
+    for (k, v) in metadata {
+        filters.push(Filter {
+            param: format!("metadata[{k}]"),
+            arg: format!("{k}={v}"),
+            value: v,
+            flag: "metadata",
+        });
+    }
+    filters
+}
+
+/// Variables that pick the key, the API or the stored config. A one-shot
+/// `VAR=… keenable …` can't be told from an exported one, so a printed
+/// command could page another organization's list.
+const ACCOUNT_ENV: [&str; 3] = [
+    "KEENABLE_API_KEY",
+    crate::constants::API_URL_ENV,
+    "KEENABLE_HOME",
+];
+
+fn account_overridden(api_key_flag: bool) -> bool {
+    api_key_flag
+        || ACCOUNT_ENV
+            .iter()
+            .any(|var| std::env::var_os(var).is_some_and(|v| !v.is_empty()))
+}
+
+/// `keenable monitors list` with these filters, for the next-page hint;
+/// None when the account was overridden or a value isn't `paste_safe`.
+fn list_command(filters: &[Filter], overridden: bool) -> Option<String> {
+    if overridden || !filters.iter().all(|f| monitors::paste_safe(&f.arg)) {
         return None;
     }
     let mut command = String::from("keenable monitors list");
-    let mut add = |flag: &str, value: &str| {
-        command.push_str(&format!(" --{flag}={value}"));
-        monitors::paste_safe(value)
-    };
-    let mut safe = true;
-    if let Some(status) = status {
-        safe &= add("status", status);
+    for f in filters {
+        command.push_str(&format!(" --{}={}", f.flag, f.arg));
     }
-    if let Some(name) = name {
-        safe &= add("name", name);
-    }
-    if let Some(limit) = limit {
-        safe &= add("limit", &limit.to_string());
-    }
-    for (k, v) in metadata {
-        safe &= add("metadata", &format!("{k}={v}"));
-    }
-    safe.then_some(command)
+    Some(command)
 }
 
 impl LiveArgs {
@@ -429,17 +461,12 @@ impl LiveArgs {
                 metadata,
             } => {
                 view = View::List;
-                let next_page =
-                    list_command(status.as_deref(), name.as_deref(), limit, &metadata, key);
-                let mut call = Call::new(Method::GET, ROOT.into())
-                    .param("status", status)
-                    .param("name", name)
-                    .param("cursor", cursor)
-                    .param("limit", limit);
-                for (k, v) in metadata {
-                    call.query.push((format!("metadata[{k}]"), v));
+                let filters = list_filters(status, name, limit, metadata);
+                let mut call = Call::new(Method::GET, ROOT.into()).param("cursor", cursor);
+                call.next_page = list_command(&filters, account_overridden(key.is_some()));
+                for f in filters {
+                    call.query.push((f.param, f.value));
                 }
-                call.next_page = next_page;
                 call
             }
             Action::Get { id } => one(Method::GET, &id, ""),
@@ -586,7 +613,53 @@ fn status(id: &str, value: &str) -> Call {
 
 #[cfg(test)]
 mod tests {
-    use super::moved_from_v1;
+    use super::{Action, list_command, list_filters, moved_from_v1};
+
+    /// The list flags of a parsed `keenable monitors list ...` command line.
+    type ListFlags = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<u64>,
+        Vec<(String, String)>,
+    );
+
+    fn parse_list(line: &str) -> ListFlags {
+        use clap::Parser;
+        let cli = crate::Cli::try_parse_from(line.split(' ')).unwrap();
+        let crate::Commands::LiveMonitors(args) = cli.command else {
+            panic!("{line}")
+        };
+        let Action::List {
+            status,
+            name,
+            cursor,
+            limit,
+            metadata,
+        } = args.action
+        else {
+            panic!("{line}")
+        };
+        (status, name, cursor, limit, metadata)
+    }
+
+    #[test]
+    fn the_next_page_command_asks_for_the_same_filters_and_the_new_cursor() {
+        let first = "keenable monitors list --limit 1 --name=-draft --status active --metadata team=research --cursor=cur_2 -p";
+        let (status, name, cursor, limit, metadata) = parse_list(first);
+        assert_eq!(cursor.as_deref(), Some("cur_2"));
+        let filters = list_filters(status.clone(), name.clone(), limit, metadata.clone());
+        let command = list_command(&filters, false).unwrap();
+        let next = parse_list(&format!("{command} --cursor=-cur_3 -p"));
+        assert_eq!(next, (status, name, Some("-cur_3".into()), limit, metadata));
+        // An account override or a value that isn't paste-safe: no command.
+        assert!(list_command(&filters, true).is_none());
+        for name in ["EU  AI", "/draft", "~x"] {
+            let filters = list_filters(None, Some(name.into()), None, Vec::new());
+            assert!(list_command(&filters, false).is_none(), "{name}");
+        }
+    }
+
     use clap::error::ErrorKind;
 
     fn check(args: &[&str], token: &str) -> Option<(ErrorKind, String)> {

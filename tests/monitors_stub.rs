@@ -780,77 +780,61 @@ async fn restore_and_delivery_page_404s_have_their_own_hints() {
     );
 }
 
-/// `keenable <args>` with the key in KEENABLE_API_KEY, as a user with a
-/// key in the environment runs it.
-async fn with_env_key(stub: &Stub, home: &Home, args: &[&str]) -> (Output, String) {
+#[tokio::test]
+async fn an_account_override_gets_the_cursor_only_from_page_two_to_three() {
+    // The stub runs every command with KEENABLE_API_URL and KEENABLE_HOME
+    // set, and here a one-shot KEENABLE_API_KEY too: any of them could
+    // pick another account, so no standalone command is printed.
+    let page = json!({"data": [{"id": "mon_3"}], "has_more": true, "next_cursor": "cur_3"});
+    let stub = Stub::start(Routes::from([("GET /v2/monitors", (200, page))])).await;
+    let home = Home::new("paging");
+    let first = [
+        "monitors",
+        "list",
+        "--status",
+        "active",
+        "--limit",
+        "1",
+        "--cursor=cur_2",
+        "-p",
+    ];
     let out = keenable(
         &home.0,
         &stub.base,
-        args,
-        &[("KEENABLE_API_KEY", "keen_test")],
+        &first,
+        &[("KEENABLE_API_KEY", "keen_b")],
     )
     .await;
     let stderr = text(&out.stderr);
-    (out, stderr)
-}
-
-/// The command on the line under "More monitors:", split into arguments.
-fn printed_command(stderr: &str) -> Vec<String> {
-    let mut lines = stderr.lines();
-    lines
-        .find(|l| l.trim() == "More monitors:")
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("keenable monitors list"), "{stderr}");
+    assert!(!stderr.contains("keen_b"), "{stderr}");
+    assert!(stderr.contains("in place of any --cursor"), "{stderr}");
+    let arg = stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("--cursor="))
         .unwrap_or_else(|| panic!("{stderr}"));
-    let command = lines.next().unwrap().trim();
-    let args: Vec<String> = command.split(' ').map(String::from).collect();
-    assert_eq!(args[0], "keenable", "{command}");
-    args[1..].to_vec()
-}
-
-#[tokio::test]
-async fn following_the_next_page_command_reads_page_three() {
-    let page = json!({"data": [{"id": "mon_3"}], "has_more": true, "next_cursor": "-cur_3"});
-    let stub = Stub::start(Routes::from([("GET /v2/monitors", (200, page))])).await;
-    let home = Home::new("paging");
-    // Page two, already with a cursor and a hyphen-leading name.
-    let (out, stderr) = with_env_key(
-        &stub,
-        &home,
-        &[
-            "monitors",
-            "list",
-            "--status",
-            "active",
-            "--name=-draft",
-            "--limit",
-            "1",
-            "--metadata",
-            "team=research",
-            "--cursor=cur_2",
-            "-p",
-        ],
+    // Following it: the first command with its cursor replaced.
+    let mut next: Vec<&str> = first
+        .iter()
+        .copied()
+        .filter(|a| !a.starts_with("--cursor"))
+        .collect();
+    next.push(arg);
+    let out = keenable(
+        &home.0,
+        &stub.base,
+        &next,
+        &[("KEENABLE_API_KEY", "keen_b")],
     )
     .await;
-    assert!(out.status.success(), "{stderr}");
-    let next = printed_command(&stderr);
-    assert_eq!(
-        next.join(" "),
-        "monitors list --status=active --name=-draft --limit=1 --metadata=team=research --cursor=-cur_3 -p"
-    );
-    let args: Vec<&str> = next.iter().map(String::as_str).collect();
-    let (out, stderr) = with_env_key(&stub, &home, &args).await;
-    assert!(out.status.success(), "{stderr}");
+    assert!(out.status.success(), "{}", text(&out.stderr));
     let seen = stub.seen();
-    let (first, last) = (&seen[0].target, &seen[seen.len() - 1].target);
-    assert!(first.contains("cursor=cur_2"), "{first}");
-    assert!(last.contains("cursor=-cur_3"), "{last}");
-    for part in [
-        "status=active",
-        "name=-draft",
-        "limit=1",
-        "metadata%5Bteam%5D=research",
-    ] {
-        assert!(last.contains(part), "{part}: {last}");
-    }
+    let last = &seen[seen.len() - 1];
+    assert!(last.target.contains("cursor=cur_3"), "{}", last.target);
+    assert!(last.target.contains("status=active"), "{}", last.target);
+    assert!(last.target.contains("limit=1"), "{}", last.target);
 }
 
 #[tokio::test]
@@ -871,19 +855,19 @@ async fn the_next_page_hint_falls_back_when_the_command_cant_be_printed() {
         "{stderr}"
     );
     assert!(!stderr.contains("keen_test"), "{stderr}");
-    // A filter that would need quoting: the same, without the command.
-    let home = Home::new("quoted");
-    let (out, stderr) = with_env_key(
-        &stub,
-        &home,
-        &["monitors", "list", "--name", "EU  AI", "-p"],
-    )
-    .await;
-    assert!(out.status.success(), "{stderr}");
-    assert!(
-        stderr.lines().any(|l| l.trim() == "--cursor=cur_3"),
-        "{stderr}"
-    );
+    // A filter that would need quoting or a path-like name: the same.
+    for name in ["EU  AI", "/draft"] {
+        let (out, _, stderr) = monitors(&stub, &["list", "--name", name, "-p"]).await;
+        assert!(out.status.success(), "{stderr}");
+        assert!(
+            stderr.lines().any(|l| l.trim() == "--cursor=cur_3"),
+            "{name}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("keenable monitors list"),
+            "{name}: {stderr}"
+        );
+    }
     // A cursor a shell would change: read it from the output.
     for odd in ["~/p2", "=x", "a b"] {
         let stub = Stub::start(Routes::from([(

@@ -31,9 +31,10 @@ that heading into the version number.
 - `keenable monitors create --help` leads with a Live Monitor (`--live`).
 - `keenable monitors list -p` prints the command for the next page, with
   the same filters and `--cursor=<next_cursor>`, on a line of its own when
-  there are more pages. After a one-shot `--api-key` (never printed) or a
-  value that would need quoting, it prints `--cursor=<next_cursor>` to put
-  in place of the current one. YAML and JSON output are unchanged.
+  there are more pages. When `--api-key`, `KEENABLE_API_KEY`,
+  `KEENABLE_API_URL` or `KEENABLE_HOME` picked the account, or a value would
+  need quoting, it prints `--cursor=<next_cursor>` to put in place of the
+  current one. YAML and JSON output are unchanged.
 
 ## 0.13.0 - 2026-12-09
 
