@@ -16,6 +16,9 @@ that heading into the version number.
   removed v1 commands and flags now point there instead of at `monitors-v1`.
 - `keenable monitors create|update --webhook ... -p` prints the one-time
   `webhook.secret` on stderr too, so it isn't lost when stdout is discarded.
+- `keenable monitors get` (or any command) on a deleted monitor now hints
+  `keenable monitors restore <ID>` and `keenable monitors list --status
+  deleted`, instead of the API's REST call.
 
 ## 0.13.0 - 2026-12-09
 

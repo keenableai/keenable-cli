@@ -415,6 +415,29 @@ impl ApiError {
         }
     }
 
+    /// The id of a deleted Live Monitor from its 404 (`Monitor mon_… is
+    /// deleted; restore it with POST /v2/monitors/mon_…/restore until …`),
+    /// so the hint can name the CLI command instead of the REST call. The
+    /// id must be a plain `mon_` id and the same in both places, since it is
+    /// printed back into a command; anything else keeps the server's fix.
+    fn deleted_monitor_id(&self) -> Option<&str> {
+        if self.status != 404 || self.code.as_deref() != Some("not_found") {
+            return None;
+        }
+        let rest = self.message.as_deref()?.strip_prefix("Monitor ")?;
+        let (id, tail) = rest.split_once(' ')?;
+        let suffix = id.strip_prefix("mon_")?;
+        let plain = !suffix.is_empty()
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        let until = tail
+            .strip_prefix("is deleted; restore it with POST /v2/monitors/")?
+            .strip_prefix(id)?
+            .strip_prefix("/restore until ")?;
+        (plain && until.starts_with(|c: char| c.is_ascii_digit())).then_some(id)
+    }
+
     /// Codes whose cause is not what the CLI's status-based hint assumes:
     /// a fetch target refusing or failing (not the key, plan or request), a
     /// private URL (not the key), a pay-per-request payment (not account
@@ -452,6 +475,11 @@ impl ApiError {
         }
         if self.is_auth_error() {
             return Some(LOGIN_HINT.into());
+        }
+        if let Some(id) = self.deleted_monitor_id() {
+            return Some(format!(
+                "Restore it with `keenable monitors restore {id}`; `keenable monitors list --status deleted` lists what can still be restored."
+            ));
         }
         match self.status {
             400 | 422 => Some(
@@ -884,6 +912,51 @@ pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_deleted_monitor_404_names_the_restore_command() {
+        let deleted = |message: &str| ApiError {
+            error: "Not found".into(),
+            status: 404,
+            code: Some("not_found".into()),
+            message: Some(message.into()),
+            fix: Some(
+                "Nothing was found for this request: read \"message\", correct it and retry."
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let e = deleted(
+            "Monitor mon_04860ac3f5114c62 is deleted; restore it with POST /v2/monitors/mon_04860ac3f5114c62/restore until 2027-01-09T11:33:49Z.",
+        );
+        let hint = e.hint(true).unwrap();
+        assert!(
+            hint.contains("keenable monitors restore mon_04860ac3f5114c62"),
+            "{hint}"
+        );
+        assert!(hint.contains("--status deleted"), "{hint}");
+        // Any other 404 keeps the server's fix, and an id that isn't plain
+        // is never printed into a command.
+        for other in [
+            "Monitor mon_1 not found.",
+            "Monitor mon_1;rm is deleted; restore it with POST /v2/monitors/mon_1;rm/restore until 2027-01-09T11:33:49Z.",
+            // The restore path names another monitor.
+            "Monitor mon_a is deleted; restore it with POST /v2/monitors/mon_b/restore until 2027-01-09T11:33:49Z.",
+            // Not a monitor id: would read as a flag.
+            "Monitor --help is deleted; restore it with POST /v2/monitors/--help/restore until 2027-01-09T11:33:49Z.",
+            "Monitor mon_ is deleted; restore it with POST /v2/monitors/mon_/restore until 2027-01-09T11:33:49Z.",
+            // No deadline.
+            "Monitor mon_1 is deleted; restore it with POST /v2/monitors/mon_1/restore until .",
+        ] {
+            assert!(
+                deleted(other)
+                    .hint(true)
+                    .unwrap()
+                    .starts_with("Nothing was found"),
+                "{other}"
+            );
+        }
+    }
 
     #[test]
     fn cause_joins_the_chain_below_the_message() {

@@ -408,6 +408,7 @@ def test_live_monitor_lifecycle(kn, no_leftovers):
     assert gone.code == 8, (gone.out, gone.err)
     assert gone.yaml()["code"] == "not_found"
     assert "restore" in gone.yaml()["message"], gone.out
+    assert f"keenable monitors restore {mon_id}" in gone.yaml()["hint"], gone.out
     listed = kn("monitors", "list", "--status", "deleted", "--name", name)
     assert listed.code == 0, (listed.out, listed.err)
     deleted = [m for m in listed.yaml()["data"] if m["id"] == mon_id]
