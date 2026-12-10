@@ -815,17 +815,21 @@ pub fn set_keeps_builtin_tools(flag: &str, keep: bool) {
 
 const CODEX_WEB_SEARCH_RECORD: &str = "codex_web_search";
 
-/// Record the value configure-mcp replaced, unless a record already exists.
-/// Called only once the Codex config was written.
-pub fn record_codex_web_search(previous: Option<Value>) {
-    update_config(|map| {
+/// Record the value configure-mcp replaces, unless a record already exists.
+/// Called before the Codex config is written; true when this call added
+/// the record (the caller removes it again if that write fails).
+pub fn try_record_codex_web_search(previous: Option<Value>) -> Result<bool, ConfigError> {
+    let mut inserted = false;
+    try_update_config(|map| {
         if !map.contains_key(CODEX_WEB_SEARCH_RECORD) {
             map.insert(
                 CODEX_WEB_SEARCH_RECORD.to_string(),
                 serde_json::json!({ "previous": previous.unwrap_or(Value::Null) }),
             );
+            inserted = true;
         }
-    });
+    })?;
+    Ok(inserted)
 }
 
 /// The recorded value, without removing it: `Ok(None)` when configure never

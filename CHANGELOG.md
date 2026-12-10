@@ -17,7 +17,9 @@ that heading into the version number.
   recorded in `~/.keenable/config.json` (`codex_web_search`), and
   `reset --codex` puts it back, unless you changed the key since. Reset also
   runs for Codex when only that record is left. `--keep-builtin-tools` leaves
-  Codex's web search on too.
+  Codex's web search on too. `configure-mcp` (status) and `doctor` report
+  Codex's `web_search` left on as an issue, unless `--keep-builtin-tools`
+  kept it. A comment on the `web_search` line survives configure and reset.
 - The Cursor hint names the current settings path, Cursor Settings → Agents
   → Context and Tools.
 - **Breaking:** `keenable monitors` now calls Live Monitors v2 (`/v2/monitors`).

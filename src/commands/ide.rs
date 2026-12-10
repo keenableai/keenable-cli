@@ -155,10 +155,14 @@ fn is_toml(path: &Path) -> bool {
 /// the config back MUST NOT proceed on `Err`, or they would replace the
 /// user's entire file with just the keenable entry.
 pub fn read_config(path: &PathBuf) -> Result<Value, String> {
-    if !path.exists() {
-        return Ok(json!({}));
-    }
-    let content = fs::read_to_string(path).map_err(|e| format!("cannot read: {}", e))?;
+    // Only a file that is not there reads as empty: one that can't be
+    // looked up (no permission on its directory) is an error, not a
+    // missing file.
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(e) => return Err(format!("cannot read: {}", e)),
+    };
     let value: Value = if is_toml(path) {
         // Not the parser's Display: it quotes the offending line, which
         // can be the one holding the API key.
@@ -270,7 +274,23 @@ fn sync_toml_table(
                 sync_toml_table(t, ov.and_then(|v| v.as_object()), dv.as_object().unwrap());
             }
         } else {
-            table.insert(k, json_to_toml_item(dv));
+            let mut item = json_to_toml_item(dv);
+            // A scalar replaced by a scalar keeps its comments and spacing
+            // (`web_search = "live" # why` keeps `# why`).
+            if let (Some(toml_edit::Item::Value(old)), toml_edit::Item::Value(new)) =
+                (table.get(k), &mut item)
+                && !matches!(
+                    old,
+                    toml_edit::Value::InlineTable(_) | toml_edit::Value::Array(_)
+                )
+                && !matches!(
+                    new,
+                    toml_edit::Value::InlineTable(_) | toml_edit::Value::Array(_)
+                )
+            {
+                *new.decor_mut() = old.decor().clone();
+            }
+            table.insert(k, item);
         }
     }
 }
