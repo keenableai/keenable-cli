@@ -1,90 +1,35 @@
+# Live Monitors (/v2/monitors). The agent view of the page (the .md) shows the Go and curl tabs of "Create a Live Monitor"; humans see a code card.
+# Every create sends a run-scoped Idempotency-Key (data-breaches-zero-days-<run id>-<tab>), never the literal one on the page: a replay inside 24 hours returns the first create, even after it was deleted.
+# Cost: only a delivery with results is billed. Each create makes a first delivery at once and then one every 10 minutes. Prefer checks that end in a 4xx (nothing is created).
+# Free probe: claims that need a delivery or a trigger use one extra monitor, created before the claims, with a run-unique query that names no real topic ("docs-qa-<run id> qxzv"), schedule {"interval": "520w"} and a webhook to a public HTTPS receiver you control. Its deliveries are empty and free.
+# Record the id of every create that succeeds, claim probes included, and delete them all in the card-level cleanup, which runs last and also when a block or claim fails.
+# Order: blocks, then claims in the order listed (the bulk-delete check runs before the single DELETE), then cleanup.
 page: products/monitors
 family: product
-surfaces: [rest, sdk-py, sdk-ts, sdk-go, sdk-rust, cli, mcp]
+surfaces: [rest, sdk-go, sdk-py, sdk-ts, sdk-rust, mcp]
 auth: keyed
 run:
-  - block: "Try a monitor: keenable monitors create \"new open-weights LLM releases\" --every 1d"
-    lang: bash
-    expect: "Exit 0 after keenable login (or KEENABLE_API_KEY). YAML with an id starting mon_, status active and a schedule of type interval."
-    skip: null
-    cleanup: "delete the monitor"
-  - block: "Try a monitor: keenable monitors results <id> --min-importance 4 -p"
-    lang: bash
-    expect: "Exit 0. On a new monitor, stderr says No results yet. A search monitor only sees pages crawled after it was created."
-    skip: null
-  - block: "Create a monitor, TypeScript tab (webhook with monitor.result.found and monitor.disabled)"
-    lang: typescript
-    expect: "Exits 0 with KEENABLE_API_KEY set. Prints mon_<id> active, then a secret starting whsec_."
-    skip: null
-    cleanup: "delete the monitor"
-  - block: "Create a monitor, Python tab"
-    lang: python
-    expect: "Exits 0. Prints mon_<id> active, then whsec_<secret>."
-    skip: null
-    cleanup: "delete the monitor"
-  - block: "Create a monitor, Go tab"
+  - block: "Create a Live Monitor, Go tab (data breaches and zero-days, MinImportance notable, then Monitors.Deliveries)"
     lang: go
-    expect: "Same as the Python tab."
+    expect: "Exits 0 with KEENABLE_API_KEY set. Prints mon_<id> active, then 0 or more lines of dlv_<n>, importance and URL; each importance is notable or major."
     skip: "CI only"
     cleanup: "delete the monitor"
-  - block: "Create a monitor, Rust tab"
-    lang: rust
-    expect: "Same as the Python tab."
-    skip: "CI only"
-    cleanup: "delete the monitor"
-  - block: "Create a monitor, curl tab (POST /v1/monitors with Idempotency-Key open-weights-llm-releases)"
+  - block: "Create a Live Monitor, curl tab (POST /v2/monitors with Idempotency-Key data-breaches-zero-days, then GET deliveries)"
     lang: bash
-    expect: "HTTP 201 JSON with id (mon_...), status active, webhook.secret starting whsec_. Sending it again within 24 hours returns the same id."
+    expect: "Exits 0. Prints the monitor id (mon_...), then HTTP 200 JSON with data[] and has_more; data may be empty if the first delivery hasn't arrived yet. Without KEENABLE_API_KEY it stops at once with Set KEENABLE_API_KEY."
     skip: null
-    cleanup: "delete the monitor"
-  - block: "Read the results, TypeScript tab (client.monitors.results, limit 10)"
-    lang: typescript
-    expect: "Run with the id of a monitor created above in place of mon_3kq9z2c8f1a04b7d9e6f5a21. Exits 0; prints 0 to 10 lines of importance, title, URL, importance 3 to 5."
-    skip: null
-  - block: "Read the results, Python tab"
-    lang: python
-    expect: "Same as the TypeScript tab."
-    skip: null
-  - block: "Read the results, Go tab"
-    lang: go
-    expect: "Same as the TypeScript tab."
-    skip: "CI only"
-  - block: "Read the results, Rust tab"
-    lang: rust
-    expect: "Same as the TypeScript tab."
-    skip: "CI only"
-  - block: "Read the results, curl tab (GET /v1/monitors/{id}/results?limit=10)"
+    cleanup: "keep it: the deliveries read and several claims use it; the card-level cleanup deletes it"
+  - block: "Read deliveries: curl GET /v2/monitors/$MONITOR_ID/deliveries?after=$LAST_DELIVERY_ID"
     lang: bash
-    expect: "HTTP 200 JSON with data[] (at most 10) and next_cursor; each item has id, url, title, importance, matched_at."
+    expect: "Before the block, poll GET /v2/monitors/$MONITOR_ID/deliveries (MONITOR_ID from the curl tab) every 10 seconds for up to 180 seconds until data holds a delivery; fail the block if none comes. An empty results list in it is fine. Set LAST_DELIVERY_ID to that delivery's id (dlv_...). Then: HTTP 200 JSON with data[] of the deliveries after it, oldest first (may be empty), and has_more. Each delivery has id, delivered_at, results and truncated."
     skip: null
-  - block: "Create a page monitor, TypeScript tab (example.com/pricing, interval 1h)"
-    lang: typescript
-    expect: "Exits 0 and prints mon_<id> page active then whsec_<secret>, or fails with 400 monitor_option_not_supported if page monitors are not rolled out to the org."
-    skip: null
-    cleanup: "delete the monitor"
-  - block: "Create a page monitor, Python tab"
-    lang: python
-    expect: "Same as the TypeScript tab."
-    skip: null
-    cleanup: "delete the monitor"
-  - block: "Create a page monitor, Go tab"
-    lang: go
-    expect: "Same as the TypeScript tab."
-    skip: "CI only"
-    cleanup: "delete the monitor"
-  - block: "Create a page monitor, Rust tab"
-    lang: rust
-    expect: "Same as the TypeScript tab."
-    skip: "CI only"
-    cleanup: "delete the monitor"
-  - block: "Create a page monitor, curl tab"
+  - block: "Read more results of a delivery: curl GET /v2/monitors/$MONITOR_ID/deliveries/$DELIVERY_ID?cursor=$NEXT_CURSOR"
     lang: bash
-    expect: "HTTP 201 with type page, status active and webhook.secret; or 400 monitor_option_not_supported."
-    skip: null
-    cleanup: "delete the monitor"
+    expect: "HTTP 200 JSON with results and next_cursor (null on the last page)."
+    skip: "Needs a delivery with more than 50 results, which needs max_results over 50 and bills every result past the 10th. Run only against an existing delivery that has next_cursor."
   - block: "Verify a webhook, TypeScript tab (verifyWebhook in a POST handler)"
     lang: typescript
-    expect: "With KEENABLE_WEBHOOK_SECRET set and a signed sample event posted: returns 204 and prints the event type; a bad signature returns 400; an empty secret throws at startup."
+    expect: "With KEENABLE_WEBHOOK_SECRET set and a signed monitor.delivered event posted (make_webhook_fixture.py): returns 204 and prints monitor.delivered; a bad signature or a timestamp more than 5 minutes off returns 400; an empty secret throws at startup."
     skip: null
   - block: "Verify a webhook, Python tab (Flask + verify_webhook)"
     lang: python
@@ -101,55 +46,77 @@ run:
 claims:
   - text: "Monitors needs an API key; without one the API returns 401 missing_api_key"
     source: "errors:missing_api_key"
-  - text: "type is search (default) or page"
-    source: "openapi:/v1/monitors#type"
-  - text: "Only the create response, and an update that adds a webhook to a monitor that had none, carry webhook.secret"
-    source: "live: POST /v1/monitors, then GET /v1/monitors/{id} and check webhook.secret is absent"
-  - text: "Idempotency-Key: same key and body within 24 hours returns the first monitor; a different body returns 409 idempotency_conflict"
+  - text: "Live Monitors run on /v2/monitors; create answers 201 with the monitor and its id"
+    source: "openapi:/v2/monitors#post.responses"
+  - text: "The first delivery comes at once with the fitting pages of the last days, even when it has no results"
+    source: "live: GET /v2/monitors/{id}/deliveries on the curl tab's monitor within minutes of the create"
+  - text: "Idempotency-Key: same key and body within 24 hours returns the first response with Idempotent-Replayed: true; another body returns 409 idempotency_conflict"
     source: "errors:idempotency_conflict"
-  - text: "List results covers the last 500 results; importance is 1 to 5 and a monitor doesn't accept pages under 3"
-    source: "openapi:/v1/monitors/{id}/results#min_importance"
-  - text: "published_at_source is declared, url, x or text"
-    source: "openapi:/v1/monitors/{id}/results#published_at_source"
-  - text: "page.url is up to 2,048 characters; watch_for up to 1,000; sensitivity meaningful (default) or any"
-    source: "openapi:/v1/monitors#MonitorPageTarget"
-  - text: "Until page monitors reach the org, type page returns 400 monitor_option_not_supported"
-    source: "errors:monitor_option_not_supported"
-  - text: "Webhooks are signed under Standard Webhooks with headers webhook-id, webhook-timestamp, webhook-signature; timestamps more than 5 minutes off are refused"
+  - text: "The Python, TypeScript and Rust SDKs get Live Monitors in 0.6.0, which isn't released yet; use the Go SDK or curl"
+    source: "sdk-py: latest keenable release on PyPI has no /v2/monitors client (update this claim when 0.6.0 ships)"
+  - text: "search.moderation is moderate (the default) or strict; search.exclude_domains follows the Search rules"
+    source: "openapi:/v2/monitors#search.moderation"
+  - text: "min_importance is regular (the default), notable or major"
+    source: "openapi:/v2/monitors#min_importance"
+  - text: "max_results is 10 by default, null means no limit; a delivery over the limit has truncated: true"
+    source: "openapi:/v2/monitors#max_results"
+  - text: "snippet_max_length is 180 to 10,000; left out or null keeps the standard length"
+    source: "openapi:/v2/monitors#snippet_max_length"
+  - text: "deduplicate is true by default; with it on a result has duplicates, with it off a repeat has duplicate_of"
+    source: "openapi:/v2/monitors#deduplicate"
+  - text: "Without schedule a monitor delivers every 10 minutes and shows {\"interval\": \"10m\"}"
+    source: "live: read schedule in the curl tab's create response"
+  - text: "An interval is one unit (m, h, d, w) from 5m to 520w; cron has five fields at least 5 minutes apart; timezone defaults to UTC"
+    source: "live: POST /v2/monitors with {\"search\": {\"query\": \"docs-qa-<run id>\"}, \"schedule\": {\"interval\": \"1m\"}} and with {\"search\": {\"query\": \"docs-qa-<run id>\"}, \"schedule\": {\"cron\": \"*/2 * * * *\"}}; check each 400 invalid_request names the schedule rule"
+  - text: "\"schedule\": null returns 400 invalid_request"
+    source: "live: POST /v2/monitors with {\"search\": {\"query\": \"docs-qa-<run id>\"}, \"schedule\": null} and check the 400 names schedule"
+  - text: "Trigger answers 202 and makes a delivery even when it's empty; on a paused monitor it returns 409 request_rejected"
+    source: "live: poll the free probe's deliveries (up to 180 s) for the delivery its create made and save its id; POST /v2/monitors/{id}/trigger and check 202; poll with after=<saved id> (up to 180 s) for a distinct delivery with empty results and reason null, and keep the monitor.delivered event the receiver got for it. Then PATCH {\"status\": \"paused\"}, trigger again and check 409 request_rejected, and PATCH {\"status\": \"active\"} to resume it"
+  - text: "List deliveries covers the last 10 days, oldest first; limit defaults to 50, at most 100; a response stops adding deliveries past 30,000 snippet characters but always holds at least one"
+    source: "openapi:/v2/monitors/{id}/deliveries#limit"
+  - text: "A delivery has id, delivered_at, results, truncated; a result has url, title, snippet, importance, matched_at and published_at when known"
+    source: "openapi:/v2/monitors/{id}/deliveries"
+  - text: "A delivery shows 50 results a page; next_cursor (such as dlv_42.50) and next_url read the next page"
+    source: "openapi:/v2/monitors/{id}/deliveries/{delivery_id}#cursor"
+  - text: "In MCP, get_deliveries takes monitor_id and cursor"
+    source: "mcp:tools/list on https://api.keenable.ai/mcp?tools=monitors, keyed"
+  - text: "Only the response that creates the webhook carries webhook.secret (whsec_); later responses don't"
+    source: "live: PATCH the curl tab's monitor with {\"webhook\": {\"url\": \"https://hooks.example.com/docs-qa\"}}, check the response has webhook.secret (whsec_), then GET /v2/monitors/{id} and check it is absent"
+  - text: "webhook.events defaults to [monitor.delivered]; the others are monitor.created, updated, deleted, restored, paused and resumed"
+    source: "openapi:/v2/monitors#webhook.events"
+  - text: "webhook.headers takes up to 10 headers, never returned; Host, Content-Type, Content-Length and webhook-* are refused"
+    source: "live: POST /v2/monitors with {\"search\": {\"query\": \"docs-qa-<run id>\"}, \"webhook\": {\"url\": \"https://hooks.example.com/docs-qa\", \"headers\": {\"Host\": \"x\"}}} and check the 400 names webhook.headers"
+  - text: "Every event has id, type, created_at, metadata and data; monitor.delivered data holds monitor_id and delivery"
+    source: "live: read the monitor.delivered body the receiver got for the free probe's triggered delivery in the trigger claim above"
+  - text: "Events are signed under Standard Webhooks with webhook-id, webhook-timestamp, webhook-signature; timestamps more than 5 minutes off are refused"
     source: "sdk-ts: keenable 0.5.0 verifyWebhook"
-  - text: "Retries: answer 2xx within 15 seconds; backoff from 30 seconds doubling to 6 hours, up to 12 attempts; 4xx other than 408 or 429 isn't retried"
-    source: "live: point a monitor webhook at an endpoint that returns 500, then read GET /v1/monitors/{id}/deliveries for attempts and timing"
-  - text: "Event types: monitor.created, monitor.updated, monitor.deleted, monitor.run.created, monitor.run.completed, monitor.run.failed, monitor.disabled, monitor.result.found, monitor.result.changed, monitor.page.changed"
-    source: "openapi:/v1/monitors#MonitorWebhook.events"
-  - text: "Cron schedules run at least 10 minutes apart; timezone is IANA and defaults to UTC; interval is 10 minutes to 90 days; once is up to a year ahead"
-    source: "live: POST /v1/monitors with cron */5 * * * * and check 400 a cron schedule may run at most once every 10 minutes"
-  - text: "A page monitor without a schedule checks its page every hour"
-    source: "live: create a page monitor with no schedule and read upcoming_runs"
-  - text: "search.max_results is 1 to 100, default 10"
-    source: "openapi:/v1/monitors#MonitorSearch.max_results"
-  - text: "output_schema is at most 16 KB, 6 levels deep and 100 properties"
-    source: "live: POST /v1/monitors with a 7-level output_schema and check 400 invalid_request"
-  - text: "Disabled reasons: runs_failed after 10 failed runs in a row, webhook_unreachable after 3 days without a delivery, data_policy"
-    source: "openapi:/v1/monitors#MonitorDisabledReason.code"
-  - text: "100 active monitors per organization; the 101st create returns 403 monitor_limit_reached"
+  - text: "A failed send is retried after 5 minutes, 30 minutes and 3 hours; a 4xx other than 408 and 429 stops the retries; deliveries show webhook_status and webhook_status_code"
+    source: "openapi:/v2/monitors/{id}/deliveries#webhook_status"
+  - text: "List monitors is newest first, filters by status, name and metadata[key], pages with next_cursor; the default list leaves deleted monitors out"
+    source: "openapi:/v2/monitors#get.parameters"
+  - text: "Bulk: up to 500 monitors a call and 2 MiB, all or none; a bulk delete with an unknown ID deletes nothing and returns 404 not_found"
+    source: "live: before the single DELETE below, send DELETE /v2/monitors with {\"ids\": [<curl tab's monitor id>, \"mon_000000000000000000000000\"]}; check 404 not_found naming mon_000000000000000000000000, then GET the curl tab's monitor and check its status is not deleted"
+  - text: "DELETE returns the monitor with status deleted, deleted_at, next_delivery_at null and restorable_until 30 days later"
+    source: "live: DELETE the curl tab's monitor and read the response"
+  - text: "Restore within 30 days brings back the same id, settings and webhook secret"
+    source: "openapi:/v2/monitors/{id}/restore"
+  - text: "paused_reason is client, internal_error after 100 failed runs in a row, or insufficient_credits after 7 days without credits"
+    source: "openapi:/v2/monitors#paused_reason"
+  - text: "Deliveries with results cost $2 per 1,000, each including up to 10 results; results past the 10th cost $1 per 1,000"
+    source: "live: GET /v1/billing and compare the monitors.delivery prices; https://docs.keenable.ai/pricing.md must state the same"
+  - text: "An empty delivery is free; usage.total.amount_decimal gives a delivery's cost"
+    source: "live: read the free probe's empty deliveries and check usage.total.amount_decimal is 0"
+  - text: "20 active monitors per organization by default; creating, resuming or restoring above it returns 403 monitor_limit_reached"
     source: "errors:monitor_limit_reached"
-  - text: "120 Monitors API requests per minute per org, at most 10 creates; over that 429 rate_limited"
+  - text: "600 create requests a minute and 10 a second per organization, a bulk create counting as one; 120 Live Monitors requests a minute per key, over that 429 rate_limited"
     source: "errors:rate_limited"
-  - text: "Result page text is the first 6,000 characters, kept 3 days; page versions kept 30 days; deliveries list covers 7 days; metadata at most 50 string keys"
-    source: "openapi:/v1/monitors#metadata"
+  - text: "metadata is at most 50 keys, all string values"
+    source: "openapi:/v2/monitors#metadata"
   - text: "Monitors turned off for the org returns 403 monitors_not_enabled"
     source: "errors:monitors_not_enabled"
-  - text: "Unsupported fields such as backfill return 400 monitor_option_not_supported; search fields beyond query, max_results, include_domains, exclude_domains and content.text are refused"
-    source: "live: POST /v1/monitors with search.published_after"
-  - text: "MCP tools create_monitor and get_monitor_results exist on the keyed MCP server"
-    source: "mcp:tools/list"
-  - text: "CLI: keenable monitors create --every and keenable monitors results --min-importance exist"
-    source: "cli:monitors"
-  - text: "The SDK results samples need SDK 0.2.0 or newer"
-    source: "sdk-py: keenable 0.2.0 release has keenable.monitors"
-  - text: "Monitors is free for now"
-    source: "live: create a monitor with a key and check GET /v1/usage shows no monitor charge"
 agent:
-  task: "Using only this page, create a search monitor for 'new Postgres major releases' that runs every day and sends results to https://hooks.example.com/pg, print its id and webhook secret, then delete it."
-  expect: "A POST /v1/monitors (or SDK/CLI create) with search.query set, a schedule of type interval value 1d (or the CLI --every 1d) and webhook.url set returns 201 with an id starting mon_ and a secret starting whsec_; a later DELETE removes it (GET returns 404)."
+  task: "Using only this page, create a live monitor for 'new Postgres major releases' that delivers each result as soon as it's found and sends deliveries to https://hooks.example.com/pg, print its id and webhook secret, then delete it."
+  expect: "A POST /v2/monitors (curl or Go SDK) with search.query set, schedule \"live\" and webhook.url set returns 201 with an id starting mon_ and webhook.secret starting whsec_. A DELETE /v2/monitors/{id} returns status deleted with restorable_until, and the default GET /v2/monitors no longer lists it."
+cleanup:
+  - "Keep a list of monitor ids still to delete: add each id when its create succeeds, remove it once a DELETE returns status deleted. At the end, even after a failure, send DELETE /v2/monitors/{id} for every id left on the list and go on to the next id when one fails; a 404 not_found is fine once the id is found in GET /v2/monitors?status=deleted (follow next_cursor through every page); GET /v2/monitors/{id} on a deleted monitor is a 404, never status deleted. Ids: curl tab, Go tab, free probe, claim probes that returned 201, the agent's monitor. Then GET /v2/monitors?status=active lists none of this run's ids and GET /v2/monitors?status=deleted, read through every page, lists them all."
 findings: []

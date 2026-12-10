@@ -39,8 +39,11 @@ claims:
 agent:
   task: "Using only this page, search for X restricted to arxiv.org and print titles and URLs."
   expect: "Results are printed and every URL is on arxiv.org."
+cleanup: []                    # optional: steps that run last, also after a failure, such as deleting every monitor the run created
 findings: []                   # Linear ids of open problems on this page
 ```
+
+A `run` entry can also have its own `cleanup`. Put anything a later block or claim still needs into the card-level `cleanup` instead.
 
 `source` says where the truth lives:
 
