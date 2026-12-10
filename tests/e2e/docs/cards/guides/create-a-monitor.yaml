@@ -65,7 +65,7 @@ claims:
   - text: "The first delivery comes at once with the fitting pages of the last days, even when it has no results; then one comes at each scheduled time, empty when nothing new matched"
     source: "live: GET /v2/monitors/{id}/deliveries on the curl tab's monitor within minutes of the create"
   - text: "Triggering a delivery makes one even when the run found nothing new"
-    source: "live: POST /v2/monitors/{id}/trigger on the curl tab's monitor, then GET /v2/monitors/{id}/deliveries"
+    source: "live: poll the curl tab's monitor's deliveries (up to 180 s) for the delivery its create made and save its id; POST /v2/monitors/{id}/trigger and check 202; poll with after=<saved id> (up to 180 s) for a distinct new delivery with reason null"
   - text: "Every API key in the organization sees the same monitors; list filters by name, status and metadata[team]"
     source: "openapi:/v2/monitors#get.parameters"
   - text: "Idempotency-Key is kept for 24 hours; same key and body returns 201 with the first monitor, its webhook.secret and Idempotent-Replayed: true; a different body returns 409 idempotency_conflict"
@@ -88,5 +88,5 @@ agent:
   task: "Using only this page, create a monitor for 'EU battery regulation enforcement' that keeps only fines and court rulings, delivers at 8:00 Berlin time on weekdays with at most 5 results a delivery, has metadata team=policy and is safe to retry; print its id, status and next delivery time; then pause it."
   expect: "A POST /v2/monitors (curl or Go SDK) with search.query, a search.objective about fines and court rulings, schedule {cron: 0 8 * * 1-5, timezone: Europe/Berlin}, max_results 5, metadata {team: policy} and an Idempotency-Key returns 201 with status active and next_delivery_at on a weekday at 07:00Z (winter) or 06:00Z (summer). A PATCH with {\"status\": \"paused\"} returns 200 with status paused. The runner deletes the monitor afterwards."
 cleanup:
-  - "DELETE /v2/monitors/{id} for every monitor id recorded in this run (curl tab, live block, Go tab, claim probes that returned 201, the agent's monitor), even after a failure; then GET /v2/monitors?name=docs-qa and GET /v2/monitors?status=active show none of them"
+  - "Keep a list of monitor ids still to delete: add each id when its create succeeds, remove it once a DELETE returns status deleted. At the end, even after a failure, send DELETE /v2/monitors/{id} for every id left on the list and go on to the next id when one fails; a 404 or an already-deleted answer is fine once GET /v2/monitors/{id} shows status deleted. Ids: curl tab, live block, Go tab, claim probes that returned 201, the agent's monitor. Then GET /v2/monitors?status=active lists none of this run's ids and GET /v2/monitors?status=deleted lists them all."
 findings: []

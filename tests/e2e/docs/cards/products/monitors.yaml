@@ -1,7 +1,7 @@
 # Live Monitors (/v2/monitors). The agent view of the page (the .md) shows the Go and curl tabs of "Create a Live Monitor"; humans see a code card.
 # Every create sends a run-scoped Idempotency-Key (data-breaches-zero-days-<run id>-<tab>), never the literal one on the page: a replay inside 24 hours returns the first create, even after it was deleted.
 # Cost: only a delivery with results is billed. Each create makes a first delivery at once and then one every 10 minutes. Prefer checks that end in a 4xx (nothing is created).
-# Free probe: claims that need a delivery or a trigger use one extra monitor with a run-unique query that names no real topic ("docs-qa-<run id> qxzv"), so its deliveries are empty and free.
+# Free probe: claims that need a delivery or a trigger use one extra monitor, created before the claims, with a run-unique query that names no real topic ("docs-qa-<run id> qxzv"), schedule {"interval": "520w"} and a webhook to a public HTTPS receiver you control. Its deliveries are empty and free.
 # Record the id of every create that succeeds, claim probes included, and delete them all in the card-level cleanup, which runs last and also when a block or claim fails.
 # Order: blocks, then claims in the order listed (the bulk-delete check runs before the single DELETE), then cleanup.
 page: products/monitors
@@ -71,7 +71,7 @@ claims:
   - text: "\"schedule\": null returns 400 invalid_request"
     source: "live: POST /v2/monitors with {\"search\": {\"query\": \"docs-qa-<run id>\"}, \"schedule\": null} and check the 400 names schedule"
   - text: "Trigger answers 202 and makes a delivery even when it's empty; on a paused monitor it returns 409 request_rejected"
-    source: "live: POST /v2/monitors/{id}/trigger on the free probe (202, then a new empty delivery), pause it, trigger again and check 409 request_rejected"
+    source: "live: poll the free probe's deliveries (up to 180 s) for the delivery its create made and save its id; POST /v2/monitors/{id}/trigger and check 202; poll with after=<saved id> (up to 180 s) for a distinct delivery with empty results and reason null, and keep the monitor.delivered event the receiver got for it. Then PATCH {\"status\": \"paused\"}, trigger again and check 409 request_rejected, and PATCH {\"status\": \"active\"} to resume it"
   - text: "List deliveries covers the last 10 days, oldest first; limit defaults to 50, at most 100; a response stops adding deliveries past 30,000 snippet characters but always holds at least one"
     source: "openapi:/v2/monitors/{id}/deliveries#limit"
   - text: "A delivery has id, delivered_at, results, truncated; a result has url, title, snippet, importance, matched_at and published_at when known"
@@ -87,7 +87,7 @@ claims:
   - text: "webhook.headers takes up to 10 headers, never returned; Host, Content-Type, Content-Length and webhook-* are refused"
     source: "live: POST /v2/monitors with {\"search\": {\"query\": \"docs-qa-<run id>\"}, \"webhook\": {\"url\": \"https://hooks.example.com/docs-qa\", \"headers\": {\"Host\": \"x\"}}} and check the 400 names webhook.headers"
   - text: "Every event has id, type, created_at, metadata and data; monitor.delivered data holds monitor_id and delivery"
-    source: "live: PATCH the free probe's webhook to a public HTTPS receiver you control, trigger it and read the monitor.delivered body"
+    source: "live: read the monitor.delivered body the receiver got for the free probe's triggered delivery in the trigger claim above"
   - text: "Events are signed under Standard Webhooks with webhook-id, webhook-timestamp, webhook-signature; timestamps more than 5 minutes off are refused"
     source: "sdk-ts: keenable 0.5.0 verifyWebhook"
   - text: "A failed send is retried after 5 minutes, 30 minutes and 3 hours; a 4xx other than 408 and 429 stops the retries; deliveries show webhook_status and webhook_status_code"
@@ -118,5 +118,5 @@ agent:
   task: "Using only this page, create a live monitor for 'new Postgres major releases' that delivers each result as soon as it's found and sends deliveries to https://hooks.example.com/pg, print its id and webhook secret, then delete it."
   expect: "A POST /v2/monitors (curl or Go SDK) with search.query set, schedule \"live\" and webhook.url set returns 201 with an id starting mon_ and webhook.secret starting whsec_. A DELETE /v2/monitors/{id} returns status deleted with restorable_until, and the default GET /v2/monitors no longer lists it."
 cleanup:
-  - "DELETE /v2/monitors/{id} for every monitor id recorded in this run (curl tab, Go tab, free probe, claim probes that returned 201, the agent's monitor), even after a failure; then GET /v2/monitors?status=active shows none of them"
+  - "Keep a list of monitor ids still to delete: add each id when its create succeeds, remove it once a DELETE returns status deleted. At the end, even after a failure, send DELETE /v2/monitors/{id} for every id left on the list and go on to the next id when one fails; a 404 or an already-deleted answer is fine once GET /v2/monitors/{id} shows status deleted. Ids: curl tab, Go tab, free probe, claim probes that returned 201, the agent's monitor. Then GET /v2/monitors?status=active lists none of this run's ids and GET /v2/monitors?status=deleted lists them all."
 findings: []
