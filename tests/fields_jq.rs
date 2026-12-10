@@ -33,11 +33,11 @@ fn answer(method: &str, path: &str, body: &[u8]) -> (u16, String) {
                 .collect();
             (200, json!({"results": results}).to_string())
         }
-        ("GET", "/v1/monitors") => (
+        ("GET", "/v2/monitors") => (
             200,
             r#"{"data":[{"id":"mon_1","name":"one","query":"q1","status":"active"},{"id":"mon_2","name":"two","query":"q2","status":"paused"}],"next_cursor":"cur_2"}"#.into(),
         ),
-        ("GET", "/v1/monitors/mon_1") => (
+        ("GET", "/v2/monitors/mon_1") => (
             200,
             r#"{"id":"mon_1","name":"one","query":"q1","status":"active"}"#.into(),
         ),

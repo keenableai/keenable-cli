@@ -2,60 +2,115 @@
 .el .ds Aq '
 .TH keenable-monitors-create 1 "" keenable "Keenable CLI"
 .SH NAME
-keenable\-monitors\-create \- Create a monitor
+keenable\-monitors\-create \- Start watching a topic; the first delivery comes at once
 .SH SYNOPSIS
-\fBkeenable monitors create\fR [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-max\-results\fR <\fIMAX_RESULTS\fR>] [\fB\-\-include\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-text\fR] [\fB\-\-every\fR <\fIINTERVAL\fR>] [\fB\-\-cron\fR <\fIEXPR\fR>] [\fB\-\-timezone\fR <\fITZ\fR>] [\fB\-\-once\fR <\fIWHEN\fR>] [\fB\-\-webhook\fR <\fIURL\fR>] [\fB\-\-event\fR <\fIEVENT\fR>]... [\fB\-\-metadata\fR <\fIKEY=VALUE\fR>]... [\fB\-\-idempotency\-key\fR <\fIKEY\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIQUERY\fR>
+\fBkeenable monitors create\fR [\fB\-\-query\fR <\fIQUERY\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-objective\fR <\fIOBJECTIVE\fR>] [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-moderation\fR <\fIMODERATION\fR>] [\fB\-\-max\-results\fR <\fIN|unlimited\fR>] [\fB\-\-deduplicate\fR <\fIDEDUPLICATE\fR>] [\fB\-\-min\-importance\fR <\fIMIN_IMPORTANCE\fR>] [\fB\-\-metadata\fR <\fIKEY=VALUE\fR>]... [\fB\-\-interval\fR <\fIINTERVAL\fR>] [\fB\-\-cron\fR <\fICRON\fR>] [\fB\-\-timezone\fR <\fITIMEZONE\fR>] [\fB\-\-webhook\fR <\fIWEBHOOK\fR>] [\fB\-\-event\fR <\fIEVENT\fR>]... [\fB\-\-webhook\-header\fR <\fINAME: VALUE\fR>]... [\fB\-\-webhook\-header\-env\fR <\fIHEADER=VARIABLE\fR>]... [\fB\-\-idempotency\-key\fR <\fIIDEMPOTENCY_KEY\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [<\fITOPIC\fR>]
 .SH DESCRIPTION
-Create a monitor
+Start watching a topic; the first delivery comes at once
 .SH OPTIONS
 .TP
-\fB\-\-name\fR \fI<NAME>\fR
-A name for the monitor
+\fB\-\-query\fR \fI<QUERY>\fR
+What to watch, in plain words (search.query)
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
 .TP
-\fB\-\-max\-results\fR \fI<MAX_RESULTS>\fR
-Results a run returns at most (1\-100, default 10)
+\fB\-\-name\fR \fI<NAME>\fR
+Display name (default: the query)
 .TP
-\fB\-\-include\-domain\fR \fI<DOMAIN>\fR
-Only results on these sites. Repeatable, or a comma list
+\fB\-\-objective\fR \fI<OBJECTIVE>\fR
+What the results are for, in one to three sentences; the judge reads it (search.objective)
 .TP
 \fB\-\-exclude\-domain\fR \fI<DOMAIN>\fR
-Never results on these sites. Repeatable, or a comma list
+Never pages of these hosts and their subdomains (search.exclude_domains; comma\-separated, repeatable)
 .TP
-\fB\-\-text\fR
-Also return each result\*(Aqs page text (first 6,000 characters, kept 3 days)
+\fB\-\-moderation\fR \fI<MODERATION>\fR
+Content moderation level (search.moderation; default moderate)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+moderate
+.IP \(bu 2
+strict
+.RE
 .TP
-\fB\-\-every\fR \fI<INTERVAL>\fR
-Run at this interval, from 1h to 90d (e.g. 6h, 1d, 7d)
+\fB\-\-max\-results\fR \fI<N|unlimited>\fR
+The most results one delivery carries: a number from 1, or `unlimited` (server default 10)
 .TP
-\fB\-\-cron\fR \fI<EXPR>\fR
-Run on this five\-field cron expression, at most hourly (e.g. "0 9 * * 1\-5")
+\fB\-\-deduplicate\fR \fI<DEDUPLICATE>\fR
+Group repeated reports of the same story (true or false)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+true
+.IP \(bu 2
+false
+.RE
 .TP
-\fB\-\-timezone\fR \fI<TZ>\fR
-IANA time zone for \-\-cron (default UTC)
-.TP
-\fB\-\-once\fR \fI<WHEN>\fR
-Run once: "now", a delay such as 2h, or a timestamp such as 2026\-12\-01T12:00:00Z
-.TP
-\fB\-\-webhook\fR \fI<URL>\fR
-Send events to this public HTTPS address
-.TP
-\fB\-\-event\fR \fI<EVENT>\fR
-Webhook events to send (default: the monitor.* and monitor.run.* events, monitor.result.found and monitor.result.changed, and monitor.page.changed once a page is attached; listing events sends only those). Repeatable, or a comma list
+\fB\-\-min\-importance\fR \fI<MIN_IMPORTANCE>\fR
+Deliver only results of this importance or higher (default regular)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+regular
+.IP \(bu 2
+notable
+.IP \(bu 2
+major
+.RE
 .TP
 \fB\-\-metadata\fR \fI<KEY=VALUE>\fR
-Your own tag, echoed in every webhook (key=value, repeatable)
+Your own tag, key=value (repeatable, up to 50)
 .TP
-\fB\-\-idempotency\-key\fR \fI<KEY>\fR
-Make a retry safe: within 24 hours the same key and body return the monitor the first call created
+\fB\-\-interval\fR \fI<INTERVAL>\fR
+A delivery every N, counted from the last one: one unit, m, h, d or w (90m, 6h, 1d), from 5m
+.TP
+\fB\-\-cron\fR \fI<CRON>\fR
+Deliveries on a 5\-field cron schedule ("0 8 * * *"), at least 5 minutes apart
 .TP
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
 .TP
+\fB\-\-timezone\fR \fI<TIMEZONE>\fR
+IANA time zone for \-\-cron (default UTC)
+.TP
 \fB\-\-json\fR
 Print compact JSON on stdout instead of YAML
+.TP
+\fB\-\-webhook\fR \fI<WEBHOOK>\fR
+Send deliveries to this public https URL
+.TP
+\fB\-\-event\fR \fI<EVENT>\fR
+Webhook events to send (comma\-separated, repeatable; default monitor.delivered)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+monitor.delivered
+.IP \(bu 2
+monitor.created
+.IP \(bu 2
+monitor.updated
+.IP \(bu 2
+monitor.deleted
+.IP \(bu 2
+monitor.restored
+.IP \(bu 2
+monitor.paused
+.IP \(bu 2
+monitor.resumed
+.RE
 .TP
 \fB\-\-fields\fR \fI<FIELDS>\fR
 Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
@@ -63,24 +118,37 @@ Print only these keys of each result (search result, fetched page, monitor, run.
 \fB\-\-jq\fR \fI<EXPR>\fR
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
 .TP
+\fB\-\-webhook\-header\fR \fI<NAME: VALUE>\fR
+Header sent with every webhook event, "Name: value" (repeatable, up to 10)
+.TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
 API key (overrides stored key)
+.TP
+\fB\-\-webhook\-header\-env\fR \fI<HEADER=VARIABLE>\fR
+Extra webhook header from an environment variable, e.g. Authorization=HOOK_AUTH
+.TP
+\fB\-\-idempotency\-key\fR \fI<IDEMPOTENCY_KEY>\fR
+Within 24 hours, a retry with the same key and body returns the same monitor
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
-<\fIQUERY\fR>
-The topic in plain words, e.g. "new open\-weights LLM releases"
+[\fITOPIC\fR]
+The same as \-\-query
 .SH EXTRA
 .nf
-The monitor starts empty: it matches only pages crawled after it is created.
-Without a schedule, runs happen only with `keenable monitors trigger`.
-The answer carries webhook.secret (whsec_...) once: store it to check signatures.
+Without \-\-interval or \-\-cron the monitor is live: each result is delivered as soon as it is found.
+With a schedule, a delivery comes at every scheduled time, also an empty one (free). Only a
+delivery with results is paid. \-\-webhook prints webhook.secret once: store it to check signatures.
 
 Examples:
-  keenable monitors create "new open\-weights LLM releases" \-\-every 1d
-  keenable monitors create "Series A rounds in robotics" \-\-cron "0 9 * * 1\-5" \-\-timezone Europe/Paris
-  keenable monitors create "Rust releases" \-\-include\-domain blog.rust\-lang.org \-\-max\-results 5
-  keenable monitors create "CVE in OpenSSL" \-\-webhook https://example.com/hook      Each result as it is found
-  keenable monitors create "q" \-\-idempotency\-key run\-42      Safe to retry: the same key returns the same monitor
+  keenable monitors create "EU AI Act enforcement"                         Live; read with `deliveries`
+  keenable monitors create "chip plant openings" \-\-min\-importance notable \-\-max\-results 5
+  keenable monitors create "Series A rounds in robotics" \-\-objective \*(AqOnly rounds over $10M\*(Aq
+  keenable monitors create "CVE in OpenSSL" \-\-interval 6h                  A delivery every 6 hours
+  keenable monitors create "rate decisions" \-\-cron "0 8 * * 1\-5" \-\-timezone Europe/London
+  keenable monitors create "OpenSSL CVEs" \-\-webhook https://example.com/hook \-\-webhook\-header "Authorization: Bearer $TOKEN"
+  keenable monitors create "LLM releases" \-\-idempotency\-key llm\-1 \-p   Safe to retry; readable output
+
+Next: keenable monitors deliveries <ID>
 .fi

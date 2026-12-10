@@ -225,10 +225,15 @@ enum Commands {
     )]
     Fetch(Box<FetchArgs>),
 
-    /// Watch the web for news about a topic (outputs YAML by default, use -p for pretty output or --json for JSON)
+    /// Watch the web for news about a topic and read its deliveries (outputs YAML by default, use -p for pretty output or --json for JSON)
     #[command(
-        after_help = "A monitor is a standing query: every newly crawled page that is news about its topic is kept as a\nresult of that monitor, and sent to your webhook or returned in scheduled runs. Needs an API key\n(run `keenable login`). Monitors are free for now; an organization holds up to 100 active monitors.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --every 1d     Daily runs\n  keenable monitors create \"EU AI Act enforcement\" --webhook https://example.com/hook\n                                                                          Each result to a webhook as it is found\n  keenable monitors list -p                                               Your organization's monitors\n  keenable monitors list --json                                           The same as compact JSON (for scripts)\n  keenable monitors list --fields id,name,status                          Only these keys of each monitor (JSON)\n  keenable monitors results mon_123 --jq '.data[].url'                    jq filter: one URL per line\n  keenable monitors results mon_123 --min-importance 4 -p                 The important results it found\n  keenable monitors pause mon_123                                         Stop it for a while\n  keenable monitors delete mon_123 --yes                                  Delete it and its results\n\nOutput: YAML on stdout by default; --json prints compact one-line JSON; -p prints a readable\nview on stdout, with the header, hints and errors on stderr. --fields a,b keeps only those keys in\neach item of a list (`data`: monitors, results, runs, deliveries) or of the one object (a monitor,\na run); --jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings\nwithout quotes. Both imply --json; errors print the JSON error, unfiltered.\n\nDocs: https://docs.keenable.ai/products/monitors\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   7 network   8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
+        name = "monitors",
+        after_help = "A monitor is a standing search: each newly crawled page that is news about its topic is a result,\ndelivered live (as soon as found) or on a schedule (--interval, --cron), to your webhook or read with\n`deliveries`. Needs an API key (run `keenable login`). Only a delivery with results is paid.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --interval 1d   A delivery a day\n  keenable monitors create \"EU AI Act enforcement\" --min-importance notable\n  keenable monitors create \"CVE in OpenSSL\" --webhook https://example.com/hook\n                                                                          Each result to a webhook as it is found\n  keenable monitors list -p                                               Your organization's monitors\n  keenable monitors list --fields id,name,status                          Only these keys of each monitor (JSON)\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'       jq filter: one URL per line\n  keenable monitors pause mon_123                                         Stop it for a while\n  keenable monitors delete mon_123 --yes                                  Delete it (restore within 30 days)\n\nOutput: YAML on stdout by default; --json prints compact one-line JSON; -p prints a readable\nview on stdout, with the header, hints and errors on stderr. --fields a,b keeps only those keys in\neach item of a list (`data`: monitors, deliveries) or of the one object (a monitor); --jq EXPR\nruns a jq filter over the JSON and prints each value on its own line, strings without quotes.\nBoth imply --json; errors print the JSON error, unfiltered.\n\nDocs: https://docs.keenable.ai/products/monitors\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   7 network   8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
+    LiveMonitors(Box<commands::live_monitors::LiveArgs>),
+
+    /// Existing v1 page watches, runs and results.
+    #[command(name = "monitors-v1", hide = true)]
     Monitors(Box<MonitorsArgs>),
 
     /// Open the docs page for a topic, or print its URL
@@ -1014,7 +1019,7 @@ fn tool_selection(command: &Commands, argv: &[String]) -> filter::Selection {
         // clap propagates a global flag given on `monitors` and on its
         // subcommand by keeping only the subcommand's values; read every
         // `--fields` from the command line instead, in order.
-        Some((_, args)) if matches!(command, Commands::Monitors(_)) => {
+        Some((_, args)) if matches!(command, Commands::Monitors(_) | Commands::LiveMonitors(_)) => {
             filter::Selection::new(fields_in_argv(argv), args.jq.clone())
         }
         Some((_, args)) => args.selection(),
@@ -1048,6 +1053,7 @@ fn tool_output_args(command: &Commands) -> Option<(&'static str, &OutputArgs)> {
     match command {
         Commands::Search(args) => Some(("search", &args.output)),
         Commands::Fetch(args) => Some(("fetch", &args.output)),
+        Commands::LiveMonitors(args) => Some(("monitors", &args.output)),
         Commands::Monitors(args) => Some(("monitors", &args.output)),
         _ => None,
     }
@@ -1351,6 +1357,7 @@ async fn run(mut cli: Cli) {
             )
             .await;
         }
+        Commands::LiveMonitors(args) => args.execute(mode.expect("monitor output")).await,
         Commands::Monitors(args) => {
             let MonitorsArgs {
                 action,
@@ -1719,7 +1726,7 @@ mod tests {
     }
 
     fn monitors_action(args: &[&str]) -> MonitorsAction {
-        let argv = ["keenable", "monitors"].iter().chain(args);
+        let argv = ["keenable", "monitors-v1"].iter().chain(args);
         let Commands::Monitors(parsed) = Cli::try_parse_from(argv).expect("args parse").command
         else {
             panic!("expected the monitors subcommand");
@@ -1804,7 +1811,7 @@ mod tests {
     #[test]
     fn monitors_global_flags_go_after_the_subcommand() {
         let argv = ["keenable", "monitors", "list", "-p", "--api-key", "keen_x"];
-        let Commands::Monitors(args) = Cli::try_parse_from(argv).unwrap().command else {
+        let Commands::LiveMonitors(args) = Cli::try_parse_from(argv).unwrap().command else {
             panic!("expected monitors");
         };
         assert!(args.output.pretty);
@@ -1852,7 +1859,7 @@ mod tests {
             &["fetch", "https://a.com", "https://b.com", "--json"][..],
             &["monitors", "list", "--json"][..],
             &["monitors", "--json", "get", "mon_1"][..],
-            &["monitors", "results", "mon_1", "--json", "--limit", "5"][..],
+            &["monitors", "deliveries", "mon_1", "--json", "--limit", "5"][..],
         ] {
             assert_eq!(output_of(args).unwrap(), Some(Output::Json), "{args:?}");
         }
@@ -1866,7 +1873,7 @@ mod tests {
             Some(Output::Yaml)
         );
         assert_eq!(
-            output_of(&["monitors", "stats"]).unwrap(),
+            output_of(&["monitors", "list"]).unwrap(),
             Some(Output::Yaml)
         );
         assert_eq!(
@@ -1904,7 +1911,7 @@ mod tests {
         // `OutputArgs::output` refuses it (exit 2, checked end to end in
         // tests/e2e) before anything runs.
         let cli = Cli::try_parse_from(["keenable", "monitors", "--json", "list", "-p"]).unwrap();
-        let Commands::Monitors(args) = cli.command else {
+        let Commands::LiveMonitors(args) = cli.command else {
             panic!("expected monitors");
         };
         assert!(args.output.pretty && args.output.json);
@@ -1952,7 +1959,13 @@ mod tests {
         assert_eq!(s.fields, ["title", "url", "score"]);
         assert_eq!(s.jq.as_ref().map(filter::Jq::code), Some(".results"));
         let s = selection_of(&[
-            "monitors", "runs", "mon_1", "--fields", "id", "--fields", "status",
+            "monitors",
+            "deliveries",
+            "mon_1",
+            "--fields",
+            "id",
+            "--fields",
+            "status",
         ]);
         assert_eq!(s.fields, ["id", "status"]);
         // Given on `monitors` and on its subcommand, both count, in order.
@@ -1960,7 +1973,7 @@ mod tests {
             "monitors",
             "--fields",
             "id",
-            "runs",
+            "deliveries",
             "mon_1",
             "--fields",
             "status,id",
@@ -1997,7 +2010,7 @@ mod tests {
         // Split across `monitors` and its subcommand: `OutputArgs::output`.
         let cli =
             Cli::try_parse_from(["keenable", "monitors", "--fields", "id", "list", "-p"]).unwrap();
-        let Commands::Monitors(args) = cli.command else {
+        let Commands::LiveMonitors(args) = cli.command else {
             panic!("expected monitors");
         };
         assert!(args.output.pretty && !args.output.fields.is_empty());
