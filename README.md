@@ -284,28 +284,30 @@ When content is cut at the character cap, it ends with the API's truncation note
 
 ### Monitors
 
-A monitor is a standing search: each newly crawled page that is news about its topic is a result. Results are delivered live (as soon as found) or on a schedule (`--interval 6h`, or `--cron` with `--timezone`), to your webhook or read with `deliveries`. Only a delivery with results is paid. Monitors need an API key (`keenable login`). See [Monitors](https://docs.keenable.ai/products/monitors).
+A monitor is a standing search: each newly crawled page that is news about its topic is a result. Results go to your webhook or are read with `deliveries`. Without a schedule flag a delivery comes every 10 minutes; `--live` delivers each result as soon as it is found, and `--interval 6h` or `--cron` with `--timezone` set a schedule of your own. Only a delivery with results is paid. Monitors need an API key (`keenable login`). See [Monitors](https://docs.keenable.ai/products/monitors).
 
 ```sh
 keenable monitors create "Semiconductor plant openings" --min-importance notable --max-results 5 --idempotency-key plants
 keenable monitors create "Series A rounds in robotics" --objective 'Only rounds over $10M' --exclude-domain example.com
-keenable monitors create "CVE in OpenSSL" --webhook https://example.com/hook --webhook-header "Authorization: Bearer $TOKEN"
+keenable monitors create "CVE in OpenSSL" --live --webhook https://example.com/hook --webhook-header "Authorization: Bearer $TOKEN"
 keenable monitors list --status active
-keenable monitors deliveries mon_123 --after 42 --json
+keenable monitors deliveries mon_123 --after dlv_42 --json
+keenable monitors delivery-page mon_123 dlv_42 --cursor CURSOR --json   # more results of one delivery
 keenable monitors update mon_123 --cron "0 9 * * 1-5" --timezone Europe/Paris
-keenable monitors update mon_123 --max-results unlimited --no-schedule
+keenable monitors update mon_123 --max-results 5 --snippet-max-length 300 --live
 keenable monitors trigger mon_123
 keenable monitors delete mon_123        # asks first; restorable for 30 days
+keenable monitors list --status deleted # deleted ones, with deleted_at and restorable_until
 keenable monitors restore mon_123
 ```
 
-Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule` (`--no-schedule` sends `null`: live); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10). `update` sends only the flags given, with the query required for any nested search update. Omitted search settings keep their values. Use `--webhook` with `--event`, `--webhook-header` or `--webhook-header-env`.
+Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule`, and `--live` sends `"schedule": "live"` (`--no-schedule` still works on `update` as a deprecated name for `--live`); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10); `--snippet-max-length` (180 to 10000) caps each result's snippet, and `default` sends `null` for the server's own length; `--min-importance` is `regular`, `notable` or `major`. Delivery ids are strings such as `dlv_42`: pass the last one you read as `--after`. A deleted monitor shows `status: deleted`, `deleted_at` and `restorable_until`; `list --status deleted` lists them. `update` sends only the flags given. Omitted search settings keep their values. Use `--webhook` with `--event`, `--webhook-header` or `--webhook-header-env`.
 
 Use `keenable monitors-v1` for existing v1 monitors and page watches.
 
 ### Legacy v1 commands
 
-A monitor watches the web for news about a topic: every newly crawled page that is news about it is kept as a result of that monitor, and sent to your webhook or returned in scheduled runs. Monitors need an API key (`keenable login`); they are free for now, with up to 100 active monitors per organization. See [Monitors](https://docs.keenable.ai/products/monitors).
+A monitor watches the web for news about a topic: every newly crawled page that is news about it is kept as a result of that monitor, and sent to your webhook or returned in scheduled runs. Monitors need an API key (`keenable login`). v1 monitors are not billed: their requests, runs and webhook deliveries cost nothing. An organization can have 20 active monitors by default, v1 and v2 together. See [Monitors](https://docs.keenable.ai/products/monitors).
 
 ```bash
 keenable monitors-v1 create "new open-weights LLM releases" --every 1d     # Daily runs
@@ -484,6 +486,7 @@ The [`skills/`](skills/) folder holds [Agent Skills](https://agentskills.io) tha
 | `keenable-fetch` | Page reading (`keenable fetch`): a URL the user gives or a search result, as markdown, with `--prompt`, live reads and several URLs per call |
 | `keenable-research` | Multi-source research with a cited report: splits the question, searches in parallel, reads and cross-checks sources |
 | `keenable-docs-lookup` | Reads current official docs, changelogs and release notes before writing code against a library or API |
+| `keenable-monitors` | Creates standing searches, reads each delivery and manages schedules |
 
 Install them with the CLI. The skills are built into the binary, so the installed skills always match the installed CLI:
 

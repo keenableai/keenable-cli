@@ -45,6 +45,7 @@ pub const SKILL_FILES: &[SkillFile] = &[
     skill_file!("keenable/rules/security.md"),
     skill_file!("keenable/references/errors.md"),
     skill_file!("keenable-search/SKILL.md"),
+    skill_file!("keenable-monitors/SKILL.md"),
     skill_file!("keenable-fetch/SKILL.md"),
     skill_file!("keenable-research/SKILL.md"),
     skill_file!("keenable-research/references/report-format.md"),
@@ -1547,7 +1548,7 @@ mod tests {
         if has {
             words.push(cur);
         }
-        // Drop `> file` redirections and a trailing `&`.
+        // Drop `> file` redirections, `2>&1` and a trailing `&`.
         let mut out = Vec::new();
         let mut skip = false;
         for w in words {
@@ -1555,7 +1556,7 @@ mod tests {
                 skip = false;
             } else if w == ">" || w == ">>" || w == "2>" {
                 skip = true;
-            } else if w != "&" {
+            } else if w != "&" && w != "2>&1" {
                 out.push(w);
             }
         }
@@ -1567,6 +1568,10 @@ mod tests {
         assert_eq!(
             shell_words(r#"keenable search "a \"b\" c" --fields title,url > s.json &"#),
             ["keenable", "search", "a \"b\" c", "--fields", "title,url"]
+        );
+        assert_eq!(
+            shell_words(r#"keenable monitors get mon_1 > "$OUT" 2>&1"#),
+            ["keenable", "monitors", "get", "mon_1"]
         );
         assert_eq!(
             shell_words("keenable fetch -  # comment"),

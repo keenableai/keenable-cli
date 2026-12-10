@@ -215,7 +215,6 @@ pub fn monitor_path(id: &str, rest: &str) -> String {
 
 fn key_required() -> ApiError {
     ApiError {
-        status: 401,
         error: "API key required".into(),
         error_type: Some("authentication_error".into()),
         message: Some("Monitors need an API key; there is no keyless access.".into()),
@@ -253,6 +252,8 @@ async fn send(call: &Call, key: &str) -> Result<Value, Box<ApiError>> {
         .query(&call.query);
     if let Some(body) = &call.body {
         req = req.json(body);
+    } else if call.method == Method::POST {
+        req = req.header(reqwest::header::CONTENT_LENGTH, 0);
     }
     if let Some(k) = &call.idempotency_key {
         req = req.header("Idempotency-Key", k);
@@ -878,6 +879,8 @@ mod tests {
         let e = key_required();
         assert_eq!(e.exit_code(), crate::api::exit_code::AUTH);
         assert!(e.hint(false).unwrap().contains("keenable login"));
+        let v = e.to_machine_value(false);
+        assert!(v.get("status").is_none(), "{v}");
     }
 
     #[test]

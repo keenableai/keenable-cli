@@ -19,7 +19,7 @@ Pretty\-print output for humans instead of YAML
 Print compact JSON on stdout instead of YAML
 .TP
 \fB\-\-fields\fR \fI<FIELDS>\fR
-Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+Print only these keys of each result (search result, fetched page, monitor, delivery...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
 .TP
 \fB\-\-jq\fR \fI<EXPR>\fR
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
@@ -66,13 +66,13 @@ Restore a monitor deleted in the last 30 days
 .SH EXTRA
 .nf
 A monitor is a standing search: each newly crawled page that is news about its topic is a result,
-delivered live (as soon as found) or on a schedule (\-\-interval, \-\-cron), to your webhook or read with
-`deliveries`. Needs an API key (run `keenable login`). Only a delivery with results is paid.
+delivered every 10 minutes by default, as soon as found (\-\-live), or on a schedule of your own
+(\-\-interval, \-\-cron), to your webhook or read with `deliveries`. Needs an API key (run `keenable login`). Only a delivery with results is paid.
 
 Examples:
   keenable monitors create "new open\-weights LLM releases" \-\-interval 1d   A delivery a day
   keenable monitors create "EU AI Act enforcement" \-\-min\-importance notable
-  keenable monitors create "CVE in OpenSSL" \-\-webhook https://example.com/hook
+  keenable monitors create "CVE in OpenSSL" \-\-live \-\-webhook https://example.com/hook
                                                                           Each result to a webhook as it is found
   keenable monitors list \-p                                               Your organization\*(Aqs monitors
   keenable monitors list \-\-fields id,name,status                          Only these keys of each monitor (JSON)
@@ -90,7 +90,7 @@ Docs: https://docs.keenable.ai/products/monitors
 
 Exit codes:
   0 success   1 other error   2 invalid arguments   3 authentication or permission
-  4 rate limited   7 network   8 invalid request   9 server error (retry later)
+  4 rate limited   5 out of credits   7 network   8 invalid request   9 server error (retry later)
 On an error, YAML mode prints the structured error on stdout and a one\-line summary on stderr
 (\-\-json: the same error as JSON).
 .fi

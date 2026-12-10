@@ -166,13 +166,6 @@ fn login_failed(why: impl Into<String>) -> ApiError {
     }
 }
 
-fn login_error(msg: impl Into<String>) -> ApiError {
-    ApiError {
-        error: msg.into(),
-        ..Default::default()
-    }
-}
-
 async fn request_code(client: &Client, label: &str) -> Result<DeviceCode, Box<ApiError>> {
     let resp = client
         .post(api_url("/v1/auth/agent/code"))
@@ -216,24 +209,32 @@ async fn request_code(client: &Client, label: &str) -> Result<DeviceCode, Box<Ap
         return Err(Box::new(err));
     }
 
-    let data: serde_json::Value = resp
-        .json()
+    let status = resp.status().as_u16();
+    let error_at_status = |msg: String| ApiError {
+        status,
+        error: msg,
+        ..Default::default()
+    };
+    let raw = resp
+        .bytes()
         .await
-        .map_err(|e| login_error(format!("Failed to parse code response: {}", e)))?;
+        .map_err(|e| ApiError::from_transport(&e))?;
+    let data: serde_json::Value = serde_json::from_slice(&raw)
+        .map_err(|e| error_at_status(format!("Failed to parse code response: {}", e)))?;
 
     Ok(DeviceCode {
         device_code: data["device_code"]
             .as_str()
             .or_else(|| data["agent_code"].as_str())
-            .ok_or_else(|| login_error("Missing device_code"))?
+            .ok_or_else(|| error_at_status("Missing device_code".into()))?
             .to_string(),
         user_code: data["user_code"]
             .as_str()
-            .ok_or_else(|| login_error("Missing user_code"))?
+            .ok_or_else(|| error_at_status("Missing user_code".into()))?
             .to_string(),
         verification_uri: data["verification_uri"]
             .as_str()
-            .ok_or_else(|| login_error("Missing verification_uri"))?
+            .ok_or_else(|| error_at_status("Missing verification_uri".into()))?
             .to_string(),
         verification_uri_complete: data["verification_uri_complete"]
             .as_str()

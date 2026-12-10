@@ -28,6 +28,20 @@ const EVENTS: [&str; 7] = [
     "monitor.resumed",
 ];
 
+/// `--snippet-max-length`: a number from 180 to 10000, or `default` for
+/// `null` (the snippet step's own length).
+fn parse_snippet_max_length(raw: &str) -> Result<Value, String> {
+    if raw.trim().eq_ignore_ascii_case("default") {
+        return Ok(Value::Null);
+    }
+    match raw.trim().parse::<u64>() {
+        Ok(n) if (180..=10_000).contains(&n) => Ok(json!(n)),
+        _ => Err(format!(
+            "expected a whole number from 180 to 10000, or `default`, got {raw:?}"
+        )),
+    }
+}
+
 /// `--max-results`: a number from 1, or `unlimited` for `null` (no limit).
 fn parse_max_results(raw: &str) -> Result<Value, String> {
     if raw.trim().eq_ignore_ascii_case("unlimited") {
@@ -49,9 +63,12 @@ fn header_pair(raw: &str, delimiter: char) -> Option<(&str, &str)> {
 }
 
 #[derive(Args, Default)]
-#[command(group(ArgGroup::new("schedule_kind").args(["interval", "cron"])))]
+#[command(group(ArgGroup::new("schedule_kind").args(["interval", "cron", "live"])))]
 struct Fields {
-    /// Display name (default: the query)
+    /// Deliver each result as soon as it is found (schedule: "live")
+    #[arg(long)]
+    live: bool,
+    /// Display name (create defaults to the query)
     #[arg(long)]
     name: Option<String>,
     /// What the results are for, in one to three sentences; the judge reads it (search.objective)
@@ -66,7 +83,10 @@ struct Fields {
     /// The most results one delivery carries: a number from 1, or `unlimited` (server default 10)
     #[arg(long, value_name = "N|unlimited", value_parser = parse_max_results)]
     max_results: Option<Value>,
-    /// Group repeated reports of the same story (true or false)
+    /// The longest snippet of a result, in characters: 180 to 10000, or `default` (server default)
+    #[arg(long, value_name = "N|default", value_parser = parse_snippet_max_length)]
+    snippet_max_length: Option<Value>,
+    /// Group repeated reports of the same news item (true or false)
     #[arg(long, action = clap::ArgAction::Set)]
     deduplicate: Option<bool>,
     /// Deliver only results of this importance or higher (default regular)
@@ -107,24 +127,26 @@ struct Fields {
 }
 
 impl Fields {
-    /// The request body; `search` is sent whole, and only with a query.
+    /// Build the request from supplied fields, including individual search settings.
     fn body(self, query: Option<String>) -> Value {
         let mut body = Map::new();
         if let Some(name) = self.name {
             body.insert("name".into(), json!(name));
         }
+        let mut search = Map::new();
         if let Some(query) = query {
-            let mut search = Map::new();
             search.insert("query".into(), json!(query));
-            if let Some(objective) = self.objective {
-                search.insert("objective".into(), json!(objective));
-            }
-            if !self.exclude_domains.is_empty() {
-                search.insert("exclude_domains".into(), json!(self.exclude_domains));
-            }
-            if let Some(moderation) = self.moderation {
-                search.insert("moderation".into(), json!(moderation));
-            }
+        }
+        if let Some(objective) = self.objective {
+            search.insert("objective".into(), json!(objective));
+        }
+        if !self.exclude_domains.is_empty() {
+            search.insert("exclude_domains".into(), json!(self.exclude_domains));
+        }
+        if let Some(moderation) = self.moderation {
+            search.insert("moderation".into(), json!(moderation));
+        }
+        if !search.is_empty() {
             body.insert("search".into(), Value::Object(search));
         }
         if let Some(enabled) = self.deduplicate {
@@ -133,6 +155,9 @@ impl Fields {
         if let Some(max) = self.max_results {
             body.insert("max_results".into(), max);
         }
+        if let Some(length) = self.snippet_max_length {
+            body.insert("snippet_max_length".into(), length);
+        }
         if let Some(level) = self.min_importance {
             body.insert("min_importance".into(), json!(level));
         }
@@ -140,7 +165,9 @@ impl Fields {
             let meta: BTreeMap<_, _> = self.metadata.into_iter().collect();
             body.insert("metadata".into(), json!(meta));
         }
-        if let Some(interval) = self.interval {
+        if self.live {
+            body.insert("schedule".into(), json!("live"));
+        } else if let Some(interval) = self.interval {
             body.insert("schedule".into(), json!({"interval": interval}));
         } else if let Some(cron) = self.cron {
             let mut schedule = json!({"cron": cron});
@@ -199,7 +226,7 @@ enum Action {
     /// Start watching a topic; the first delivery comes at once
     #[command(
         group(ArgGroup::new("topic").required(true).args(["query", "positional_query"])),
-        after_help = "Without --interval or --cron the monitor is live: each result is delivered as soon as it is found.\nWith a schedule, a delivery comes at every scheduled time, also an empty one (free). Only a\ndelivery with results is paid. --webhook prints webhook.secret once: store it to check signatures.\n\nExamples:\n  keenable monitors create \"EU AI Act enforcement\"                         Live; read with `deliveries`\n  keenable monitors create \"chip plant openings\" --min-importance notable --max-results 5\n  keenable monitors create \"Series A rounds in robotics\" --objective 'Only rounds over $10M'\n  keenable monitors create \"CVE in OpenSSL\" --interval 6h                  A delivery every 6 hours\n  keenable monitors create \"rate decisions\" --cron \"0 8 * * 1-5\" --timezone Europe/London\n  keenable monitors create \"OpenSSL CVEs\" --webhook https://example.com/hook --webhook-header \"Authorization: Bearer $TOKEN\"\n  keenable monitors create \"LLM releases\" --idempotency-key llm-1 -p   Safe to retry; readable output\n\nNext: keenable monitors deliveries <ID>"
+        after_help = "Without --interval, --cron or --live, a delivery comes every 10 minutes. --live delivers each\nresult as soon as it is found. On a schedule, a delivery comes at every scheduled time, also an\nempty one (free). Only a delivery with results is paid. --webhook prints webhook.secret once:\nstore it to check signatures.\n\nExamples:\n  keenable monitors create \"EU AI Act enforcement\"                         A delivery every 10 minutes\n  keenable monitors create \"OpenSSL CVEs\" --live                           Each result as soon as found\n  keenable monitors create \"chip plant openings\" --min-importance notable --max-results 5\n  keenable monitors create \"Series A rounds in robotics\" --objective 'Only rounds over $10M'\n  keenable monitors create \"CVE in OpenSSL\" --interval 6h                  A delivery every 6 hours\n  keenable monitors create \"rate decisions\" --cron \"0 8 * * 1-5\" --timezone Europe/London\n  keenable monitors create \"OpenSSL CVEs\" --webhook https://example.com/hook --webhook-header \"Authorization: Bearer $TOKEN\"\n  keenable monitors create \"LLM releases\" --idempotency-key llm-1 -p   Safe to retry; readable output\n\nNext: keenable monitors deliveries <ID>"
     )]
     Create {
         /// What to watch, in plain words (search.query)
@@ -239,26 +266,30 @@ enum Action {
     #[command(
         after_help = "Examples:\n  keenable monitors get mon_123\n  keenable monitors get mon_123 -p"
     )]
-    Get { id: String },
+    Get {
+        /// The monitor id (mon_...)
+        id: String,
+    },
     /// Change a monitor; only the flags given are sent
     #[command(
         override_usage = "keenable monitors update <ID> <OPTIONS>...",
         group(ArgGroup::new("change").required(true).multiple(true).args([
             "query", "name", "objective", "exclude_domains", "moderation", "max_results",
-            "min_importance", "deduplicate", "metadata", "interval", "cron", "webhook", "no_schedule", "no_webhook",
+            "snippet_max_length", "min_importance", "deduplicate", "metadata", "interval", "cron", "live", "webhook",
+            "no_schedule", "no_webhook",
         ])),
-        group(ArgGroup::new("search_fields").multiple(true).args(["objective", "exclude_domains", "moderation"]).requires("query")),
-        after_help = "Pass --query with --objective, --exclude-domain or --moderation. Omitted search settings are kept. The same holds for the webhook: --event and\n--webhook-header need --webhook. A new webhook prints its secret once.\n\nExamples:\n  keenable monitors update mon_123 --interval 1d                     A delivery a day\n  keenable monitors update mon_123 --no-schedule                     Live again\n  keenable monitors update mon_123 --max-results unlimited           Every result found\n  keenable monitors update mon_123 --query \"OpenSSL CVEs\" --objective \"Only critical ones\"\n  keenable monitors update mon_123 --no-webhook                      Read with `deliveries` instead"
+        after_help = "Each search setting can change on its own. Omitted settings are kept. For webhooks, --event and\n--webhook-header need --webhook. A new webhook prints its secret once.\n\nExamples:\n  keenable monitors update mon_123 --interval 1d                     A delivery a day\n  keenable monitors update mon_123 --live                            Each result as soon as found\n  keenable monitors update mon_123 --max-results unlimited           Every result found\n  keenable monitors update mon_123 --query \"OpenSSL CVEs\" --objective \"Only critical ones\"\n  keenable monitors update mon_123 --no-webhook                      Read with `deliveries` instead"
     )]
     Update {
+        /// The monitor id (mon_...)
         id: String,
-        /// What to watch (search.query); sends search with only the search flags given
+        /// A new topic to watch (search.query); other search settings are kept
         #[arg(long)]
         query: Option<String>,
         #[command(flatten)]
         fields: Fields,
-        /// Remove the schedule: deliver each result as soon as found (schedule: null)
-        #[arg(long, conflicts_with = "schedule_kind")]
+        /// Deprecated: the same as --live
+        #[arg(long, hide = true, conflicts_with = "schedule_kind")]
         no_schedule: bool,
         /// Remove the webhook and its secret (webhook: null)
         #[arg(long, conflicts_with_all=["webhook","webhook_headers","webhook_header_env","events"])]
@@ -268,20 +299,30 @@ enum Action {
     #[command(
         after_help = "Examples:\n  keenable monitors pause mon_123\n\nNext: keenable monitors resume mon_123"
     )]
-    Pause { id: String },
+    Pause {
+        /// The monitor id (mon_...)
+        id: String,
+    },
     /// Resume a paused monitor (status: active)
     #[command(after_help = "Examples:\n  keenable monitors resume mon_123")]
-    Resume { id: String },
+    Resume {
+        /// The monitor id (mon_...)
+        id: String,
+    },
     /// Run a monitor now; the run always makes a delivery, an empty one free
     #[command(
         after_help = "Examples:\n  keenable monitors trigger mon_123\n\nNext: keenable monitors deliveries mon_123"
     )]
-    Trigger { id: String },
+    Trigger {
+        /// The monitor id (mon_...)
+        id: String,
+    },
     /// Read deliveries of the last 10 days, oldest first
     #[command(
-        after_help = "Each delivery has its results, most important first. Pass the last delivery's id as --after to\nread on.\n\nExamples:\n  keenable monitors deliveries mon_123                         YAML (for agents)\n  keenable monitors deliveries mon_123 -p                      Readable output\n  keenable monitors deliveries mon_123 --after 42 --json       The ones after delivery 42\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'   One URL per line"
+        after_help = "Each delivery has its results, most important first. Pass the last delivery's id as --after to\nread on.\n\nExamples:\n  keenable monitors deliveries mon_123                         YAML (for agents)\n  keenable monitors deliveries mon_123 -p                      Readable output\n  keenable monitors deliveries mon_123 --after dlv_42 --json   The ones after delivery dlv_42\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'   One URL per line"
     )]
     Deliveries {
+        /// The monitor id (mon_...)
         id: String,
         /// Only deliveries with an id greater than this one
         #[arg(long)]
@@ -291,9 +332,15 @@ enum Action {
         limit: Option<u64>,
     },
     /// Read more results within one delivery using its next_cursor
+    #[command(
+        after_help = "A delivery with more results than one page carries next_cursor. Pass it as --cursor, and repeat\nwith each answer's next_cursor until there is none.\n\nExamples:\n  keenable monitors delivery-page mon_123 dlv_42 --cursor CURSOR          YAML (for agents)\n  keenable monitors delivery-page mon_123 dlv_42 --cursor CURSOR -p       Readable output\n\nNext: keenable monitors deliveries mon_123 --after dlv_42"
+    )]
     DeliveryPage {
+        /// The monitor id (mon_...)
         id: String,
+        /// The delivery id (dlv_...), from `keenable monitors deliveries`
         delivery_id: String,
+        /// The delivery's next_cursor, or the next_cursor of the previous page
         #[arg(long)]
         cursor: String,
     },
@@ -302,6 +349,7 @@ enum Action {
         after_help = "Asks first, naming the monitor. Without a terminal it refuses unless --yes is on the command\nline; KEENABLE_YES does not apply. Agents: confirm with the user before passing --yes.\n\nExamples:\n  keenable monitors delete mon_123\n  keenable monitors delete mon_123 --yes\n\nUndo within 30 days: keenable monitors restore mon_123"
     )]
     Delete {
+        /// The monitor id (mon_...)
         id: String,
         /// Delete without asking
         #[arg(short, long)]
@@ -309,7 +357,10 @@ enum Action {
     },
     /// Restore a monitor deleted in the last 30 days
     #[command(after_help = "Examples:\n  keenable monitors restore mon_123")]
-    Restore { id: String },
+    Restore {
+        /// The monitor id (mon_...)
+        id: String,
+    },
 }
 
 const ROOT: &str = "/v2/monitors";
@@ -365,7 +416,8 @@ impl LiveArgs {
                 let mut call = one(Method::PATCH, &id, "");
                 let mut body = fields.body(query);
                 if no_schedule {
-                    body["schedule"] = Value::Null;
+                    crate::ui::warning_line("--no-schedule is deprecated; use --live");
+                    body["schedule"] = json!("live");
                 }
                 if no_webhook {
                     body["webhook"] = Value::Null;
@@ -400,8 +452,144 @@ impl LiveArgs {
     }
 }
 
+/// `monitors` flags that take a value, skipped when looking for the subcommand.
+const VALUE_FLAGS: [&str; 3] = ["--fields", "--jq", "--api-key"];
+
+/// The hint for `token`, the argument clap refused as an unknown subcommand
+/// or flag, when it is a v1 subcommand or flag that `keenable monitors`
+/// dropped in 0.13.0: the error kind and a message naming its v2 replacement
+/// and `monitors-v1`. Clap alone would say only "unrecognized", and
+/// `monitors-v1` is hidden. `argv` only tells which `monitors` subcommand
+/// was given; clap decides what is a flag and what is a value.
+pub fn moved_from_v1(argv: &[String], token: &str) -> Option<(clap::error::ErrorKind, String)> {
+    use clap::error::ErrorKind;
+    let args: Vec<&str> = argv
+        .iter()
+        .skip(1)
+        .map(String::as_str)
+        .take_while(|a| *a != "--")
+        .collect();
+    let at = args.iter().position(|a| !a.starts_with('-'))?;
+    if args[at] != "monitors" {
+        return None;
+    }
+    let rest = &args[at + 1..];
+    let mut i = 0;
+    while i < rest.len() && rest[i].starts_with('-') {
+        i += if VALUE_FLAGS.contains(&rest[i]) { 2 } else { 1 };
+    }
+    let sub = *rest.get(i)?;
+    let flag = token.split('=').next().unwrap_or(token);
+    // A flag hint only for an option given before `--`: after it, clap
+    // refuses the same spelling as an extra positional argument.
+    if flag != sub
+        && !rest[i + 1..]
+            .iter()
+            .any(|a| a.split('=').next() == Some(flag))
+    {
+        return None;
+    }
+    let instead = match (sub, flag) {
+        ("results" | "runs" | "run", _) if flag == sub => {
+            "v2 monitors deliver their results in deliveries: run `keenable monitors deliveries <ID>`"
+        }
+        ("stats", "stats") => {
+            "v2 has no stats command: `keenable monitors list` shows each monitor"
+        }
+        ("create" | "update", "--every") => "use --interval (one unit, from 5m: 90m, 6h, 1d)",
+        ("create" | "update", "--once") => {
+            "v2 has no one-time schedule (`keenable monitors trigger <ID>` adds one delivery now to a monitor \
+             that keeps its schedule)"
+        }
+        ("create" | "update", "--include-domain") => "v2 monitors take only --exclude-domain",
+        ("create" | "update", "--text") => {
+            "v2 results carry a snippet; read a page in full with `keenable fetch <URL>`"
+        }
+        _ => return None,
+    };
+    Some(if flag == sub {
+        (
+            ErrorKind::InvalidSubcommand,
+            format!(
+                "`keenable monitors {sub}` was a v1 command (CLI 0.12 and earlier): {instead}. \
+                 For v1 monitors, run `keenable monitors-v1 {sub}`."
+            ),
+        )
+    } else {
+        (
+            ErrorKind::UnknownArgument,
+            format!(
+                "{flag} was a v1 flag of `keenable monitors {sub}` (CLI 0.12 and earlier): {instead}. \
+                 To keep it, use `keenable monitors-v1 {sub}`."
+            ),
+        )
+    })
+}
+
 fn status(id: &str, value: &str) -> Call {
     let mut call = one(Method::PATCH, id, "");
     call.body = Some(json!({"status":value}));
     call
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_from_v1;
+    use clap::error::ErrorKind;
+
+    fn check(args: &[&str], token: &str) -> Option<(ErrorKind, String)> {
+        let argv: Vec<String> = std::iter::once("keenable")
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect();
+        moved_from_v1(&argv, token)
+    }
+
+    #[test]
+    fn v1_subcommands_name_their_replacement() {
+        for sub in ["results", "runs", "run", "stats"] {
+            let (kind, message) = check(&["monitors", sub, "mon_1"], sub).expect(sub);
+            assert_eq!(kind, ErrorKind::InvalidSubcommand);
+            assert!(
+                message.contains(&format!("keenable monitors-v1 {sub}")),
+                "{message}"
+            );
+        }
+        let (_, message) = check(
+            &["-v", "monitors", "--fields", "id", "results", "m"],
+            "results",
+        )
+        .unwrap();
+        assert!(
+            message.contains("keenable monitors deliveries <ID>"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn v1_flags_name_their_replacement() {
+        let (kind, message) =
+            check(&["monitors", "create", "q", "--every", "1d"], "--every").unwrap();
+        assert_eq!(kind, ErrorKind::UnknownArgument);
+        assert!(message.contains("--interval"), "{message}");
+        assert!(message.contains("keenable monitors-v1 create"), "{message}");
+        for flag in ["--once=now", "--include-domain", "--text"] {
+            let (_, message) = check(&["monitors", "update", "m", flag], flag).expect(flag);
+            assert!(message.contains("keenable monitors-v1 update"), "{message}");
+        }
+        let (_, message) = check(&["monitors", "create", "q", "--once", "2h"], "--once").unwrap();
+        assert!(message.contains("no one-time schedule"), "{message}");
+    }
+
+    #[test]
+    fn other_tokens_and_commands_pass() {
+        // Only the token clap refused counts.
+        assert!(check(&["monitors", "create", "q", "--bogus"], "--bogus").is_none());
+        assert!(check(&["monitors", "list", "--every"], "--every").is_none());
+        assert!(check(&["monitors", "deliveries", "results"], "results").is_none());
+        assert!(check(&["monitors-v1", "results", "m"], "results").is_none());
+        assert!(check(&["search", "monitors", "results"], "results").is_none());
+        assert!(check(&["monitors", "--jq", "results", "list"], "results").is_none());
+        assert!(check(&["monitors", "create", "q", "--", "--text"], "--text").is_none());
+    }
 }

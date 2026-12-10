@@ -1,12 +1,20 @@
-"""monitors-v1 — the Monitors API (/v1/monitors) through the CLI, against the live API.
+"""monitors-v1 and monitors — the Monitors API (/v1/monitors and /v2/monitors) through the CLI, against the live API.
 
-Read-only calls (list, stats, an unknown id), the keyless refusal, and one
-full lifecycle: create → get → results → pause → resume → delete. The lifecycle monitor
-has no schedule and no webhook, so it never runs or sends anything, and it is
-deleted at the end (monitors are free; an organization holds up to 100 active
-ones). Monitors left behind by an interrupted run carry the same name prefix
-and are deleted before the next create.
+Read-only calls (list, stats, an unknown id), the keyless refusal, and two
+lifecycles. v1: create → get → results → pause → resume → delete; the monitor
+has no schedule and no webhook, so it never runs or sends anything. v2: create
+with --live and a numeric --snippet-max-length → get → update the length to
+`default` → get → delete; it has no webhook, and its query names no real topic,
+so a delivery it makes has no results (only a delivery with results is paid).
+Both are deleted at the end. An organization's active monitors are capped (v1
+and v2 together), so each test frees what it made. Monitors left behind by an
+interrupted run are deleted before the next create: v1 ones by name prefix,
+v2 ones only when tagged with the suite's owner metadata or named and queried
+exactly as the suite makes them.
 """
+
+import re
+import time
 
 import pytest
 
@@ -41,6 +49,42 @@ def test_monitors_json_conflicts_with_pretty(kn_fresh):
         res = kn_fresh("monitors-v1", *args, key=False)
         assert res.code == 2, args
         assert res.out == ""
+
+
+@pytest.mark.offline
+def test_monitors_v1_commands_and_flags_name_their_replacement(kn_fresh):
+    cases = [
+        (["results", "mon_1"], ["keenable monitors deliveries <ID>", "keenable monitors-v1 results"]),
+        (["stats"], ["keenable monitors list", "keenable monitors-v1 stats"]),
+        (["create", "q", "--every", "1d"], ["use --interval", "keenable monitors-v1 create"]),
+        (["create", "q", "--once", "2h"], ["no one-time schedule", "keenable monitors-v1 create"]),
+        (["update", "mon_1", "--include-domain", "x.com"], ["--exclude-domain", "keenable monitors-v1 update"]),
+    ]
+    for args, expected in cases:
+        res = kn_fresh("monitors", *args, key=False)
+        assert res.code == 2, (args, res.err)
+        assert res.out == "", args
+        for text in expected:
+            assert text in res.err, (args, res.err)
+
+
+@pytest.mark.offline
+def test_monitors_v1_hint_leaves_help_and_values_to_clap(kn_fresh):
+    # Help wins over a v1 flag after it, as clap decides.
+    res = kn_fresh("monitors", "create", "--help", "--every", "1d", key=False)
+    assert res.code == 0, res.err
+    assert "--interval" in res.out
+    # `--text` here is the value of --jq, not the v1 flag.
+    res = kn_fresh("monitors", "create", "q", "--jq", "--text", key=False)
+    assert "v1 flag" not in res.err, res.err
+    # After `--`, a v1 flag's spelling is an extra argument, not a flag.
+    res = kn_fresh("monitors", "create", "q", "--", "--text", key=False)
+    assert res.code == 2
+    assert "v1 flag" not in res.err, res.err
+    # An unknown flag that never existed keeps clap's own error.
+    res = kn_fresh("monitors", "create", "q", "--bogus", key=False)
+    assert res.code == 2
+    assert "v1" not in res.err, res.err
 
 
 def test_monitors_list(kn):
@@ -109,11 +153,18 @@ def _delete_leftovers(kn):
     assert res.code == 0, res.err
     for m in res.yaml()["data"]:
         if (m.get("name") or "").startswith(E2E_PREFIX):
-            kn("monitors-v1", "delete", m["id"], "--yes")
+            gone = kn("monitors-v1", "delete", m["id"], "--yes")
+            assert gone.code == 0, (m["id"], gone.out, gone.err)
 
 
-def test_monitor_lifecycle(kn):
+@pytest.fixture(scope="module")
+def no_leftovers(kn):
+    """Free the slots of v1 and v2 monitors an interrupted run left, before either lifecycle creates one."""
     _delete_leftovers(kn)
+    _delete_live_leftovers(kn)
+
+
+def test_monitor_lifecycle(kn, no_leftovers):
 
     name = e2e_name()
     res = kn("monitors-v1", "create", "new Rust compiler releases", "--name", name,
@@ -123,7 +174,7 @@ def test_monitor_lifecycle(kn):
     # delete leftovers) in the organization that owns KEENABLE_API_KEY.
     assert "monitor_limit_reached" not in res.out, (
         "the organization behind KEENABLE_API_KEY is at its active-monitor limit "
-        "(100); pause or delete unused monitors there")
+        "(v1 and v2 monitors count together); pause or delete unused monitors there")
     assert res.code == 0, (res.out, res.err)
     created = res.yaml()
     mon_id = created["id"]
@@ -173,3 +224,204 @@ def test_monitor_lifecycle(kn):
     gone = kn("monitors-v1", "get", mon_id)
     assert gone.code == 8, (gone.out, gone.err)
     assert gone.yaml()["code"] == "not_found"
+
+
+E2E_OWNER = ("owner", "keenable-cli-e2e")
+PLACEHOLDER_QUERY = "keenable cli e2e placeholder topic "
+
+
+def _made_by_this_suite(m) -> bool:
+    """A v2 monitor this suite created: tagged with E2E_OWNER, or (from runs
+    before the tag) the exact name e2e_name() makes with its matching
+    placeholder query. A name prefix alone is not proof: the organization
+    behind the key may own monitors that merely start with it."""
+    key, value = E2E_OWNER
+    if (m.get("metadata") or {}).get(key) == value:
+        return True
+    name = m.get("name") or ""
+    suffix = name[len(E2E_PREFIX):]
+    return (
+        name.startswith(E2E_PREFIX)
+        and re.fullmatch(r"[0-9a-f]{12}", suffix) is not None
+        and (m.get("search") or {}).get("query") == PLACEHOLDER_QUERY + suffix
+    )
+
+
+def _delete_live_leftovers(kn):
+    """Delete v2 monitors an interrupted earlier run left behind."""
+    for status in ("active", "paused"):
+        cursor = None
+        for _ in range(20):
+            args = ["monitors", "list", "--status", status, "--limit", "100"]
+            if cursor:
+                args += ["--cursor", cursor]
+            res = kn(*args)
+            assert res.code == 0, (res.out, res.err)
+            page = res.yaml()
+            for m in page["data"]:
+                if _made_by_this_suite(m):
+                    gone = kn("monitors", "delete", m["id"], "--yes")
+                    assert gone.code == 0, (m["id"], gone.out, gone.err)
+            cursor = page.get("next_cursor")
+            if not page.get("has_more") or not cursor:
+                break
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("monitor, selected", [
+    ({"name": "anything", "metadata": {"owner": "keenable-cli-e2e"}}, True),
+    ({"name": E2E_PREFIX + "0123456789ab",
+      "search": {"query": PLACEHOLDER_QUERY + "0123456789ab"}}, True),
+    ({"name": E2E_PREFIX + "dashboard",
+      "search": {"query": PLACEHOLDER_QUERY + "dashboard"}}, False),
+    ({"name": E2E_PREFIX + "0123456789ab",
+      "search": {"query": "the team's real topic"}}, False),
+    ({"name": E2E_PREFIX + "0123456789ab",
+      "search": {"query": PLACEHOLDER_QUERY + "ba9876543210"}}, False),
+    ({"name": E2E_PREFIX + "0123456789ab",
+      "metadata": {"owner": "someone-else"}}, False),
+    ({"name": None, "search": None, "metadata": None}, False),
+])
+def test_cleanup_deletes_only_monitors_this_suite_made(monitor, selected):
+    assert _made_by_this_suite(monitor) is selected
+
+
+def test_live_monitor_lifecycle(kn, no_leftovers):
+
+    name = e2e_name()
+    query = PLACEHOLDER_QUERY + name[len(E2E_PREFIX):]
+    res = kn("monitors", "create", query, "--name", name, "--live",
+             "--snippet-max-length", "300", "--metadata", "=".join(E2E_OWNER))
+    assert "monitor_limit_reached" not in res.out, (
+        "the organization behind KEENABLE_API_KEY is at its active-monitor limit "
+        "(v1 and v2 monitors count together); pause or delete unused monitors there")
+    assert res.code == 0, (res.out, res.err)
+    created = res.yaml()
+    mon_id = created["id"]
+    try:
+        assert created["name"] == name
+        assert created["search"]["query"] == query
+        assert created["schedule"] == "live"
+        assert created["metadata"] == dict([E2E_OWNER])
+        assert created["snippet_max_length"] == 300
+
+        got = kn("monitors", "get", mon_id)
+        assert got.code == 0, (got.out, got.err)
+        got = got.yaml()
+        assert got["id"] == mon_id
+        assert got["schedule"] == "live"
+        assert got["snippet_max_length"] == 300
+
+        reset = kn("monitors", "update", mon_id, "--snippet-max-length", "default")
+        assert reset.code == 0, (reset.out, reset.err)
+        assert reset.yaml()["snippet_max_length"] is None
+
+        got = kn("monitors", "get", mon_id)
+        assert got.code == 0, (got.out, got.err)
+        got = got.yaml()
+        assert got["snippet_max_length"] is None
+        assert got["schedule"] == "live"
+    finally:
+        deleted = kn("monitors", "delete", mon_id, "--yes")
+        assert deleted.code == 0, (deleted.out, deleted.err)
+
+    # A deleted monitor is a 404 that names its restore window; the deleted
+    # list still shows it.
+    gone = kn("monitors", "get", mon_id)
+    assert gone.code == 8, (gone.out, gone.err)
+    assert gone.yaml()["code"] == "not_found"
+    assert "restore" in gone.yaml()["message"], gone.out
+    listed = kn("monitors", "list", "--status", "deleted", "--name", name)
+    assert listed.code == 0, (listed.out, listed.err)
+    deleted = [m for m in listed.yaml()["data"] if m["id"] == mon_id]
+    assert deleted and deleted[0]["status"] == "deleted", listed.out
+
+
+def _deliveries(kn, mon_id, *args):
+    res = kn("monitors", "deliveries", mon_id, *args)
+    assert res.code == 0, (res.out, res.err)
+    return res.yaml()
+
+
+def _wait_for_delivery(kn, mon_id, *args, timeout=180):
+    """The first delivery the feed returns (with `args`, such as --after), polled until one comes."""
+    deadline = time.monotonic() + timeout
+    while True:
+        feed = _deliveries(kn, mon_id, *args)
+        if feed["data"]:
+            return feed["data"][0]
+        assert time.monotonic() < deadline, f"no delivery within {timeout}s ({args}): {feed}"
+        time.sleep(10)
+
+
+def _assert_search_ran(delivery):
+    # An empty delivery with a `reason` (such as insufficient_credits) did
+    # not run its search; one that ran has a `results` list and no reason.
+    assert isinstance(delivery.get("results"), list), delivery
+    assert not delivery.get("reason"), delivery
+
+
+def test_live_monitor_trigger_deliveries_and_restore(kn, no_leftovers):
+    # The release smoke check against the deployed API: trigger and restore
+    # (POSTs with no body), the delivery feed and its paging, delete, the
+    # deleted list and restore. The query matches nothing, so every delivery
+    # is empty and free; the daily interval keeps it from delivering again.
+    name = e2e_name()
+    query = PLACEHOLDER_QUERY + name[len(E2E_PREFIX):]
+    res = kn("monitors", "create", query, "--name", name, "--interval", "1d",
+             "--metadata", "=".join(E2E_OWNER))
+    assert "monitor_limit_reached" not in res.out, (
+        "the organization behind KEENABLE_API_KEY is at its active-monitor limit "
+        "(v1 and v2 monitors count together); pause or delete unused monitors there")
+    assert res.code == 0, (res.out, res.err)
+    mon_id = res.yaml()["id"]
+    restored = False
+    try:
+        # A: the delivery every create makes at once.
+        first = _wait_for_delivery(kn, mon_id)
+        assert isinstance(first["id"], str), first
+        _assert_search_ran(first)
+
+        # B: the delivery the trigger makes, after A.
+        trig = kn("monitors", "trigger", mon_id)
+        assert trig.code == 0, (trig.out, trig.err)
+        second = _wait_for_delivery(kn, mon_id, "--after", first["id"])
+        assert second["id"] != first["id"], (first, second)
+        _assert_search_ran(second)
+
+        # Paging over A and B: one per page, then the next page.
+        page = _deliveries(kn, mon_id, "--limit", "1")
+        assert [d["id"] for d in page["data"]] == [first["id"]], page
+        assert page["has_more"] is True, page
+        nxt = _deliveries(kn, mon_id, "--limit", "1", "--after", first["id"])
+        assert [d["id"] for d in nxt["data"]] == [second["id"]], nxt
+        for delivery in (first, second):
+            if delivery.get("next_cursor"):
+                more = kn("monitors", "delivery-page", mon_id, delivery["id"],
+                          "--cursor", delivery["next_cursor"])
+                assert more.code == 0, (more.out, more.err)
+
+        deleted = kn("monitors", "delete", mon_id, "--yes")
+        assert deleted.code == 0, (deleted.out, deleted.err)
+        listed = kn("monitors", "list", "--status", "deleted", "--name", name)
+        assert listed.code == 0, (listed.out, listed.err)
+        assert mon_id in [m["id"] for m in listed.yaml()["data"]], listed.out
+
+        back = kn("monitors", "restore", mon_id)
+        assert back.code == 0, (back.out, back.err)
+        assert back.yaml()["status"] != "deleted", back.out
+        restored = True
+        got = kn("monitors", "get", mon_id)
+        assert got.code == 0, (got.out, got.err)
+        assert got.yaml()["status"] != "deleted"
+    finally:
+        final = kn("monitors", "delete", mon_id, "--yes")
+        if restored:
+            # The monitor is live again: this delete must work.
+            assert final.code == 0, (final.out, final.err)
+        elif final.code != 0:
+            # After an earlier failure the monitor may already be deleted:
+            # check the deleted list, never the error text.
+            listed = kn("monitors", "list", "--status", "deleted", "--name", name)
+            assert listed.code == 0, (listed.out, listed.err)
+            assert mon_id in [m["id"] for m in listed.yaml()["data"]], (final.out, listed.out)
