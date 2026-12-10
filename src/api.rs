@@ -417,19 +417,25 @@ impl ApiError {
 
     /// The id of a deleted Live Monitor from its 404 (`Monitor mon_… is
     /// deleted; restore it with POST /v2/monitors/mon_…/restore until …`),
-    /// so the hint can name the CLI command instead of the REST call. Only a
-    /// plain id is taken, since it is printed back into a command.
+    /// so the hint can name the CLI command instead of the REST call. The
+    /// id must be a plain `mon_` id and the same in both places, since it is
+    /// printed back into a command; anything else keeps the server's fix.
     fn deleted_monitor_id(&self) -> Option<&str> {
         if self.status != 404 || self.code.as_deref() != Some("not_found") {
             return None;
         }
         let rest = self.message.as_deref()?.strip_prefix("Monitor ")?;
         let (id, tail) = rest.split_once(' ')?;
-        let plain = !id.is_empty()
-            && id
+        let suffix = id.strip_prefix("mon_")?;
+        let plain = !suffix.is_empty()
+            && suffix
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-        (plain && tail.starts_with("is deleted; restore it")).then_some(id)
+        let until = tail
+            .strip_prefix("is deleted; restore it with POST /v2/monitors/")?
+            .strip_prefix(id)?
+            .strip_prefix("/restore until ")?;
+        (plain && until.starts_with(|c: char| c.is_ascii_digit())).then_some(id)
     }
 
     /// Codes whose cause is not what the CLI's status-based hint assumes:
@@ -933,7 +939,14 @@ pub(crate) mod tests {
         // is never printed into a command.
         for other in [
             "Monitor mon_1 not found.",
-            "Monitor mon_1;rm is deleted; restore it with POST /v2/monitors/x/restore until y.",
+            "Monitor mon_1;rm is deleted; restore it with POST /v2/monitors/mon_1;rm/restore until y.",
+            // The restore path names another monitor.
+            "Monitor mon_a is deleted; restore it with POST /v2/monitors/mon_b/restore until 2027-01-09T11:33:49Z.",
+            // Not a monitor id: would read as a flag.
+            "Monitor --help is deleted; restore it with POST /v2/monitors/--help/restore until 2027-01-09T11:33:49Z.",
+            "Monitor mon_ is deleted; restore it with POST /v2/monitors/mon_/restore until 2027-01-09T11:33:49Z.",
+            // No deadline.
+            "Monitor mon_1 is deleted; restore it with POST /v2/monitors/mon_1/restore until .",
         ] {
             assert!(
                 deleted(other)
