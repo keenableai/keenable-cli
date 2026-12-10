@@ -8,9 +8,12 @@ with --live and a numeric --snippet-max-length → get → update the length to
 so a delivery it makes has no results (only a delivery with results is paid).
 Both are deleted at the end. An organization's active monitors are capped (v1
 and v2 together), so each test frees what it made. Monitors left behind by an
-interrupted run carry the same name prefix and are deleted before the next
-create.
+interrupted run are deleted before the next create: v1 ones by name prefix,
+v2 ones only when tagged with the suite's owner metadata or named and queried
+exactly as the suite makes them.
 """
+
+import re
 
 import pytest
 
@@ -186,6 +189,27 @@ def test_monitor_lifecycle(kn, no_leftovers):
     assert gone.yaml()["code"] == "not_found"
 
 
+E2E_OWNER = ("owner", "keenable-cli-e2e")
+PLACEHOLDER_QUERY = "keenable cli e2e placeholder topic "
+
+
+def _made_by_this_suite(m) -> bool:
+    """A v2 monitor this suite created: tagged with E2E_OWNER, or (from runs
+    before the tag) the exact name e2e_name() makes with its matching
+    placeholder query. A name prefix alone is not proof: the organization
+    behind the key may own monitors that merely start with it."""
+    key, value = E2E_OWNER
+    if (m.get("metadata") or {}).get(key) == value:
+        return True
+    name = m.get("name") or ""
+    suffix = name[len(E2E_PREFIX):]
+    return (
+        name.startswith(E2E_PREFIX)
+        and re.fullmatch(r"[0-9a-f]{12}", suffix) is not None
+        and (m.get("search") or {}).get("query") == PLACEHOLDER_QUERY + suffix
+    )
+
+
 def _delete_live_leftovers(kn):
     """Delete v2 monitors an interrupted earlier run left behind."""
     for status in ("active", "paused"):
@@ -198,7 +222,7 @@ def _delete_live_leftovers(kn):
             assert res.code == 0, (res.out, res.err)
             page = res.yaml()
             for m in page["data"]:
-                if (m.get("name") or "").startswith(E2E_PREFIX):
+                if _made_by_this_suite(m):
                     gone = kn("monitors", "delete", m["id"], "--yes")
                     assert gone.code == 0, (m["id"], gone.out, gone.err)
             cursor = page.get("next_cursor")
@@ -209,9 +233,9 @@ def _delete_live_leftovers(kn):
 def test_live_monitor_lifecycle(kn, no_leftovers):
 
     name = e2e_name()
-    query = "keenable cli e2e placeholder topic " + name[len(E2E_PREFIX):]
+    query = PLACEHOLDER_QUERY + name[len(E2E_PREFIX):]
     res = kn("monitors", "create", query, "--name", name, "--live",
-             "--snippet-max-length", "300")
+             "--snippet-max-length", "300", "--metadata", "=".join(E2E_OWNER))
     assert "monitor_limit_reached" not in res.out, (
         "the organization behind KEENABLE_API_KEY is at its active-monitor limit "
         "(v1 and v2 monitors count together); pause or delete unused monitors there")
@@ -222,6 +246,7 @@ def test_live_monitor_lifecycle(kn, no_leftovers):
         assert created["name"] == name
         assert created["search"]["query"] == query
         assert created["schedule"] == "live"
+        assert created["metadata"] == dict([E2E_OWNER])
         assert created["snippet_max_length"] == 300
 
         got = kn("monitors", "get", mon_id)

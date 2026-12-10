@@ -34,7 +34,8 @@ that heading into the version number.
   `default`).
 - Error objects (YAML and `--json`) of `search`, `fetch`, `monitors` and the agent
   login steps end with `status`, the HTTP status code of the failed request. A network
-  error has no `status`. New keys go after the existing ones, so scripts that read the
+  error, or a refusal before any request (such as `monitors` without a key), has no
+  `status`. New keys go after the existing ones, so scripts that read the
   other keys are unaffected.
 - **Breaking:** an error response whose body names no error, such as a proxy's or
   gateway's HTML page, now reads `Request failed (HTTP 502 Bad Gateway)` instead of

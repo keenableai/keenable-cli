@@ -687,6 +687,28 @@ async fn non_interactive_reports_a_refused_code_request_as_json() {
 }
 
 #[tokio::test]
+async fn non_interactive_keeps_the_status_of_a_code_response_that_is_not_json() {
+    let stub = Stub::start(vec![(
+        CODE,
+        vec![(200, json!("<html>Proxy sign-in</html>"))],
+    )])
+    .await;
+    let home = Home::new("agent-html-200");
+
+    let out = keenable(&home, &stub.base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("Failed to parse code response"),
+        "{v}"
+    );
+    assert_eq!(v["status"], 200, "{v}");
+}
+
+#[tokio::test]
 async fn non_interactive_keeps_the_fix_out_of_the_message() {
     let body = json!({
         "error": "Service unavailable",
