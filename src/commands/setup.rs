@@ -45,6 +45,7 @@ pub const SKILL_FILES: &[SkillFile] = &[
     skill_file!("keenable/rules/security.md"),
     skill_file!("keenable/references/errors.md"),
     skill_file!("keenable-search/SKILL.md"),
+    skill_file!("keenable-monitors/SKILL.md"),
     skill_file!("keenable-fetch/SKILL.md"),
     skill_file!("keenable-research/SKILL.md"),
     skill_file!("keenable-research/references/report-format.md"),
