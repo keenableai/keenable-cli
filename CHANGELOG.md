@@ -29,9 +29,11 @@ that heading into the version number.
   --status deleted`, and `delivery-page` at `keenable monitors deliveries
   <ID>`.
 - `keenable monitors create --help` leads with a Live Monitor (`--live`).
-- `keenable monitors list -p` prints `--cursor=<next_cursor>` on a line of
-  its own, to add to the same command, when there are more pages. YAML and
-  JSON output are unchanged.
+- `keenable monitors list -p` prints the command for the next page, with
+  the same filters and `--cursor=<next_cursor>`, on a line of its own when
+  there are more pages. After a one-shot `--api-key` (never printed) or a
+  value that would need quoting, it prints `--cursor=<next_cursor>` to put
+  in place of the current one. YAML and JSON output are unchanged.
 
 ## 0.13.0 - 2026-12-09
 

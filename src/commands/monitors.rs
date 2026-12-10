@@ -35,6 +35,9 @@ pub struct Call {
     pub idempotency_key: Option<String>,
     /// The hint for a 404 `not_found`, naming CLI commands.
     pub not_found_hint: Option<String>,
+    /// For a list: the command rebuilt from its flags, without `--cursor`
+    /// and `-p`, when every value is `paste_safe`.
+    pub next_page: Option<String>,
 }
 
 impl Call {
@@ -46,6 +49,7 @@ impl Call {
             body: None,
             idempotency_key: None,
             not_found_hint: None,
+            next_page: None,
         }
     }
 
@@ -181,7 +185,7 @@ pub async fn run(call: Call, view: View, output: Output, api_key: Option<&str>) 
 /// `run` with the key already resolved.
 async fn run_with_key(call: Call, view: View, output: Output, key: &str) {
     match send(&call, key).await {
-        Ok(data) if output.is_human() => print_pretty(view, &data),
+        Ok(data) if output.is_human() => print_pretty(view, &data, call.next_page.as_deref()),
         Ok(data) => {
             // `--fields` / `--jq` can leave the one-time webhook secret out
             // of stdout; it is never lost: stderr gets it, as with `-p`.
@@ -273,19 +277,46 @@ pub(super) async fn delete(id: &str, yes: bool, output: Output, api_key: Option<
     run_with_key(call(Method::DELETE), View::Plain, output, &key).await;
 }
 
-/// `--cursor=<next_cursor>` for the next page, when there is one and the
-/// cursor is plain enough to paste into any shell unquoted. The attached
-/// form keeps a cursor that starts with `-` a value.
-fn next_cursor_arg(data: &Value) -> Option<String> {
+/// A value that pastes unchanged into POSIX shells, zsh and PowerShell
+/// as the `=value` of an attached `--flag=value`: no quoting, globbing,
+/// `~` / `=` expansion (zsh MAGIC_EQUAL_SUBST) or PowerShell array or
+/// splat syntax. A leading `-` is fine in the attached form.
+pub(super) fn paste_safe(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('=')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+/=-".contains(&b))
+}
+
+/// What the pretty list prints when `has_more` is true.
+#[derive(Debug, PartialEq)]
+enum NextPage {
+    /// The whole next command.
+    Command(String),
+    /// `--cursor=<cursor>`, to put in the same command in place of any cursor.
+    Arg(String),
+    /// A cursor that needs quoting: read it from the output.
+    Unpastable,
+    /// `has_more` without a cursor: nothing to page with.
+    NoCursor,
+}
+
+/// The next page for a list answer; None on the last page. `command` is
+/// the list command rebuilt from its flags, when it is safe to print.
+fn next_page(data: &Value, command: Option<&str>) -> Option<NextPage> {
     if data["has_more"] != true {
         return None;
     }
-    let cursor = data["next_cursor"].as_str()?;
-    let plain = !cursor.is_empty()
-        && cursor
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._~=+/-".contains(&b));
-    plain.then(|| format!("--cursor={cursor}"))
+    let cursor = data["next_cursor"].as_str().filter(|c| !c.is_empty());
+    Some(match cursor {
+        None => NextPage::NoCursor,
+        Some(c) if !paste_safe(c) => NextPage::Unpastable,
+        Some(c) => match command {
+            Some(command) => NextPage::Command(format!("{command} --cursor={c} -p")),
+            None => NextPage::Arg(format!("--cursor={c}")),
+        },
+    })
 }
 
 fn list_of(data: &Value) -> &[Value] {
@@ -294,7 +325,7 @@ fn list_of(data: &Value) -> &[Value] {
 
 /// The readable view of a response: the answer as YAML on stdout; the
 /// header, the one-time webhook secret and the paging hint on stderr.
-fn print_pretty(view: View, data: &Value) {
+fn print_pretty(view: View, data: &Value, command: Option<&str>) {
     ui::header("keenable monitors");
     // The secret first, on stderr: it is shown only once, and a failed or
     // discarded stdout must not lose it.
@@ -307,17 +338,23 @@ fn print_pretty(view: View, data: &Value) {
     }
     let yaml = Output::Yaml.render(data);
     ui::out_indented(&ui::printable(&yaml), "   ");
-    if view == View::List && data["has_more"] == true {
-        // The same command keeps its filters and any --api-key; only the
-        // cursor changes. On a line of its own, never wrapped.
-        match next_cursor_arg(data) {
-            Some(arg) => {
-                ui::hint("More monitors: run the same command again with");
+    if view == View::List
+        && let Some(next) = next_page(data, command)
+    {
+        // Commands go on a line of their own, never wrapped.
+        match next {
+            NextPage::Command(command) => {
+                ui::hint("More monitors:");
+                eprintln!("    {command}");
+            }
+            NextPage::Arg(arg) => {
+                ui::hint("More monitors: rerun with this in place of any --cursor:");
                 eprintln!("    {arg}");
             }
-            None => ui::hint(
-                "More monitors: run the same command again with --cursor set to next_cursor above.",
-            ),
+            NextPage::Unpastable => {
+                ui::hint("More monitors: rerun with --cursor set to next_cursor above.")
+            }
+            NextPage::NoCursor => ui::hint("More monitors exist, but the API sent no next_cursor."),
         }
     } else if view == View::DeliveryList
         && data["has_more"] == true
@@ -374,25 +411,47 @@ mod tests {
     }
 
     #[test]
-    fn the_next_cursor_needs_has_more_and_a_plain_cursor() {
-        let page = |more: bool, cursor: &str| serde_json::json!({"data": [], "has_more": more, "next_cursor": cursor});
-        assert_eq!(
-            next_cursor_arg(&page(true, "cur_2.50")).as_deref(),
-            Some("--cursor=cur_2.50")
-        );
-        // A leading dash stays a value in the attached form.
-        assert_eq!(
-            next_cursor_arg(&page(true, "-x")).as_deref(),
-            Some("--cursor=-x")
-        );
-        assert_eq!(next_cursor_arg(&page(false, "cur_2")), None);
-        for odd in ["a b", "it's", "a$b", "a,b", "a;b", "a`b", ""] {
-            assert_eq!(next_cursor_arg(&page(true, odd)), None, "{odd}");
+    fn paste_safe_values_need_no_quoting_in_any_shell() {
+        for ok in ["cur_2.50", "-x", "abc==", "a/b+c", "team=research"] {
+            assert!(paste_safe(ok), "{ok}");
         }
+        for odd in [
+            "", "a b", "it's", "a$b", "a,b", "a;b", "a`b", "~/p", "a~b", "=x", "@a",
+        ] {
+            assert!(!paste_safe(odd), "{odd}");
+        }
+    }
+
+    #[test]
+    fn the_next_page_follows_has_more_and_the_cursor() {
+        let page = |more: bool, cursor: Value| serde_json::json!({"data": [], "has_more": more, "next_cursor": cursor});
+        let list = Some("keenable monitors list --limit=1");
         assert_eq!(
-            next_cursor_arg(&serde_json::json!({"data": [], "has_more": true})),
-            None
+            next_page(&page(true, "cur_3".into()), list),
+            Some(NextPage::Command(
+                "keenable monitors list --limit=1 --cursor=cur_3 -p".into()
+            ))
         );
+        assert_eq!(
+            next_page(&page(true, "-x".into()), None),
+            Some(NextPage::Arg("--cursor=-x".into()))
+        );
+        assert_eq!(next_page(&page(false, "cur_3".into()), list), None);
+        for odd in ["~/p", "=x", "a b"] {
+            assert_eq!(
+                next_page(&page(true, odd.into()), list),
+                Some(NextPage::Unpastable),
+                "{odd}"
+            );
+        }
+        for missing in [Value::Null, "".into()] {
+            assert_eq!(
+                next_page(&page(true, missing), list),
+                Some(NextPage::NoCursor)
+            );
+        }
+        let no_key = serde_json::json!({"data": [], "has_more": true});
+        assert_eq!(next_page(&no_key, list), Some(NextPage::NoCursor));
     }
 
     #[test]

@@ -780,38 +780,147 @@ async fn restore_and_delivery_page_404s_have_their_own_hints() {
     );
 }
 
+/// `keenable <args>` with the key in KEENABLE_API_KEY, as a user with a
+/// key in the environment runs it.
+async fn with_env_key(stub: &Stub, home: &Home, args: &[&str]) -> (Output, String) {
+    let out = keenable(
+        &home.0,
+        &stub.base,
+        args,
+        &[("KEENABLE_API_KEY", "keen_test")],
+    )
+    .await;
+    let stderr = text(&out.stderr);
+    (out, stderr)
+}
+
+/// The command on the line under "More monitors:", split into arguments.
+fn printed_command(stderr: &str) -> Vec<String> {
+    let mut lines = stderr.lines();
+    lines
+        .find(|l| l.trim() == "More monitors:")
+        .unwrap_or_else(|| panic!("{stderr}"));
+    let command = lines.next().unwrap().trim();
+    let args: Vec<String> = command.split(' ').map(String::from).collect();
+    assert_eq!(args[0], "keenable", "{command}");
+    args[1..].to_vec()
+}
+
 #[tokio::test]
-async fn a_list_with_more_pages_prints_the_next_cursor() {
-    let page = json!({
-        "data": [{"id": "mon_1", "name": "a"}],
-        "has_more": true,
-        "next_cursor": "-cur_2.50",
-    });
-    let stub = Stub::start(Routes::from([("GET /v2/monitors", (200, page.clone()))])).await;
-    let (out, _, stderr) =
-        monitors(&stub, &["list", "--name", "EU  AI", "--limit", "1", "-p"]).await;
+async fn following_the_next_page_command_reads_page_three() {
+    let page = json!({"data": [{"id": "mon_3"}], "has_more": true, "next_cursor": "-cur_3"});
+    let stub = Stub::start(Routes::from([("GET /v2/monitors", (200, page))])).await;
+    let home = Home::new("paging");
+    // Page two, already with a cursor and a hyphen-leading name.
+    let (out, stderr) = with_env_key(
+        &stub,
+        &home,
+        &[
+            "monitors",
+            "list",
+            "--status",
+            "active",
+            "--name=-draft",
+            "--limit",
+            "1",
+            "--metadata",
+            "team=research",
+            "--cursor=cur_2",
+            "-p",
+        ],
+    )
+    .await;
     assert!(out.status.success(), "{stderr}");
+    let next = printed_command(&stderr);
+    assert_eq!(
+        next.join(" "),
+        "monitors list --status=active --name=-draft --limit=1 --metadata=team=research --cursor=-cur_3 -p"
+    );
+    let args: Vec<&str> = next.iter().map(String::as_str).collect();
+    let (out, stderr) = with_env_key(&stub, &home, &args).await;
+    assert!(out.status.success(), "{stderr}");
+    let seen = stub.seen();
+    let (first, last) = (&seen[0].target, &seen[seen.len() - 1].target);
+    assert!(first.contains("cursor=cur_2"), "{first}");
+    assert!(last.contains("cursor=-cur_3"), "{last}");
+    for part in [
+        "status=active",
+        "name=-draft",
+        "limit=1",
+        "metadata%5Bteam%5D=research",
+    ] {
+        assert!(last.contains(part), "{part}: {last}");
+    }
+}
+
+#[tokio::test]
+async fn the_next_page_hint_falls_back_when_the_command_cant_be_printed() {
+    let page = |cursor: Value| json!({"data": [], "has_more": true, "next_cursor": cursor});
+    // A one-shot --api-key is never echoed: the cursor alone, to put in
+    // place of any --cursor.
+    let stub = Stub::start(Routes::from([(
+        "GET /v2/monitors",
+        (200, page("cur_3".into())),
+    )]))
+    .await;
+    let (out, _, stderr) = monitors(&stub, &["list", "--cursor", "cur_2", "-p"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("in place of any --cursor"), "{stderr}");
     assert!(
-        stderr.contains("run the same command again with"),
+        stderr.lines().any(|l| l.trim() == "--cursor=cur_3"),
         "{stderr}"
     );
-    // The argument is a whole physical line: never wrapped, and the
-    // attached form keeps a leading dash a value.
+    assert!(!stderr.contains("keen_test"), "{stderr}");
+    // A filter that would need quoting: the same, without the command.
+    let home = Home::new("quoted");
+    let (out, stderr) = with_env_key(
+        &stub,
+        &home,
+        &["monitors", "list", "--name", "EU  AI", "-p"],
+    )
+    .await;
+    assert!(out.status.success(), "{stderr}");
     assert!(
-        stderr.lines().any(|l| l.trim() == "--cursor=-cur_2.50"),
+        stderr.lines().any(|l| l.trim() == "--cursor=cur_3"),
         "{stderr}"
     );
-    // A cursor that a shell would need quoted is not printed as an argument.
-    let odd = json!({"data": [], "has_more": true, "next_cursor": "a b'c"});
-    let stub2 = Stub::start(Routes::from([("GET /v2/monitors", (200, odd))])).await;
-    let (out, _, stderr) = monitors(&stub2, &["list", "-p"]).await;
-    assert!(out.status.success(), "{stderr}");
-    assert!(stderr.contains("--cursor set to next_cursor"), "{stderr}");
-    assert!(!stderr.contains("--cursor="), "{stderr}");
+    // A cursor a shell would change: read it from the output.
+    for odd in ["~/p2", "=x", "a b"] {
+        let stub = Stub::start(Routes::from([(
+            "GET /v2/monitors",
+            (200, page(odd.into())),
+        )]))
+        .await;
+        let (out, _, stderr) = monitors(&stub, &["list", "-p"]).await;
+        assert!(out.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("rerun with --cursor set to next_cursor above"),
+            "{odd}: {stderr}"
+        );
+        assert!(!stderr.contains("--cursor="), "{odd}: {stderr}");
+    }
+    // has_more without a cursor: nothing to page with.
+    for missing in [Value::Null, "".into()] {
+        let stub = Stub::start(Routes::from([(
+            "GET /v2/monitors",
+            (200, page(missing.clone())),
+        )]))
+        .await;
+        let (out, _, stderr) = monitors(&stub, &["list", "-p"]).await;
+        assert!(out.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("sent no next_cursor"),
+            "{missing}: {stderr}"
+        );
+        assert!(!stderr.contains("--cursor"), "{missing}: {stderr}");
+    }
     // JSON and YAML output stay as sent, with no extra line.
     let (out, stdout, stderr) = monitors(&stub, &["list", "--json"]).await;
     assert!(out.status.success(), "{stderr}");
-    assert_eq!(serde_json::from_str::<Value>(stdout.trim()).unwrap(), page);
+    assert_eq!(
+        serde_json::from_str::<Value>(stdout.trim()).unwrap(),
+        page("cur_3".into())
+    );
     assert!(!stderr.contains("More monitors"), "{stderr}");
     let (_, _, stderr) = monitors(&stub, &["list"]).await;
     assert!(!stderr.contains("More monitors"), "{stderr}");

@@ -369,6 +369,40 @@ fn one(method: Method, id: &str, suffix: &str) -> Call {
     Call::new(method, format!("{ROOT}/{}{suffix}", monitors::segment(id))).on_monitor(id)
 }
 
+/// `keenable monitors list` with these filters, for the next-page hint:
+/// None when a value isn't `paste_safe` or a one-shot `--api-key` was given
+/// (it is never printed).
+fn list_command(
+    status: Option<&str>,
+    name: Option<&str>,
+    limit: Option<u64>,
+    metadata: &[(String, String)],
+    api_key: Option<&str>,
+) -> Option<String> {
+    if api_key.is_some() {
+        return None;
+    }
+    let mut command = String::from("keenable monitors list");
+    let mut add = |flag: &str, value: &str| {
+        command.push_str(&format!(" --{flag}={value}"));
+        monitors::paste_safe(value)
+    };
+    let mut safe = true;
+    if let Some(status) = status {
+        safe &= add("status", status);
+    }
+    if let Some(name) = name {
+        safe &= add("name", name);
+    }
+    if let Some(limit) = limit {
+        safe &= add("limit", &limit.to_string());
+    }
+    for (k, v) in metadata {
+        safe &= add("metadata", &format!("{k}={v}"));
+    }
+    safe.then_some(command)
+}
+
 impl LiveArgs {
     pub async fn execute(self, output: Output) {
         let key = self.api_key.as_deref();
@@ -395,6 +429,8 @@ impl LiveArgs {
                 metadata,
             } => {
                 view = View::List;
+                let next_page =
+                    list_command(status.as_deref(), name.as_deref(), limit, &metadata, key);
                 let mut call = Call::new(Method::GET, ROOT.into())
                     .param("status", status)
                     .param("name", name)
@@ -403,6 +439,7 @@ impl LiveArgs {
                 for (k, v) in metadata {
                     call.query.push((format!("metadata[{k}]"), v));
                 }
+                call.next_page = next_page;
                 call
             }
             Action::Get { id } => one(Method::GET, &id, ""),
