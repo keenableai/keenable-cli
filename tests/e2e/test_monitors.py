@@ -14,6 +14,7 @@ exactly as the suite makes them.
 """
 
 import re
+import time
 
 import pytest
 
@@ -324,6 +325,76 @@ def test_live_monitor_lifecycle(kn, no_leftovers):
         deleted = kn("monitors", "delete", mon_id, "--yes")
         assert deleted.code == 0, (deleted.out, deleted.err)
 
+    # A deleted monitor is a 404 that names its restore window; the deleted
+    # list still shows it.
     gone = kn("monitors", "get", mon_id)
-    assert gone.code == 0, (gone.out, gone.err)
-    assert gone.yaml()["status"] == "deleted"
+    assert gone.code == 8, (gone.out, gone.err)
+    assert gone.yaml()["code"] == "not_found"
+    assert "restore" in gone.yaml()["message"], gone.out
+    listed = kn("monitors", "list", "--status", "deleted", "--name", name)
+    assert listed.code == 0, (listed.out, listed.err)
+    deleted = [m for m in listed.yaml()["data"] if m["id"] == mon_id]
+    assert deleted and deleted[0]["status"] == "deleted", listed.out
+
+
+def _deliveries(kn, mon_id, *args):
+    res = kn("monitors", "deliveries", mon_id, *args)
+    assert res.code == 0, (res.out, res.err)
+    return res.yaml()
+
+
+def test_live_monitor_trigger_deliveries_and_restore(kn, no_leftovers):
+    # The release smoke check against the deployed API: trigger and restore
+    # (POSTs with no body), the delivery feed and its paging, delete, the
+    # deleted list and restore. The query matches nothing, so every delivery
+    # is empty and free; the daily interval keeps it from delivering again.
+    name = e2e_name()
+    query = PLACEHOLDER_QUERY + name[len(E2E_PREFIX):]
+    res = kn("monitors", "create", query, "--name", name, "--interval", "1d",
+             "--metadata", "=".join(E2E_OWNER))
+    assert "monitor_limit_reached" not in res.out, (
+        "the organization behind KEENABLE_API_KEY is at its active-monitor limit "
+        "(v1 and v2 monitors count together); pause or delete unused monitors there")
+    assert res.code == 0, (res.out, res.err)
+    mon_id = res.yaml()["id"]
+    try:
+        trig = kn("monitors", "trigger", mon_id)
+        assert trig.code == 0, (trig.out, trig.err)
+
+        # A trigger always makes a delivery; wait for at least one.
+        deadline = time.monotonic() + 180
+        while True:
+            feed = _deliveries(kn, mon_id)
+            if feed["data"] or time.monotonic() > deadline:
+                break
+            time.sleep(10)
+        assert feed["data"], f"no delivery within 180s of the trigger: {feed}"
+        first = feed["data"][0]
+        assert isinstance(first["id"], str), first
+        assert isinstance(first.get("results", []), list), first
+
+        # Paging: one per page, then everything after the first.
+        page = _deliveries(kn, mon_id, "--limit", "1")
+        assert [d["id"] for d in page["data"]] == [first["id"]]
+        rest = _deliveries(kn, mon_id, "--after", first["id"])
+        assert first["id"] not in [d["id"] for d in rest["data"]]
+        if first.get("next_cursor"):
+            more = kn("monitors", "delivery-page", mon_id, first["id"],
+                      "--cursor", first["next_cursor"])
+            assert more.code == 0, (more.out, more.err)
+
+        deleted = kn("monitors", "delete", mon_id, "--yes")
+        assert deleted.code == 0, (deleted.out, deleted.err)
+        listed = kn("monitors", "list", "--status", "deleted", "--name", name)
+        assert listed.code == 0, (listed.out, listed.err)
+        assert mon_id in [m["id"] for m in listed.yaml()["data"]], listed.out
+
+        restored = kn("monitors", "restore", mon_id)
+        assert restored.code == 0, (restored.out, restored.err)
+        assert restored.yaml()["status"] != "deleted", restored.out
+        got = kn("monitors", "get", mon_id)
+        assert got.code == 0, (got.out, got.err)
+        assert got.yaml()["status"] != "deleted"
+    finally:
+        final = kn("monitors", "delete", mon_id, "--yes")
+        assert final.code == 0 or "deleted" in final.out, (final.out, final.err)
