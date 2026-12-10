@@ -720,8 +720,8 @@ async fn a_missing_monitor_hints_cli_commands_not_rest() {
             hint.contains("`keenable monitors restore mon_gone`"),
             "{args:?}: {hint}"
         );
-        // The catalog's "correct it and retry" is wrong for a missing monitor.
-        assert!(v.get("fix").is_none(), "{args:?}: {v}");
+        // `fix` carries the same hint, not the catalog's "correct it and retry".
+        assert_eq!(v["fix"], v["hint"], "{args:?}: {v}");
         assert!(!stdout.contains("retry"), "{args:?}: {stdout}");
 
         let mut pretty = args.to_vec();
@@ -737,6 +737,27 @@ async fn a_missing_monitor_hints_cli_commands_not_rest() {
             "{args:?}: {stderr}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_deleted_monitor_gets_the_restore_hint_in_fix_too() {
+    let deleted = (
+        404,
+        json!({
+            "error": "Not found",
+            "type": "invalid_request_error",
+            "code": "not_found",
+            "message": "Monitor mon_del is deleted; restore it with POST /v2/monitors/mon_del/restore until 2027-01-09T11:33:49Z.",
+            "fix": "Nothing was found for this request: read \"message\", correct it and retry.",
+        }),
+    );
+    let stub = Stub::start(Routes::from([("GET /v2/monitors/mon_del", deleted)])).await;
+    let (out, stdout, _) = monitors(&stub, &["get", "mon_del", "--json"]).await;
+    assert_eq!(out.status.code(), Some(8));
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    let fix = v["fix"].as_str().unwrap();
+    assert!(fix.contains("keenable monitors restore mon_del"), "{v}");
+    assert_eq!(v["fix"], v["hint"], "{v}");
 }
 
 #[tokio::test]

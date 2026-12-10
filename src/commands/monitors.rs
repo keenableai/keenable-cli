@@ -223,8 +223,8 @@ async fn run_with_key(call: Call, view: View, output: Output, key: &str) {
             {
                 e.command_hint = Some(hint.clone());
                 // The catalog's generic fix says to correct and retry, which
-                // a deleted or missing monitor never fixes.
-                e.fix = None;
+                // never fixes a missing monitor: `fix` gets the CLI hint too.
+                e.fix = e.hint(true);
             }
             handle_api_error((*e, true), output)
         }

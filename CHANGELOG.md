@@ -21,8 +21,8 @@ that heading into the version number.
   deleted`, instead of the API's REST call.
 - A `keenable monitors` command on a monitor that isn't there (exit 8,
   `not_found`) now hints `keenable monitors list` and `keenable monitors
-  restore <ID>`. The error no longer carries the API's generic `fix`
-  ("correct it and retry"). `restore` points at `keenable monitors list
+  restore <ID>`, in both `hint` and `fix`, instead of the API's generic
+  "correct it and retry". `restore` points at `keenable monitors list
   --status deleted`, and `delivery-page` at `keenable monitors deliveries
   <ID>`.
 - `keenable monitors create --help` leads with a Live Monitor (`--live`).
