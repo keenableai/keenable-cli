@@ -113,6 +113,43 @@ fn seconds_until(reset: &str) -> Option<u64> {
     Some((at - now).max(0.0).ceil() as u64)
 }
 
+/// A `Retry-After` header in seconds: delay-seconds, or an HTTP date
+/// (`Sun, 06 Nov 1994 08:49:37 GMT`) counted from now (0 once passed).
+/// None for anything else.
+pub fn retry_after_seconds(value: &str) -> Option<u64> {
+    let value = value.trim();
+    if let Ok(secs) = value.parse::<u64>() {
+        return Some(secs);
+    }
+    let at = parse_http_date(value)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs_f64();
+    Some((at - now).max(0.0).ceil() as u64)
+}
+
+/// Unix seconds of an IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`), the
+/// HTTP date form servers send.
+fn parse_http_date(text: &str) -> Option<f64> {
+    let rest = text.split_once(", ")?.1.strip_suffix(" GMT")?;
+    let mut parts = rest.split(' ');
+    let day: i64 = parts.next()?.parse().ok()?;
+    let month = parts.next()?;
+    let y: i64 = parts.next()?.parse().ok()?;
+    let time = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let m = MONTHS.iter().position(|&n| n == month)? as i64 + 1;
+    let mut t = time.splitn(3, ':').map(|p| p.parse::<i64>().ok());
+    let (h, min, sec) = (t.next()??, t.next()??, t.next()??);
+    unix_seconds(y, m, day, h, min, sec as f64)
+}
+
 /// Unix seconds of a UTC `YYYY-MM-DDTHH:MM:SS[.fff]Z` time.
 fn parse_utc(text: &str) -> Option<f64> {
     let text = text.trim().strip_suffix('Z')?;
@@ -123,7 +160,19 @@ fn parse_utc(text: &str) -> Option<f64> {
     let h: i64 = t.next()?.parse().ok()?;
     let min: i64 = t.next()?.parse().ok()?;
     let sec: f64 = t.next()?.parse().ok()?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&day) || h > 23 || min > 59 || sec >= 61.0 {
+    unix_seconds(y, m, day, h, min, sec)
+}
+
+/// Unix seconds of a UTC civil time, None when a field is out of range
+/// (years 1970 to 9999, so the arithmetic can't overflow).
+fn unix_seconds(y: i64, m: i64, day: i64, h: i64, min: i64, sec: f64) -> Option<f64> {
+    if !(1970..=9999).contains(&y)
+        || !(1..=12).contains(&m)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&h)
+        || !(0..=59).contains(&min)
+        || !(0.0..61.0).contains(&sec)
+    {
         return None;
     }
     // Days from the civil date (Howard Hinnant's days_from_civil).
@@ -284,6 +333,73 @@ mod tests {
         assert_eq!(parse_utc("2000-02-29T00:00:00Z"), Some(951_782_400.0));
         assert_eq!(parse_utc("2026-11-02T19:48:53"), None);
         assert_eq!(parse_utc("2026-13-02T19:48:53Z"), None);
+        // Out-of-range years take the backoff instead of overflowing.
+        assert_eq!(parse_utc("9223372036854775807-01-01T00:00:00Z"), None);
+        assert_eq!(parse_utc("-5-01-01T00:00:00Z"), None);
+        assert_eq!(parse_utc("10000-01-01T00:00:00Z"), None);
+        assert_eq!(parse_utc("2026-11-02T-1:48:53Z"), None);
+    }
+
+    #[test]
+    fn retry_after_takes_seconds_or_an_http_date() {
+        assert_eq!(retry_after_seconds("120"), Some(120));
+        assert_eq!(retry_after_seconds(" 3 "), Some(3));
+        assert_eq!(
+            parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(784_111_777.0)
+        );
+        assert_eq!(
+            retry_after_seconds("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(0)
+        );
+        assert_eq!(
+            retry_after_seconds("Fri, 01 Jan 2999 00:00:00 GMT").map(|s| s > 60),
+            Some(true)
+        );
+        assert_eq!(retry_after_seconds("soon"), None);
+        assert_eq!(retry_after_seconds("Sun, 06 Foo 1994 08:49:37 GMT"), None);
+        assert_eq!(retry_after_seconds("-1"), None);
+    }
+
+    #[test]
+    fn an_http_date_retry_after_on_either_side_of_the_cutoff() {
+        let at = |secs: u64| {
+            let t = std::time::SystemTime::now() + Duration::from_secs(secs);
+            httpdate(t)
+        };
+        let mut e = err(503);
+        e.retry_after = retry_after_seconds(&at(30));
+        let wait = wait_before_retry(&e, 0).expect("retried");
+        assert!(
+            wait <= Duration::from_secs(31) && wait >= Duration::from_secs(29),
+            "{wait:?}"
+        );
+        e.retry_after = retry_after_seconds(&at(300));
+        assert_eq!(wait_before_retry(&e, 0), None);
+    }
+
+    fn httpdate(t: std::time::SystemTime) -> String {
+        let secs = t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = yoe + era * 400 + i64::from(m <= 2);
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        format!(
+            "Mon, {d:02} {} {y} {:02}:{:02}:{:02} GMT",
+            MONTHS[(m - 1) as usize],
+            rem / 3600,
+            rem % 3600 / 60,
+            rem % 60
+        )
     }
 
     #[test]

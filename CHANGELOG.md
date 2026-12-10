@@ -29,10 +29,17 @@ that heading into the version number.
   each retry. A wait over 60 seconds, `retryable: false`, a refused redirect
   and an untrusted certificate are not retried. `--retries N` (0 to 10, 0
   turns retries off) changes the count, and `--timeout SECS` (1 to 3600,
-  default 30) the time each attempt may take. A keyed fetch is retried too,
+  default 30) the time each attempt may take. A `Retry-After` may be seconds
+  or an HTTP date. A keyed fetch is retried too,
   and each retry can bill its pages again: use `--retries 0` to send it once.
-  Before, a failure was never retried, except one direct resend after a
-  daemon network failure. `monitors` is unchanged: one attempt, 60 seconds.
+  A one-URL fetch whose page failed is retried like a failed call. A retry
+  stops if the stored API key changed meanwhile. Before, a failure was never
+  retried, except one direct resend after a daemon network failure.
+  `monitors` is unchanged: one attempt, 60 seconds.
+- **Breaking:** `search` and `fetch` give each attempt 30 seconds by default,
+  down from 60 for the one request before. A call that needs longer (a slow
+  page, `fetch --prompt`) now times out and is retried; pass `--timeout 60`
+  for the old deadline.
 - Error objects in YAML and JSON output end with the HTTP `status` (none for a
   network error), and with `attempts` after retries. This also applies to
   `monitors` and the agent login steps. A response with no error body now

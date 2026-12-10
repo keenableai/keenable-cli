@@ -484,13 +484,55 @@ async fn execute(
         ..req.clone()
     };
     let direct = std::cell::Cell::new(api_key_override.is_some() || net::verbose());
+    let key = resolve_api_key(api_key_override);
+    let req = &req;
+    let direct = &direct;
+    let key = &key;
     retry::run(
         retry::retries(),
-        |_| attempt(&req, api_key_override, &direct),
+        |n| async move {
+            if n > 1 && resolve_api_key(api_key_override) != *key {
+                return Err(Box::new((key_changed(), key.is_some())));
+            }
+            let data = attempt(req, api_key_override, direct).await?;
+            match single_page_error(req, &data) {
+                Some(err) => Err(Box::new((err, !req.keyless))),
+                None => Ok(data),
+            }
+        },
         |failure: &mut Failure| &mut failure.0,
         retry_notice(output),
     )
     .await
+}
+
+/// The stored key changed (a login, logout or switch in another terminal)
+/// while a request waited to be retried. The retry would go out as someone
+/// else, or without a key, so it stops instead.
+fn key_changed() -> ApiError {
+    ApiError {
+        error: "API key changed".into(),
+        message: Some(
+            "The stored API key changed while the request waited to be retried; it was not sent again."
+                .into(),
+        ),
+        transport_hint: Some("Run the command again.".into()),
+        retryable: Some(false),
+        ..Default::default()
+    }
+}
+
+/// A one-URL fetch whose only page failed: that page's error, so its
+/// `retryable` (and status) reach `--retries` like a call-level error.
+/// Several URLs are never replayed for one page's failure.
+fn single_page_error(req: &DaemonRequest, data: &Value) -> Option<ApiError> {
+    if req.command != "fetch" {
+        return None;
+    }
+    match data.get("results").and_then(Value::as_array)?.as_slice() {
+        [only] if is_page_error(only) => Some(page_error(only)),
+        _ => None,
+    }
 }
 
 /// One attempt: through the daemon unless `direct`, else (or when the
@@ -514,7 +556,16 @@ async fn attempt(
                 }
                 DaemonFailure::Api => return Err(daemon_response_to_api_error(resp)),
             },
-            Err(_) => {} // Fall through to direct
+            // Handed to the daemon, no answer: it may have reached the API,
+            // so this attempt failed; a retry (if `--retries` allows) goes
+            // direct.
+            Err(daemon::DaemonError::Lost) => {
+                daemon::kill_daemon();
+                direct.set(true);
+                let authenticated = resolve_api_key(api_key_override).is_some();
+                return Err(Box::new((lost_daemon_answer(), authenticated)));
+            }
+            Err(daemon::DaemonError::Unavailable) => {} // Fall through to direct
         }
     }
 
@@ -529,6 +580,16 @@ async fn attempt(
     send_direct(&client, req, authenticated)
         .await
         .map_err(|e| Box::new((*e, authenticated)))
+}
+
+/// No answer from the daemon after it took the request.
+fn lost_daemon_answer() -> ApiError {
+    ApiError {
+        error: "Request failed".into(),
+        message: Some("The background daemon took the request but sent no answer.".into()),
+        transport: true,
+        ..Default::default()
+    }
 }
 
 /// The stored key belongs to another API base than the one this process
@@ -781,6 +842,13 @@ pub(crate) fn print_error_hints(err: &ApiError, authenticated: bool) {
     err.print_cause();
     if err.attempts > 1 {
         ui::hint(&format!("Failed {} attempts (--retries).", err.attempts));
+    }
+    // A 429's hint already says when; any other status the server asked
+    // to wait for (a 503 with Retry-After) says it here.
+    if err.status != 429
+        && let Some(retry) = err.retry_phrase()
+    {
+        ui::hint(&format!("{}.", ui::one_line(&retry)));
     }
     if let Some(hint) = err.hint(authenticated) {
         let hint = ui::printable(&hint);

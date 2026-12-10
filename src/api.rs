@@ -650,8 +650,9 @@ pub fn api_key_client(api_key: &str) -> Result<Client, net::CertFileError> {
         .expect("HTTP client config is valid"))
 }
 
-/// Timeout of every API client. Search and fetch set their own per request
-/// (`--timeout`, `retry::timeout()`); monitors, status, doctor and login keep this.
+/// The fallback timeout of every API client. Search and fetch override it
+/// on each request (`--timeout`, `DaemonRequest::with_timeout`); status,
+/// doctor and login keep their own request deadlines; monitors keeps this.
 pub const CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub fn bare_client() -> Result<Client, net::CertFileError> {
@@ -798,7 +799,14 @@ pub async fn handle_response(resp: reqwest::Response) -> Result<Value, Box<ApiEr
     let status = resp.status();
     if status.is_success() {
         let request_id = request_id(&resp);
-        return resp.json::<Value>().await.map_err(|e| {
+        // A body that stops arriving (a timeout, a dropped connection) is a
+        // transport failure, retried like one; only a complete body that
+        // isn't JSON is a parse error.
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| Box::new(ApiError::from_transport(&e)))?;
+        return serde_json::from_slice::<Value>(&bytes).map_err(|e| {
             Box::new(ApiError {
                 status: status.as_u16(),
                 error: "Failed to parse response".into(),
@@ -853,7 +861,7 @@ pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>
         .headers()
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
+        .and_then(crate::retry::retry_after_seconds);
 
     // Parse structured error body
     let body_text = resp.text().await.unwrap_or_default();

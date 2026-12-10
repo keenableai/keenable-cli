@@ -492,6 +492,18 @@ const CERTIFICATE_NEEDLES: &[&str] = &[
     "self signed",
 ];
 
+/// `chain` with each of `urls` (and the API base) cut out of every line.
+fn without_urls(chain: &[String], urls: &[&str]) -> Vec<String> {
+    chain
+        .iter()
+        .map(|line| {
+            urls.iter()
+                .filter(|u| !u.is_empty())
+                .fold(line.clone(), |line, u| line.replace(u, ""))
+        })
+        .collect()
+}
+
 /// The chain says the server's certificate isn't trusted.
 fn is_certificate_failure(chain: &[String]) -> bool {
     let text = chain.join(" ").to_lowercase();
@@ -605,8 +617,12 @@ pub fn describe_at(err: &reqwest::Error, url: &str, host: Option<&str>) -> Trans
         cert_file: cert_file.as_deref(),
         host: Some(&host),
     };
-    let hint = transport_hint(&chain, &ctx);
-    let permanent = err.is_redirect() || err.is_builder() || is_certificate_failure(&chain);
+    // Classify on the causes, not on the URLs they quote: a request to
+    // `.../certificate` that is refused is not a certificate failure.
+    let request_url = err.url().map(reqwest::Url::as_str);
+    let causes = without_urls(&chain, &[request_url.unwrap_or(""), url]);
+    let hint = transport_hint(&causes, &ctx);
+    let permanent = err.is_redirect() || err.is_builder() || is_certificate_failure(&causes);
     TransportFailure {
         chain,
         hint,
@@ -645,6 +661,26 @@ mod tests {
 
     fn chain(msgs: &[&str]) -> Vec<String> {
         msgs.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_url_naming_a_certificate_is_not_a_certificate_failure() {
+        let url = "http://127.0.0.1:8080/certificate/v1/search";
+        let refused = chain(&[
+            "error sending request for url (http://127.0.0.1:8080/certificate/v1/search)",
+            "client error (Connect)",
+            "Connection refused (os error 111)",
+        ]);
+        assert!(is_certificate_failure(&refused));
+        assert!(!is_certificate_failure(&without_urls(&refused, &[url])));
+        let untrusted = chain(&[
+            "error sending request for url (https://api.example/v1/search)",
+            "invalid peer certificate: UnknownIssuer",
+        ]);
+        assert!(is_certificate_failure(&without_urls(
+            &untrusted,
+            &["https://api.example/v1/search"]
+        )));
     }
 
     #[test]

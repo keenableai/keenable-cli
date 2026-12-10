@@ -15,7 +15,8 @@ pub struct DaemonRequest {
     #[serde(default)]
     pub session_id: Option<String>,
     /// `--timeout`: seconds the daemon gives this request, response body
-    /// included. None: `retry::timeout()`.
+    /// included. None (a client from before `--timeout`): the daemon
+    /// client's own `api::CLIENT_TIMEOUT` (60s).
     #[serde(default)]
     pub timeout_secs: Option<u64>,
     /// The client's resolved API base URL. Filled in by `daemon_request`;
@@ -56,7 +57,7 @@ impl DaemonRequest {
     pub fn answer_wait(&self) -> std::time::Duration {
         let request = self
             .timeout_secs
-            .map_or_else(crate::retry::timeout, std::time::Duration::from_secs);
+            .map_or(crate::api::CLIENT_TIMEOUT, std::time::Duration::from_secs);
         request + std::time::Duration::from_secs(15)
     }
 
@@ -242,11 +243,16 @@ impl DaemonProbe {
     }
 }
 
-/// A daemon round-trip failed. Every command the daemon proxies is a read, so
-/// callers always retry directly — whether the failure happened before or
-/// after the request may have reached the API.
+/// A daemon round-trip failed.
 pub enum DaemonError {
+    /// The request never reached the daemon (no daemon, another identity, a
+    /// failed handshake, a daemon stepping aside): the same attempt may go
+    /// direct.
     Unavailable,
+    /// The request was handed to the daemon but no answer came back: it may
+    /// have reached the API, so it is a failed attempt for `--retries`.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Lost,
 }
 
 // ── Unix implementation (Unix sockets) ──────────────────────────────────────
@@ -269,7 +275,10 @@ mod platform {
     use crate::net;
 
     const IDLE_TIMEOUT: Duration = Duration::from_secs(300); // 5 minutes
-    const DRAIN_TIMEOUT: Duration = Duration::from_secs(75);
+    /// The longest a request may take (`--timeout` of 3600s) plus slack:
+    /// a daemon stepping aside lets accepted requests finish within their
+    /// own deadlines.
+    const DRAIN_TIMEOUT: Duration = Duration::from_secs(3600 + 15);
 
     /// Command a client sends first on each connection. A current daemon answers
     /// with its tagged identity and does nothing else; an older daemon answers
@@ -402,11 +411,14 @@ mod platform {
         // Spawn idle timeout watcher
         let last_activity_clone = last_activity.clone();
         let sock_clone = sock.clone();
+        let in_flight_clone = in_flight.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 let elapsed = last_activity_clone.lock().await.elapsed();
-                if elapsed >= IDLE_TIMEOUT {
+                // Idle means no request in flight: a long `--timeout`
+                // request keeps the daemon up until it is answered.
+                if elapsed >= IDLE_TIMEOUT && in_flight_clone.load(Ordering::SeqCst) == 0 {
                     // Clean up only if the files are still ours — a newer
                     // daemon may have replaced them.
                     let owns_files = fs::read_to_string(pid_path())
@@ -421,7 +433,9 @@ mod platform {
                     // The socket is gone, so no new connections can race in —
                     // re-check and keep serving the straggler if one arrived.
                     tokio::time::sleep(Duration::from_millis(200)).await;
-                    if last_activity_clone.lock().await.elapsed() >= IDLE_TIMEOUT {
+                    if last_activity_clone.lock().await.elapsed() >= IDLE_TIMEOUT
+                        && in_flight_clone.load(Ordering::SeqCst) == 0
+                    {
                         std::process::exit(0);
                     }
                 }
@@ -503,6 +517,7 @@ mod platform {
                                     .await;
                                     let resp_line = response_line(&resp, &identity);
                                     let written = writer.write_all(resp_line.as_bytes()).await;
+                                    *last_activity.lock().await = Instant::now();
                                     in_flight.fetch_sub(1, Ordering::SeqCst);
                                     if written.is_err() {
                                         break;
@@ -539,7 +554,7 @@ mod platform {
         // Stepping aside for a caller with different network settings: stop
         // accepting and give up the socket so the next command spawns a
         // fresh daemon, then let requests already in flight finish (bounded
-        // by the HTTP client's 60s timeout plus slack) before exiting.
+        // by the longest request timeout plus slack) before exiting.
         drop(listener);
         remove_own_files();
         let deadline = Instant::now() + DRAIN_TIMEOUT;
@@ -893,12 +908,13 @@ mod platform {
         // slow upstream yields the daemon's structured error instead of a
         // client timeout that falls back to a second, equally slow direct
         // request.
-        let value = read_value(&mut lines, answer_wait).await?;
+        let value = read_value(&mut lines, answer_wait)
+            .await
+            .map_err(|_| DaemonError::Lost)?;
         if DaemonIdentity::from_tagged(&value).as_ref() != Some(identity) {
             return Ok(None);
         }
-        let resp: DaemonResponse =
-            serde_json::from_value(value).map_err(|_| DaemonError::Unavailable)?;
+        let resp: DaemonResponse = serde_json::from_value(value).map_err(|_| DaemonError::Lost)?;
         // The daemon is stepping aside: its network settings were stale.
         if resp.data.as_ref().is_some_and(|d| d["restart"] == true) {
             return Err(DaemonError::Unavailable);
@@ -1200,5 +1216,53 @@ mod tests {
                 "{answer}"
             );
         }
+    }
+
+    #[test]
+    fn each_request_carries_its_own_timeout_over_the_clients_60s() {
+        assert_eq!(
+            crate::api::CLIENT_TIMEOUT,
+            std::time::Duration::from_secs(60)
+        );
+        assert_eq!(
+            crate::retry::DEFAULT_TIMEOUT_SECS,
+            30,
+            "search and fetch default to 30s per attempt"
+        );
+        let client = reqwest::Client::new();
+        let built = |req: &DaemonRequest| {
+            req.with_timeout(client.post("https://api.example/v1/search"))
+                .build()
+                .unwrap()
+                .timeout()
+                .copied()
+        };
+        let search = DaemonRequest {
+            command: "search".into(),
+            timeout_secs: Some(crate::retry::DEFAULT_TIMEOUT_SECS),
+            ..Default::default()
+        };
+        assert_eq!(built(&search), Some(std::time::Duration::from_secs(30)));
+        assert_eq!(search.answer_wait(), std::time::Duration::from_secs(45));
+        let fetch = DaemonRequest {
+            command: "fetch".into(),
+            body: Some(serde_json::json!({"urls": ["https://a.example/"]})),
+            timeout_secs: Some(30),
+            ..Default::default()
+        };
+        let request = fetch
+            .fetch_request(&client, "https://api.example", true)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(request.timeout(), Some(&std::time::Duration::from_secs(30)));
+        // A client from before --timeout: the daemon client's 60s, and an
+        // answer wait that covers it.
+        let legacy = DaemonRequest {
+            command: "search".into(),
+            ..Default::default()
+        };
+        assert_eq!(built(&legacy), None);
+        assert_eq!(legacy.answer_wait(), std::time::Duration::from_secs(75));
     }
 }
