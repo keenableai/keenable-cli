@@ -36,7 +36,7 @@ const RESET_CMD: &str = "reset";
 fn show_recommendations(ide: &IDEDef) {
     if ide.name == "Cursor" {
         ui::sub_hint(
-            "We recommend disabling standard search & fetch tools in Cursor Settings → Tools",
+            "We recommend disabling standard search & fetch tools in Cursor Settings → Agents → Context and Tools",
         );
         ui::sub_hint("We recommend setting a custom rule to use Keenable search");
     }
@@ -180,6 +180,8 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
                 has_legacy_only,
             )
         }
+    } else if ide.flag == "codex" {
+        (codex_web_search_disabled(config), false)
     } else {
         (true, false) // not applicable = no issue
     };
@@ -216,7 +218,7 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
         uses_legacy_npx,
         outdated_url,
         standard_tools_disabled,
-        builtin_tools_kept: ide.has_standard_tools
+        builtin_tools_kept: manages_builtin_tools(ide)
             && !standard_tools_disabled
             && config::keeps_builtin_tools(ide.flag),
         has_legacy_deny_only,
@@ -659,6 +661,43 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
             main_allow_removed = outcome.main_allow_removed;
         }
     }
+    let mut codex_disabled = false;
+    let mut codex_recorded = false;
+    if ide.flag == "codex" {
+        if plan.keep_builtin {
+            ui::sub_done(&format!(
+                "Built-in web search left as it is ({})",
+                "--keep-builtin-tools"
+            ));
+        } else {
+            // A malformed record would hide the value to put back: check it
+            // before changing anything.
+            if let Err(why) = config::codex_web_search_record() {
+                ui::sub_error(&format!(
+                    "Can't read the web_search value an earlier configure-mcp recorded: {why}. Fix it, then run configure-mcp again"
+                ));
+                return false;
+            }
+            if let Some(previous) = set_codex_web_search_quiet(&mut config) {
+                // Record the value before the Codex file changes, so a
+                // failed record write leaves the file as it was.
+                match config::try_record_codex_web_search(previous) {
+                    Ok(inserted) => codex_recorded = inserted,
+                    Err(e) => {
+                        ui::sub_error(&format!(
+                            "Can't record the web_search value to put back on reset: {}. Codex config left unchanged",
+                            e.message()
+                        ));
+                        return false;
+                    }
+                }
+                config_changed = true;
+                codex_disabled = true;
+            } else {
+                ui::sub_done("Built-in web search already disabled (web_search = \"disabled\")");
+            }
+        }
+    }
 
     if config_changed {
         if let Err(e) = write_logged(&ide.config_path, &before, &config, &log) {
@@ -667,14 +706,23 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
                 ide.config_path.display(),
                 e
             ));
+            if codex_recorded {
+                config::clear_codex_web_search();
+            }
             return false;
         }
         config::add_managed_allow_removal(&ide.config_path, &main_allow_removed);
         if opencode_deny_added {
             config::set_opencode_deny_managed(true);
         }
+        if codex_disabled {
+            ui::sub_success(&format!(
+                "Disabled Codex's built-in web search: set web_search = \"disabled\" in {}",
+                ide.config_path.display()
+            ));
+        }
     }
-    if ide.has_standard_tools {
+    if manages_builtin_tools(ide) {
         config::set_keeps_builtin_tools(ide.flag, plan.keep_builtin);
     }
     ok
@@ -786,6 +834,16 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
             display_path(&ide.config_path),
             ENTRY_NAME
         ));
+        if ide.flag == "codex" {
+            if plan.keep_builtin {
+                ui::sub_info("Built-in web search stays on (--keep-builtin-tools)");
+            } else {
+                ui::sub_info(&format!(
+                    "{}: set web_search = \"disabled\" (turns off the built-in web search; reset puts back the value it replaces)",
+                    display_path(&ide.config_path)
+                ));
+            }
+        }
         if !ide.has_standard_tools {
             continue;
         }
@@ -880,6 +938,49 @@ fn write_logged(
     Ok(())
 }
 
+// ── Codex web_search ────────────────────────────────────────────────
+
+// Codex turns its built-in web search off with the top-level key
+// `web_search = "disabled"`; without it, Codex calls Keenable's tools only
+// when the prompt names them.
+const CODEX_WEB_SEARCH_KEY: &str = "web_search";
+const CODEX_WEB_SEARCH_OFF: &str = "disabled";
+
+/// Sets `web_search = "disabled"`. Returns the previous value (None when
+/// the key was absent) if it changed anything, or None if already disabled.
+fn codex_web_search_disabled(config: &Value) -> bool {
+    config.get(CODEX_WEB_SEARCH_KEY).and_then(Value::as_str) == Some(CODEX_WEB_SEARCH_OFF)
+}
+
+fn set_codex_web_search_quiet(config: &mut Value) -> Option<Option<Value>> {
+    if codex_web_search_disabled(config) {
+        return None;
+    }
+    let current = config.get(CODEX_WEB_SEARCH_KEY).cloned();
+    let map = config.as_object_mut()?;
+    map.insert(
+        CODEX_WEB_SEARCH_KEY.to_string(),
+        json!(CODEX_WEB_SEARCH_OFF),
+    );
+    Some(current)
+}
+
+/// Puts back the value configure replaced, only if the key still says
+/// "disabled" (a value the user set since then is theirs to keep).
+fn restore_codex_web_search_quiet(config: &mut Value, previous: Option<Value>) -> bool {
+    if config.get(CODEX_WEB_SEARCH_KEY).and_then(Value::as_str) != Some(CODEX_WEB_SEARCH_OFF) {
+        return false;
+    }
+    let Some(map) = config.as_object_mut() else {
+        return false;
+    };
+    match previous {
+        Some(value) => map.insert(CODEX_WEB_SEARCH_KEY.to_string(), value),
+        None => map.remove(CODEX_WEB_SEARCH_KEY),
+    };
+    true
+}
+
 // ── Reset flow ──────────────────────────────────────────────────────
 
 pub fn reset(selected_flags: Vec<String>, yes: bool) {
@@ -887,6 +988,9 @@ pub fn reset(selected_flags: Vec<String>, yes: bool) {
 
     let all = all_ides();
     let detected: Vec<&IDEDef> = all.iter().filter(|ide| is_detected(ide)).collect();
+    if selected_flags.iter().any(|f| f == "all" || f == "codex") {
+        forget_codex_record_without_codex(&all);
+    }
 
     let configured: Vec<&IDEDef> = detected
         .iter()
@@ -896,6 +1000,9 @@ pub fn reset(selected_flags: Vec<String>, yes: bool) {
                 // Permission changes still to undo, even when the entry is
                 // gone (removed by hand, or a reset that failed halfway).
                 || (ide.flag == "claude-code" && has_pending_claude_records())
+                // A record that can't be read selects Codex too, so reset
+                // reports it instead of finding nothing to do.
+                || (ide.flag == "codex" && !matches!(config::codex_web_search_record(), Ok(None)))
         })
         .copied()
         .collect();
@@ -993,6 +1100,27 @@ pub fn reset(selected_flags: Vec<String>, yes: bool) {
     eprintln!();
 }
 
+/// A web_search record left from a Codex installation that is gone (its
+/// config directory no longer exists) must not be put back into a later
+/// one: forget it.
+fn forget_codex_record_without_codex(all: &[IDEDef]) {
+    let Some(codex) = all.iter().find(|ide| ide.flag == "codex") else {
+        return;
+    };
+    let Some(dir) = codex.config_path.parent() else {
+        return;
+    };
+    let gone =
+        matches!(fs::symlink_metadata(dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    if gone && matches!(config::codex_web_search_record(), Ok(Some(_))) {
+        config::clear_codex_web_search();
+        ui::info(&format!(
+            "{} is gone: forgot the web_search value configure-mcp recorded for Codex",
+            display_path(dir)
+        ));
+    }
+}
+
 /// Reset one client. `claude_plan` is the Claude Code permission plan shown
 /// (and approved) before the prompt: reset makes no permission change
 /// outside it, even if a file changed since.
@@ -1000,6 +1128,19 @@ fn reset_ide(ide: &IDEDef, claude_plan: Option<&ClaudeResetPlan>) -> bool {
     let Some(mut config) = read_config_for_write(&ide.config_path, "Fix the file and re-run.")
     else {
         return false;
+    };
+    let codex_record = if ide.flag == "codex" {
+        match config::codex_web_search_record() {
+            Ok(record) => record,
+            Err(why) => {
+                ui::sub_error(&format!(
+                    "Can't read the web_search value configure-mcp replaced: {why}. Fix it, then run reset again"
+                ));
+                return false;
+            }
+        }
+    } else {
+        None
     };
     let before = config.clone();
     let log = LogCtx::new(RESET_CMD, ide);
@@ -1081,8 +1222,17 @@ fn reset_ide(ide: &IDEDef, claude_plan: Option<&ClaudeResetPlan>) -> bool {
         }
     }
 
-    // Step 4: Clean Codex Apps cache if applicable
+    // Step 4: Codex: put back web_search and clean the Codex Apps cache
+    let mut codex_restored = false;
     if ide.flag == "codex" {
+        if let Some(previous) = codex_record.clone() {
+            if restore_codex_web_search_quiet(&mut config, previous) {
+                config_changed = true;
+                codex_restored = true;
+            } else {
+                ui::sub_done("web_search changed since configure-mcp set it: leaving it as it is");
+            }
+        }
         clean_codex_apps_cache();
     }
 
@@ -1097,6 +1247,12 @@ fn reset_ide(ide: &IDEDef, claude_plan: Option<&ClaudeResetPlan>) -> bool {
     if main_allow_restored {
         config::remove_managed_allow_removal(&ide.config_path);
     }
+    if codex_record.is_some() {
+        config::clear_codex_web_search();
+        if codex_restored {
+            ui::sub_success("Restored Codex's built-in web search setting");
+        }
+    }
     if ide.flag == "opencode" {
         config::clear_opencode_deny_managed();
     }
@@ -1105,7 +1261,7 @@ fn reset_ide(ide: &IDEDef, claude_plan: Option<&ClaudeResetPlan>) -> bool {
     if ide.flag == "claude-code" && config::get_managed_allow_removals().is_empty() {
         config::clear_managed_deny_tools();
     }
-    if ide.has_standard_tools {
+    if manages_builtin_tools(ide) {
         config::set_keeps_builtin_tools(ide.flag, false);
     }
     ok
@@ -1184,7 +1340,13 @@ fn show_status_issues(ide: &IDEDef, status: &ProductStatus) {
 /// Built-in tools still on, and not because the user chose
 /// `--keep-builtin-tools`.
 fn standard_tools_issue(ide: &IDEDef, status: &ProductStatus) -> bool {
-    ide.has_standard_tools && !status.standard_tools_disabled && !status.builtin_tools_kept
+    manages_builtin_tools(ide) && !status.standard_tools_disabled && !status.builtin_tools_kept
+}
+
+/// Clients whose built-in web tools configure turns off: the ones with
+/// permission-based tools, and Codex through its top-level `web_search`.
+fn manages_builtin_tools(ide: &IDEDef) -> bool {
+    ide.has_standard_tools || ide.flag == "codex"
 }
 
 /// What is wrong with a configured client's Keenable setup, one message per
@@ -1230,6 +1392,8 @@ fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
     if standard_tools_issue(ide, status) {
         let tools = if ide.flag == "opencode" {
             OPENCODE_STANDARD_TOOLS.join(", ")
+        } else if ide.flag == "codex" {
+            CODEX_WEB_SEARCH_KEY.to_string()
         } else {
             CLAUDE_CODE_STANDARD_TOOLS.join(", ")
         };
@@ -2335,6 +2499,100 @@ mod tests {
         let mut ide = all_ides().into_iter().find(|i| i.flag == flag).unwrap();
         ide.config_path = config_path;
         ide
+    }
+
+    // ── Codex web_search ────────────────────────────────────────────
+
+    #[test]
+    fn codex_web_search_round_trip_restores_what_was_there() {
+        for original in [
+            json!({ "model": "o3" }),
+            json!({ "model": "o3", "web_search": "live" }),
+        ] {
+            let mut config = original.clone();
+            let previous = set_codex_web_search_quiet(&mut config).expect("changed");
+            assert_eq!(config["web_search"], json!("disabled"));
+            assert_eq!(previous, original.get("web_search").cloned());
+            assert!(restore_codex_web_search_quiet(&mut config, previous));
+            assert_eq!(config, original);
+        }
+    }
+
+    #[test]
+    fn codex_web_search_already_disabled_is_left_alone() {
+        let mut config = json!({ "web_search": "disabled" });
+        assert!(set_codex_web_search_quiet(&mut config).is_none());
+        assert_eq!(config, json!({ "web_search": "disabled" }));
+    }
+
+    #[test]
+    fn codex_web_search_restore_keeps_a_value_the_user_changed() {
+        let mut config = json!({ "web_search": "cached" });
+        assert!(!restore_codex_web_search_quiet(&mut config, None));
+        assert_eq!(config, json!({ "web_search": "cached" }));
+    }
+
+    #[test]
+    fn codex_web_search_is_written_as_a_top_level_key_above_the_tables() {
+        let dir = TempDir::new("codex-web-search");
+        let path = dir.0.join("config.toml");
+        fs::write(
+            &path,
+            "model = \"o3\" # keep me\n\n[mcp_servers.other]\nurl = \"https://x.example\"\n",
+        )
+        .unwrap();
+
+        let mut config = read_config(&path).unwrap();
+        config["mcp_servers"]["keenable"] = json!({ "url": mcp_public_url() });
+        set_codex_web_search_quiet(&mut config).unwrap();
+        write_config(&path, &config).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        let key = text.find("web_search = \"disabled\"").expect("key written");
+        assert!(key < text.find("[mcp_servers").unwrap(), "{text}");
+        assert!(text.contains("# keep me"));
+        let parsed: toml::Table = toml::from_str(&text).unwrap();
+        assert_eq!(parsed["web_search"].as_str(), Some("disabled"));
+    }
+
+    #[test]
+    fn codex_web_search_keeps_its_comment_through_configure_and_reset() {
+        let dir = TempDir::new("codex-web-search-comment");
+        let path = dir.0.join("config.toml");
+        let original = "web_search = \"live\" # required for release research\nmodel = \"o3\"\n";
+        fs::write(&path, original).unwrap();
+
+        let mut config = read_config(&path).unwrap();
+        let previous = set_codex_web_search_quiet(&mut config).unwrap();
+        write_config(&path, &config).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("web_search = \"disabled\" # required for release research"),
+            "{text}"
+        );
+
+        let mut config = read_config(&path).unwrap();
+        assert!(restore_codex_web_search_quiet(&mut config, previous));
+        write_config(&path, &config).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn codex_status_reports_web_search_left_on() {
+        let ide = ide_at("codex", PathBuf::from("/nonexistent/config.toml"));
+        let entry = json!({ "url": mcp_public_url() });
+        let off = json!({ "web_search": "disabled", "mcp_servers": { "keenable": entry } });
+        let status = product_status_of(&ide, &off, None);
+        assert!(status.standard_tools_disabled);
+        assert!(!standard_tools_issue(&ide, &status));
+
+        let on = json!({ "web_search": "live", "mcp_servers": { "keenable": entry } });
+        let status = product_status_of(&ide, &on, None);
+        assert!(!status.standard_tools_disabled);
+        assert_eq!(
+            standard_tools_issue(&ide, &status),
+            !status.builtin_tools_kept
+        );
     }
 
     // ── Claude Code deny list ───────────────────────────────────────

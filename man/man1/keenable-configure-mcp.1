@@ -22,7 +22,7 @@ Skip the confirmation prompt (for CI and non\-interactive use; KEENABLE_YES=1 do
 After configuring, run one search against the production API to check it works
 .TP
 \fB\-\-keep\-builtin\-tools\fR
-Add Keenable but leave the built\-in search tools on: don\*(Aqt deny WebSearch/WebFetch (Claude Code) or websearch (OpenCode), and don\*(Aqt touch any allow list
+Add Keenable but leave the built\-in search tools on: don\*(Aqt deny WebSearch/WebFetch (Claude Code) or websearch (OpenCode), don\*(Aqt set web_search (Codex), and don\*(Aqt touch any allow list
 .TP
 \fB\-\-claude\-code\fR
 Configure Claude Code
@@ -63,6 +63,11 @@ Examples:
   keenable configure\-mcp \-\-claude\-code \-\-keep\-builtin\-tools   Add Keenable, keep WebSearch/WebFetch on
   keenable configure\-mcp \-\-all \-\-yes \-\-verify   Configure, then check that a search works
   keenable configure\-mcp \-\-verify         Check without configuring anything
+
+By default, configure also turns off built\-in web tools: WebSearch and WebFetch in
+Claude Code, websearch in OpenCode, and web_search in Codex (`web_search = "disabled"`
+in ~/.codex/config.toml; reset puts back the value it replaced). \-\-keep\-builtin\-tools
+leaves them on.
 
 Before changing anything it lists each client, the files it writes, and the project
 \&.claude/settings.local.json files whose allow lists lose WebSearch/WebFetch (also with \-\-yes).

@@ -808,11 +808,78 @@ pub fn set_keeps_builtin_tools(flag: &str, keep: bool) {
     });
 }
 
+// The value Codex's top-level `web_search` key had before configure-mcp set
+// it to "disabled", so reset can put it back: `codex_web_search:
+// {"previous": value}`, null when the key was absent. The first record wins:
+// running configure again must not replace the user's value with "disabled".
+
+const CODEX_WEB_SEARCH_RECORD: &str = "codex_web_search";
+
+/// Record the value configure-mcp replaces, unless a record already exists.
+/// Called before the Codex config is written; true when this call added
+/// the record (the caller removes it again if that write fails).
+pub fn try_record_codex_web_search(previous: Option<Value>) -> Result<bool, ConfigError> {
+    let mut inserted = false;
+    try_update_config(|map| {
+        if !map.contains_key(CODEX_WEB_SEARCH_RECORD) {
+            map.insert(
+                CODEX_WEB_SEARCH_RECORD.to_string(),
+                serde_json::json!({ "previous": previous.unwrap_or(Value::Null) }),
+            );
+            inserted = true;
+        }
+    })?;
+    Ok(inserted)
+}
+
+/// The recorded value, without removing it: `Ok(None)` when configure never
+/// set the key, `Ok(Some(None))` when the key was absent before. An error
+/// when config.json can't be read or the record is malformed, so reset
+/// never takes an unreadable record for a missing one.
+pub fn codex_web_search_record() -> Result<Option<Option<Value>>, String> {
+    let config = read_config_checked()
+        .map_err(|(path, why)| format!("{} can't be used: {why}", path.display()))?;
+    codex_web_search_of(config.get(CODEX_WEB_SEARCH_RECORD))
+}
+
+fn codex_web_search_of(record: Option<&Value>) -> Result<Option<Option<Value>>, String> {
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    match record.get("previous") {
+        Some(Value::Null) => Ok(Some(None)),
+        Some(previous) => Ok(Some(Some(previous.clone()))),
+        None => Err(format!(
+            "the {CODEX_WEB_SEARCH_RECORD} record in {} has no \"previous\" value",
+            config_file_shown()
+        )),
+    }
+}
+
+pub fn clear_codex_web_search() {
+    remove_config_value(CODEX_WEB_SEARCH_RECORD);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::constants::DEFAULT_API_BASE_URL;
     use serde_json::json;
+
+    #[test]
+    fn codex_web_search_record_tells_absent_from_unreadable() {
+        assert_eq!(codex_web_search_of(None), Ok(None));
+        assert_eq!(
+            codex_web_search_of(Some(&json!({"previous": null}))),
+            Ok(Some(None))
+        );
+        assert_eq!(
+            codex_web_search_of(Some(&json!({"previous": "live"}))),
+            Ok(Some(Some(json!("live"))))
+        );
+        assert!(codex_web_search_of(Some(&json!({}))).is_err());
+        assert!(codex_web_search_of(Some(&json!("live"))).is_err());
+    }
 
     #[test]
     fn key_without_a_saved_base_belongs_to_production() {

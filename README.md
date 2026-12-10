@@ -21,7 +21,7 @@ keenable configure-mcp --all                      # add Keenable to Claude Code,
 ```
 
 `configure-mcp --all` also turns off the built-in search tools in Claude Code
-(`WebSearch` / `WebFetch`) and OpenCode, so agents use Keenable. Add
+(`WebSearch` / `WebFetch`), OpenCode and Codex, so agents use Keenable. Add
 `--keep-builtin-tools` to leave them on. It lists every change and asks before
 making it, unless `--yes`, `KEENABLE_YES` or an earlier "don't ask again" skips
 the question (see [MCP setup](#mcp-setup)).
@@ -511,7 +511,7 @@ keenable reset --all                    # Remove Keenable from all clients
 
 Before it changes anything, `configure-mcp` lists each client with the files it writes, and each project `.claude/settings.local.json` (under `~/dev`, `~/projects`, `~/src`, `~/repos`, `~/work`, `~/code` and `~`) whose allow list loses `WebSearch` / `WebFetch`. It prints that list under `--yes` too. Every file it or `reset` changes gets a line in `~/.keenable/changes.jsonl`: the time, command, client, file, and each key added or removed with its previous value (MCP entries by name only, since they can hold your key). `reset` puts back the allow entries `configure-mcp` removed. A file that is gone is skipped with a warning; one that can't be read or parsed makes `reset` exit 1, and the next `reset` retries it. A file `configure-mcp` fails to write (such as `~/.claude/settings.json`) makes it exit 1.
 
-By default, for Claude Code and OpenCode, `configure-mcp` also turns off the built-in search tools (`WebSearch` / `WebFetch`, OpenCode's `websearch`). `--keep-builtin-tools` adds Keenable and leaves them, and every allow list, alone; status mode then shows "Built-in search tools kept on" instead of an issue.
+By default, for Claude Code, OpenCode and Codex, `configure-mcp` also turns off the built-in search tools (`WebSearch` / `WebFetch`, OpenCode's `websearch`, and Codex's web search with the top-level `web_search = "disabled"` in `~/.codex/config.toml`; without it Codex calls Keenable's tools only when the prompt names them). `reset --codex` puts back the `web_search` value it replaced, unless you changed it since. `--keep-builtin-tools` adds Keenable and leaves them, and every allow list, alone; status mode then shows "Built-in search tools kept on" instead of an issue.
 
 Run inside Claude Code (`CLAUDECODE=1`), a `configure-mcp` or `reset` run that would change Claude Code's own tool permissions needs `--yes` on the command line, or an answer at the prompt. `reset` lists those permission changes before it asks. `KEENABLE_YES` and "don't ask again" don't count for that run, so an agent can't approve changes to its own tools: it has to ask you first.
 
