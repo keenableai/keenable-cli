@@ -19,7 +19,7 @@ Pretty\-print output for humans instead of YAML
 Print compact JSON on stdout instead of YAML
 .TP
 \fB\-\-fields\fR \fI<FIELDS>\fR
-Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+Print only these keys of each result (search result, fetched page, monitor, delivery...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
 .TP
 \fB\-\-jq\fR \fI<EXPR>\fR
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
@@ -90,7 +90,7 @@ Docs: https://docs.keenable.ai/products/monitors
 
 Exit codes:
   0 success   1 other error   2 invalid arguments   3 authentication or permission
-  4 rate limited   7 network   8 invalid request   9 server error (retry later)
+  4 rate limited   5 out of credits   7 network   8 invalid request   9 server error (retry later)
 On an error, YAML mode prints the structured error on stdout and a one\-line summary on stderr
 (\-\-json: the same error as JSON).
 .fi

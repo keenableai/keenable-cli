@@ -10,7 +10,7 @@ Read more results within one delivery using its next_cursor
 .SH OPTIONS
 .TP
 \fB\-\-cursor\fR \fI<CURSOR>\fR
-
+The delivery\*(Aqs next_cursor, or the next_cursor of the previous page
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
@@ -22,7 +22,7 @@ Pretty\-print output for humans instead of YAML
 Print compact JSON on stdout instead of YAML
 .TP
 \fB\-\-fields\fR \fI<FIELDS>\fR
-Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+Print only these keys of each result (search result, fetched page, monitor, delivery...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
 .TP
 \fB\-\-jq\fR \fI<EXPR>\fR
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
@@ -34,7 +34,18 @@ API key (overrides stored key)
 Print help
 .TP
 <\fIID\fR>
-
+The monitor id (mon_...)
 .TP
 <\fIDELIVERY_ID\fR>
+The delivery id (dlv_...), from `keenable monitors deliveries`
+.SH EXTRA
+.nf
+A delivery with more results than one page carries next_cursor. Pass it as \-\-cursor, and repeat
+with each answer\*(Aqs next_cursor until there is none.
 
+Examples:
+  keenable monitors delivery\-page mon_123 dlv_42 \-\-cursor CURSOR          YAML (for agents)
+  keenable monitors delivery\-page mon_123 dlv_42 \-\-cursor CURSOR \-p       Readable output
+
+Next: keenable monitors deliveries mon_123 \-\-after dlv_42
+.fi
