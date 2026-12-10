@@ -430,11 +430,7 @@ impl ApiError {
         }
         let rest = self.message.as_deref()?.strip_prefix("Monitor ")?;
         let (id, tail) = rest.split_once(' ')?;
-        let suffix = id.strip_prefix("mon_")?;
-        let plain = !suffix.is_empty()
-            && suffix
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        let plain = is_plain_monitor_id(id);
         let until = tail
             .strip_prefix("is deleted; restore it with POST /v2/monitors/")?
             .strip_prefix(id)?
@@ -533,6 +529,17 @@ impl ApiError {
             _ => None,
         }
     }
+}
+
+/// A plain `mon_` id (letters, digits, `_`, `-`), safe to print into a
+/// command.
+pub(crate) fn is_plain_monitor_id(id: &str) -> bool {
+    id.strip_prefix("mon_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
 }
 
 /// The hint of an authentication error: log in.

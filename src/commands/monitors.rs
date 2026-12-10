@@ -35,8 +35,6 @@ pub struct Call {
     pub idempotency_key: Option<String>,
     /// The hint for a 404 `not_found`, naming CLI commands.
     pub not_found_hint: Option<String>,
-    /// For a list: the command that reads the next page, without `--cursor`.
-    pub next_page: Option<String>,
 }
 
 impl Call {
@@ -48,7 +46,6 @@ impl Call {
             body: None,
             idempotency_key: None,
             not_found_hint: None,
-            next_page: None,
         }
     }
 
@@ -84,13 +81,11 @@ pub(super) fn segment(raw: &str) -> String {
 /// the `<ID>` placeholder.
 pub(super) fn printable_id(id: &str) -> &str {
     let id = id.trim();
-    let plain = id.strip_prefix("mon_").is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    });
-    if plain { id } else { "<ID>" }
+    if crate::api::is_plain_monitor_id(id) {
+        id
+    } else {
+        "<ID>"
+    }
 }
 
 /// The CLI's hint for a monitor that isn't there: the API's own text names
@@ -100,21 +95,6 @@ pub(super) fn not_found_hint(id: &str) -> String {
         "Run `keenable monitors list` to see your monitors, or `keenable monitors restore {}` if you deleted it in the last 30 days.",
         printable_id(id)
     )
-}
-
-/// A value as one shell word: as is when it needs no quoting, else in
-/// single quotes.
-pub(super) fn shell_word(raw: &str) -> String {
-    let raw = ui::one_line(raw);
-    let bare = !raw.is_empty()
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-./:=@,+%".contains(&b));
-    if bare {
-        raw
-    } else {
-        format!("'{}'", raw.replace('\'', "'\\''"))
-    }
 }
 
 fn key_required() -> ApiError {
@@ -201,7 +181,7 @@ pub async fn run(call: Call, view: View, output: Output, api_key: Option<&str>) 
 /// `run` with the key already resolved.
 async fn run_with_key(call: Call, view: View, output: Output, key: &str) {
     match send(&call, key).await {
-        Ok(data) if output.is_human() => print_pretty(view, &data, call.next_page.as_deref()),
+        Ok(data) if output.is_human() => print_pretty(view, &data),
         Ok(data) => {
             // `--fields` / `--jq` can leave the one-time webhook secret out
             // of stdout; it is never lost: stderr gets it, as with `-p`.
@@ -223,8 +203,11 @@ async fn run_with_key(call: Call, view: View, output: Output, key: &str) {
             {
                 e.command_hint = Some(hint.clone());
                 // The catalog's generic fix says to correct and retry, which
-                // never fixes a missing monitor: `fix` gets the CLI hint too.
-                e.fix = e.hint(true);
+                // never fixes a missing monitor. Replace a sent fix with the
+                // CLI hint; never add one the server didn't send.
+                if e.fix.is_some() {
+                    e.fix = e.hint(true);
+                }
             }
             handle_api_error((*e, true), output)
         }
@@ -290,16 +273,19 @@ pub(super) async fn delete(id: &str, yes: bool, output: Output, api_key: Option<
     run_with_key(call(Method::DELETE), View::Plain, output, &key).await;
 }
 
-/// The next page's command when there is one: `next_page` plus `--cursor`.
-fn next_page_command(data: &Value, next_page: Option<&str>) -> Option<String> {
+/// `--cursor=<next_cursor>` for the next page, when there is one and the
+/// cursor is plain enough to paste into any shell unquoted. The attached
+/// form keeps a cursor that starts with `-` a value.
+fn next_cursor_arg(data: &Value) -> Option<String> {
     if data["has_more"] != true {
         return None;
     }
-    let cursor = shell_word(data["next_cursor"].as_str()?);
-    Some(match next_page {
-        Some(command) => format!("{command} --cursor {cursor} -p"),
-        None => format!("add --cursor {cursor}"),
-    })
+    let cursor = data["next_cursor"].as_str()?;
+    let plain = !cursor.is_empty()
+        && cursor
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._~=+/-".contains(&b));
+    plain.then(|| format!("--cursor={cursor}"))
 }
 
 fn list_of(data: &Value) -> &[Value] {
@@ -308,7 +294,7 @@ fn list_of(data: &Value) -> &[Value] {
 
 /// The readable view of a response: the answer as YAML on stdout; the
 /// header, the one-time webhook secret and the paging hint on stderr.
-fn print_pretty(view: View, data: &Value, next_page: Option<&str>) {
+fn print_pretty(view: View, data: &Value) {
     ui::header("keenable monitors");
     // The secret first, on stderr: it is shown only once, and a failed or
     // discarded stdout must not lose it.
@@ -321,10 +307,18 @@ fn print_pretty(view: View, data: &Value, next_page: Option<&str>) {
     }
     let yaml = Output::Yaml.render(data);
     ui::out_indented(&ui::printable(&yaml), "   ");
-    if view == View::List
-        && let Some(command) = next_page_command(data, next_page)
-    {
-        ui::hint(&format!("More monitors: {command}"));
+    if view == View::List && data["has_more"] == true {
+        // The same command keeps its filters and any --api-key; only the
+        // cursor changes. On a line of its own, never wrapped.
+        match next_cursor_arg(data) {
+            Some(arg) => {
+                ui::hint("More monitors: run the same command again with");
+                eprintln!("    {arg}");
+            }
+            None => ui::hint(
+                "More monitors: run the same command again with --cursor set to next_cursor above.",
+            ),
+        }
     } else if view == View::DeliveryList
         && data["has_more"] == true
         && let Some(id) = list_of(data).last().and_then(|item| item["id"].as_str())
@@ -380,29 +374,23 @@ mod tests {
     }
 
     #[test]
-    fn shell_words_quote_only_when_needed() {
-        assert_eq!(shell_word("cur_2.abc="), "cur_2.abc=");
-        assert_eq!(shell_word("EU AI"), "'EU AI'");
-        assert_eq!(shell_word("it's"), "'it'\\''s'");
-        assert_eq!(shell_word("a$b"), "'a$b'");
-        assert_eq!(shell_word(""), "''");
-    }
-
-    #[test]
-    fn the_next_page_command_needs_has_more_and_a_cursor() {
-        let more = serde_json::json!({"data": [], "has_more": true, "next_cursor": "cur_2"});
+    fn the_next_cursor_needs_has_more_and_a_plain_cursor() {
+        let page = |more: bool, cursor: &str| serde_json::json!({"data": [], "has_more": more, "next_cursor": cursor});
         assert_eq!(
-            next_page_command(&more, Some("keenable monitors list --status active")).as_deref(),
-            Some("keenable monitors list --status active --cursor cur_2 -p")
+            next_cursor_arg(&page(true, "cur_2.50")).as_deref(),
+            Some("--cursor=cur_2.50")
         );
-        let last = serde_json::json!({"data": [], "has_more": false, "next_cursor": "cur_2"});
+        // A leading dash stays a value in the attached form.
         assert_eq!(
-            next_page_command(&last, Some("keenable monitors list")),
-            None
+            next_cursor_arg(&page(true, "-x")).as_deref(),
+            Some("--cursor=-x")
         );
-        let no_cursor = serde_json::json!({"data": [], "has_more": true});
+        assert_eq!(next_cursor_arg(&page(false, "cur_2")), None);
+        for odd in ["a b", "it's", "a$b", "a,b", "a;b", "a`b", ""] {
+            assert_eq!(next_cursor_arg(&page(true, odd)), None, "{odd}");
+        }
         assert_eq!(
-            next_page_command(&no_cursor, Some("keenable monitors list")),
+            next_cursor_arg(&serde_json::json!({"data": [], "has_more": true})),
             None
         );
     }

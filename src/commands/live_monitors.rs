@@ -369,33 +369,6 @@ fn one(method: Method, id: &str, suffix: &str) -> Call {
     Call::new(method, format!("{ROOT}/{}{suffix}", monitors::segment(id))).on_monitor(id)
 }
 
-/// `keenable monitors list` with the given filters and page size, as one
-/// shell line; the pretty view adds `--cursor` and `-p`.
-fn list_command(
-    status: Option<&str>,
-    name: Option<&str>,
-    limit: Option<u64>,
-    metadata: &[(String, String)],
-) -> String {
-    let mut command = String::from("keenable monitors list");
-    if let Some(status) = status {
-        command.push_str(&format!(" --status {}", monitors::shell_word(status)));
-    }
-    if let Some(name) = name {
-        command.push_str(&format!(" --name {}", monitors::shell_word(name)));
-    }
-    if let Some(limit) = limit {
-        command.push_str(&format!(" --limit {limit}"));
-    }
-    for (k, v) in metadata {
-        command.push_str(&format!(
-            " --metadata {}",
-            monitors::shell_word(&format!("{k}={v}"))
-        ));
-    }
-    command
-}
-
 impl LiveArgs {
     pub async fn execute(self, output: Output) {
         let key = self.api_key.as_deref();
@@ -422,7 +395,6 @@ impl LiveArgs {
                 metadata,
             } => {
                 view = View::List;
-                let next_page = list_command(status.as_deref(), name.as_deref(), limit, &metadata);
                 let mut call = Call::new(Method::GET, ROOT.into())
                     .param("status", status)
                     .param("name", name)
@@ -431,7 +403,6 @@ impl LiveArgs {
                 for (k, v) in metadata {
                     call.query.push((format!("metadata[{k}]"), v));
                 }
-                call.next_page = Some(next_page);
                 call
             }
             Action::Get { id } => one(Method::GET, &id, ""),

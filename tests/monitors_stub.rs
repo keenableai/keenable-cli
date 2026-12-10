@@ -765,6 +765,8 @@ async fn restore_and_delivery_page_404s_have_their_own_hints() {
     let stub = Stub::start(Routes::new()).await;
     let (out, stdout, _) = monitors(&stub, &["restore", "mon_old"]).await;
     assert_eq!(out.status.code(), Some(8));
+    // The stub's 404 has no fix, so none is added.
+    assert!(!stdout.contains("fix:"), "{stdout}");
     assert!(
         stdout.contains("keenable monitors list --status deleted"),
         "{stdout}"
@@ -779,37 +781,33 @@ async fn restore_and_delivery_page_404s_have_their_own_hints() {
 }
 
 #[tokio::test]
-async fn a_list_with_more_pages_prints_the_next_command() {
+async fn a_list_with_more_pages_prints_the_next_cursor() {
     let page = json!({
         "data": [{"id": "mon_1", "name": "a"}],
         "has_more": true,
-        "next_cursor": "cur_2",
+        "next_cursor": "-cur_2.50",
     });
     let stub = Stub::start(Routes::from([("GET /v2/monitors", (200, page.clone()))])).await;
-    let (out, _, stderr) = monitors(
-        &stub,
-        &[
-            "list",
-            "--status",
-            "active",
-            "--name",
-            "EU AI",
-            "--limit",
-            "1",
-            "--metadata",
-            "team=research",
-            "-p",
-        ],
-    )
-    .await;
+    let (out, _, stderr) =
+        monitors(&stub, &["list", "--name", "EU  AI", "--limit", "1", "-p"]).await;
     assert!(out.status.success(), "{stderr}");
-    let one_line = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        one_line.contains(
-            "More monitors: keenable monitors list --status active --name 'EU AI' --limit 1 --metadata team=research --cursor cur_2 -p"
-        ),
+        stderr.contains("run the same command again with"),
         "{stderr}"
     );
+    // The argument is a whole physical line: never wrapped, and the
+    // attached form keeps a leading dash a value.
+    assert!(
+        stderr.lines().any(|l| l.trim() == "--cursor=-cur_2.50"),
+        "{stderr}"
+    );
+    // A cursor that a shell would need quoted is not printed as an argument.
+    let odd = json!({"data": [], "has_more": true, "next_cursor": "a b'c"});
+    let stub2 = Stub::start(Routes::from([("GET /v2/monitors", (200, odd))])).await;
+    let (out, _, stderr) = monitors(&stub2, &["list", "-p"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("--cursor set to next_cursor"), "{stderr}");
+    assert!(!stderr.contains("--cursor="), "{stderr}");
     // JSON and YAML output stay as sent, with no extra line.
     let (out, stdout, stderr) = monitors(&stub, &["list", "--json"]).await;
     assert!(out.status.success(), "{stderr}");
