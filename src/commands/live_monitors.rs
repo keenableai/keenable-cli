@@ -455,10 +455,13 @@ impl LiveArgs {
 /// `monitors` flags that take a value, skipped when looking for the subcommand.
 const VALUE_FLAGS: [&str; 3] = ["--fields", "--jq", "--api-key"];
 
-/// A v1 subcommand or flag that `keenable monitors` dropped in 0.13.0: the
-/// error kind and a message naming its v2 replacement and `monitors-v1`.
-/// clap alone would say only "unrecognized", and `monitors-v1` is hidden.
-pub fn moved_from_v1(argv: &[String]) -> Option<(clap::error::ErrorKind, String)> {
+/// The hint for `token`, the argument clap refused as an unknown subcommand
+/// or flag, when it is a v1 subcommand or flag that `keenable monitors`
+/// dropped in 0.13.0: the error kind and a message naming its v2 replacement
+/// and `monitors-v1`. Clap alone would say only "unrecognized", and
+/// `monitors-v1` is hidden. `argv` only tells which `monitors` subcommand
+/// was given; clap decides what is a flag and what is a value.
+pub fn moved_from_v1(argv: &[String], token: &str) -> Option<(clap::error::ErrorKind, String)> {
     use clap::error::ErrorKind;
     let args: Vec<&str> = argv
         .iter()
@@ -476,43 +479,42 @@ pub fn moved_from_v1(argv: &[String]) -> Option<(clap::error::ErrorKind, String)
         i += if VALUE_FLAGS.contains(&rest[i]) { 2 } else { 1 };
     }
     let sub = *rest.get(i)?;
-    let instead = match sub {
-        "results" | "runs" | "run" => "v2 monitors deliver their results in deliveries: \
-             run `keenable monitors deliveries <ID>`"
-            .to_owned(),
-        "stats" => {
-            "v2 has no stats command: `keenable monitors list` shows each monitor".to_owned()
+    let flag = token.split('=').next().unwrap_or(token);
+    let instead = match (sub, flag) {
+        ("results" | "runs" | "run", _) if flag == sub => {
+            "v2 monitors deliver their results in deliveries: run `keenable monitors deliveries <ID>`"
         }
-        "create" | "update" => {
-            let flag = rest[i + 1..].iter().find_map(|a| {
-                let name = a.split('=').next().unwrap_or(a);
-                ["--every", "--once", "--include-domain", "--text"]
-                    .into_iter()
-                    .find(|f| *f == name)
-            })?;
-            let instead = match flag {
-                "--every" => "use --interval (one unit, from 5m: 90m, 6h, 1d)",
-                "--once" => "create the monitor, then run `keenable monitors trigger <ID>`",
-                "--include-domain" => "v2 monitors take only --exclude-domain",
-                _ => "v2 results carry a snippet; read a page in full with `keenable fetch <URL>`",
-            };
-            return Some((
-                ErrorKind::UnknownArgument,
-                format!(
-                    "{flag} was a v1 flag of `keenable monitors {sub}` (CLI 0.12 and earlier): {instead}. \
-                     For v1 monitors, run `keenable monitors-v1 {sub}`."
-                ),
-            ));
+        ("stats", "stats") => {
+            "v2 has no stats command: `keenable monitors list` shows each monitor"
+        }
+        ("create" | "update", "--every") => "use --interval (one unit, from 5m: 90m, 6h, 1d)",
+        ("create" | "update", "--once") => {
+            "v2 has no one-time schedule (`keenable monitors trigger <ID>` adds one delivery now to a monitor \
+             that keeps its schedule)"
+        }
+        ("create" | "update", "--include-domain") => "v2 monitors take only --exclude-domain",
+        ("create" | "update", "--text") => {
+            "v2 results carry a snippet; read a page in full with `keenable fetch <URL>`"
         }
         _ => return None,
     };
-    Some((
-        ErrorKind::InvalidSubcommand,
-        format!(
-            "`keenable monitors {sub}` was a v1 command (CLI 0.12 and earlier): {instead}. \
-             For v1 monitors, run `keenable monitors-v1 {sub}`."
-        ),
-    ))
+    Some(if flag == sub {
+        (
+            ErrorKind::InvalidSubcommand,
+            format!(
+                "`keenable monitors {sub}` was a v1 command (CLI 0.12 and earlier): {instead}. \
+                 For v1 monitors, run `keenable monitors-v1 {sub}`."
+            ),
+        )
+    } else {
+        (
+            ErrorKind::UnknownArgument,
+            format!(
+                "{flag} was a v1 flag of `keenable monitors {sub}` (CLI 0.12 and earlier): {instead}. \
+                 To keep it, use `keenable monitors-v1 {sub}`."
+            ),
+        )
+    })
 }
 
 fn status(id: &str, value: &str) -> Call {
@@ -526,25 +528,29 @@ mod tests {
     use super::moved_from_v1;
     use clap::error::ErrorKind;
 
-    fn check(args: &[&str]) -> Option<(ErrorKind, String)> {
+    fn check(args: &[&str], token: &str) -> Option<(ErrorKind, String)> {
         let argv: Vec<String> = std::iter::once("keenable")
             .chain(args.iter().copied())
             .map(String::from)
             .collect();
-        moved_from_v1(&argv)
+        moved_from_v1(&argv, token)
     }
 
     #[test]
     fn v1_subcommands_name_their_replacement() {
         for sub in ["results", "runs", "run", "stats"] {
-            let (kind, message) = check(&["monitors", sub, "mon_1"]).expect(sub);
+            let (kind, message) = check(&["monitors", sub, "mon_1"], sub).expect(sub);
             assert_eq!(kind, ErrorKind::InvalidSubcommand);
             assert!(
                 message.contains(&format!("keenable monitors-v1 {sub}")),
                 "{message}"
             );
         }
-        let (_, message) = check(&["-v", "monitors", "--fields", "id", "results", "m"]).unwrap();
+        let (_, message) = check(
+            &["-v", "monitors", "--fields", "id", "results", "m"],
+            "results",
+        )
+        .unwrap();
         assert!(
             message.contains("keenable monitors deliveries <ID>"),
             "{message}"
@@ -553,23 +559,27 @@ mod tests {
 
     #[test]
     fn v1_flags_name_their_replacement() {
-        let (kind, message) = check(&["monitors", "create", "q", "--every", "1d"]).unwrap();
+        let (kind, message) =
+            check(&["monitors", "create", "q", "--every", "1d"], "--every").unwrap();
         assert_eq!(kind, ErrorKind::UnknownArgument);
         assert!(message.contains("--interval"), "{message}");
         assert!(message.contains("keenable monitors-v1 create"), "{message}");
         for flag in ["--once=now", "--include-domain", "--text"] {
-            let (_, message) = check(&["monitors", "update", "m", flag]).expect(flag);
+            let (_, message) = check(&["monitors", "update", "m", flag], flag).expect(flag);
             assert!(message.contains("keenable monitors-v1 update"), "{message}");
         }
+        let (_, message) = check(&["monitors", "create", "q", "--once", "2h"], "--once").unwrap();
+        assert!(message.contains("no one-time schedule"), "{message}");
     }
 
     #[test]
-    fn current_commands_and_other_words_pass() {
-        assert!(check(&["monitors", "create", "q", "--interval", "1d"]).is_none());
-        assert!(check(&["monitors", "deliveries", "m"]).is_none());
-        assert!(check(&["monitors-v1", "results", "m"]).is_none());
-        assert!(check(&["search", "monitors", "results"]).is_none());
-        assert!(check(&["monitors", "create", "--", "--every"]).is_none());
-        assert!(check(&["monitors", "--jq", "results", "list"]).is_none());
+    fn other_tokens_and_commands_pass() {
+        // Only the token clap refused counts.
+        assert!(check(&["monitors", "create", "q", "--bogus"], "--bogus").is_none());
+        assert!(check(&["monitors", "list", "--every"], "--every").is_none());
+        assert!(check(&["monitors", "deliveries", "results"], "results").is_none());
+        assert!(check(&["monitors-v1", "results", "m"], "results").is_none());
+        assert!(check(&["search", "monitors", "results"], "results").is_none());
+        assert!(check(&["monitors", "--jq", "results", "list"], "results").is_none());
     }
 }
