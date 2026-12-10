@@ -11,18 +11,18 @@ auth: keyed
 run:
   - block: "Create a scheduled monitor, TypeScript tab (AI laws and rulings, cron 0 9 * * 1-5 Europe/Paris, maxResults 20, metadata team=policy)"
     lang: typescript
-    expect: "Exits 0 with KEENABLE_API_KEY set and keenable 0.6.0 or later installed from npm. Prints mon_<id> active, then next_delivery_at as an ISO timestamp in UTC on a weekday at 08:00 (winter) or 07:00 (summer)."
+    expect: "Exits 0 with KEENABLE_API_KEY set and keenable 0.6.0 or later installed from npm. Prints mon_<id> active, then next_delivery_at as an ISO timestamp in UTC on a weekday at 08:00 (winter) or 07:00 (summer). Before the cleanup, GET /v2/monitors/<printed id> shows max_results 20, metadata {team: policy}, schedule cron 0 9 * * 1-5 in Europe/Paris and search.objective set, so a setting the tab dropped fails the block."
     skip: null
     cleanup: "delete the monitor"
   - block: "Create a scheduled monitor, Python tab (same settings, max_results 20)"
     lang: python
-    expect: "Same as the TypeScript tab, with keenable 0.6.0 or later installed from PyPI."
+    expect: "Same as the TypeScript tab, the GET check included, with keenable 0.6.0 or later installed from PyPI."
     skip: null
     cleanup: "delete the monitor"
   - block: "Create a scheduled monitor, Rust tab (LiveSchedule::Cron)"
     lang: rust
-    expect: "Same as the TypeScript tab, with the keenable crate 0.6.0 or later."
-    skip: "CI only"
+    expect: "Same as the TypeScript tab, the GET check included. Run by hand: `cargo new` a project, `cargo add keenable@0.6 tokio --features tokio/macros,tokio/rt-multi-thread`, put the tab in src/main.rs and `cargo run` with KEENABLE_API_KEY set."
+    skip: null
     cleanup: "delete the monitor"
   - block: "Create a scheduled monitor, Go tab (AI laws and rulings, cron 0 9 * * 1-5 Europe/Paris, MaxResults 20, metadata team=policy)"
     lang: go

@@ -11,18 +11,18 @@ auth: keyed
 run:
   - block: "Create a Live Monitor, TypeScript tab (data breaches and zero-days, minImportance notable, then client.monitors.deliveries)"
     lang: typescript
-    expect: "Exits 0 with KEENABLE_API_KEY set and keenable 0.6.0 or later installed from npm. Prints mon_<id> active, then 0 or more lines of dlv_<n>, importance and URL; each importance is notable or major."
+    expect: "Exits 0 with KEENABLE_API_KEY set and keenable 0.6.0 or later installed from npm. Prints mon_<id> active, then 0 or more lines of dlv_<n>, importance and URL; each importance is notable or major. Before the cleanup, GET /v2/monitors/<printed id> shows search.query data breaches and zero-days and min_importance notable, so a setting the tab dropped fails the block."
     skip: null
     cleanup: "delete the monitor"
   - block: "Create a Live Monitor, Python tab (data breaches and zero-days, min_importance notable, then client.monitors.deliveries)"
     lang: python
-    expect: "Same as the TypeScript tab, with keenable 0.6.0 or later installed from PyPI."
+    expect: "Same as the TypeScript tab, the GET check included, with keenable 0.6.0 or later installed from PyPI."
     skip: null
     cleanup: "delete the monitor"
   - block: "Create a Live Monitor, Rust tab (client.monitors().create with LiveCreateParams, then deliveries)"
     lang: rust
-    expect: "Same as the TypeScript tab, with the keenable crate 0.6.0 or later."
-    skip: "CI only"
+    expect: "Same as the TypeScript tab, the GET check included. Run by hand: `cargo new` a project, `cargo add keenable@0.6 tokio --features tokio/macros,tokio/rt-multi-thread`, put the tab in src/main.rs and `cargo run` with KEENABLE_API_KEY set."
+    skip: null
     cleanup: "delete the monitor"
   - block: "Create a Live Monitor, Go tab (data breaches and zero-days, MinImportance notable, then Monitors.Deliveries)"
     lang: go
