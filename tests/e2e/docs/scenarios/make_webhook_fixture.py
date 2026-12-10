@@ -19,9 +19,18 @@ timestamp = str(int(time.time()))
 body = json.dumps(
     {
         "id": webhook_id,
-        "type": "monitor.result.found",
+        "type": "monitor.delivered",
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "data": {"monitor_id": "mon_docs_qa_fixture", "result": {"url": "https://example.com/", "title": "Example"}},
+        "metadata": {},
+        "data": {
+            "monitor_id": "mon_docs_qa_fixture",
+            "delivery": {
+                "id": "dlv_1",
+                "delivered_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "results": [{"url": "https://example.com/", "title": "Example"}],
+                "truncated": False,
+            },
+        },
     },
     separators=(",", ":"),
 )
