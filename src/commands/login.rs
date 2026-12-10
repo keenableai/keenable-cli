@@ -166,13 +166,6 @@ fn login_failed(why: impl Into<String>) -> ApiError {
     }
 }
 
-fn login_error(msg: impl Into<String>) -> ApiError {
-    ApiError {
-        error: msg.into(),
-        ..Default::default()
-    }
-}
-
 async fn request_code(client: &Client, label: &str) -> Result<DeviceCode, Box<ApiError>> {
     let resp = client
         .post(api_url("/v1/auth/agent/code"))
@@ -219,7 +212,8 @@ async fn request_code(client: &Client, label: &str) -> Result<DeviceCode, Box<Ap
     let status = resp.status().as_u16();
     let error_at_status = |msg: String| ApiError {
         status,
-        ..login_error(msg)
+        error: msg,
+        ..Default::default()
     };
     let raw = resp
         .bytes()

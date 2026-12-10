@@ -13,9 +13,19 @@ keenable skill.
 
 ## Sign in
 
-When a monitor command exits 3 (no key, or a rejected key), sign in with the two-step
-login, so the user sees the link while the command is not running. Plain
-`keenable login` blocks without a terminal.
+When a monitor command exits 3, find out which key it used before you sign in. A key in
+`--api-key` or `KEENABLE_API_KEY` wins over the stored login, so signing in does not fix a
+rejected override. `keenable status --json` gives `key_source` (`flag`, `env`, `config`
+or null) and a masked key; never print the key itself.
+
+```bash
+keenable status --json
+```
+
+- `env` or `flag`: the override was rejected. Ask the user to replace it, or to unset
+  `KEENABLE_API_KEY` (or drop `--api-key`) and use the stored login, then retry.
+- `config` or null: sign in with the two-step login, so the user sees the link while the
+  command is not running. Plain `keenable login` blocks without a terminal.
 
 ```bash
 keenable login --non-interactive
@@ -28,7 +38,12 @@ chat.
 ## 1. Reuse an active monitor
 
 Before you create one, read every page of the list. Compare only active monitors with
-the request: topic, schedule and delivery destination.
+the request, on every setting that decides what the user gets: the topic
+(`search.query`), `search.objective`, `search.exclude_domains`, `search.moderation`,
+`min_importance`, `max_results`, the schedule and the delivery destination. Reuse one
+only when all of them fit. When a monitor is close but differs, tell the user how, and
+ask whether to use it as it is or to create a separate one; don't change it, since it
+belongs to the whole organization.
 
 ```bash
 keenable monitors list --status active --json
@@ -95,15 +110,20 @@ and how often.
 
 A webhook's signing secret (`webhook.secret`) is returned only once, by the `create` or
 `update` that adds the webhook; a later `get` does not return it, and the receiver needs
-it to check signatures. Before you add a webhook, agree with the user where the secret
-goes (a secret manager or the receiver's environment). Send the command's output there
-without printing it in the session, for example by redirecting stdout and stderr to a
-file only the user's tooling reads. `--fields` and `--jq` do not hide it: they print the
-secret on stderr too.
+it to check signatures. Don't add a webhook until the user has said where the secret
+goes: a file only they can read, or a secret manager they load from it. Never run the
+command so that its output reaches the session: send both stdout and stderr to that
+file, which only the user opens. `--fields` and `--jq` do not hide the secret: they
+print it on stderr too.
 
 ```bash
-keenable monitors create "OpenSSL CVEs" --webhook https://example.com/hook --idempotency-key c7b2e410-openssl
+umask 077; keenable monitors create "OpenSSL CVEs" --webhook https://example.com/hook --idempotency-key c7b2e410-openssl > "$SECRET_FILE" 2>&1
 ```
+
+`SECRET_FILE` is the path the user chose. Check the exit code, not the file. On exit 0,
+tell the user the monitor was created and that the file holds its id and the secret; ask
+them for the monitor id rather than reading the file. On any other exit, the file holds
+the error: ask the user to share its `error`, `code` and `message`, never the whole file.
 
 ## 5. Test, pause and delete
 
