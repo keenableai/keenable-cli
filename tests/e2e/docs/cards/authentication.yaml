@@ -1,0 +1,106 @@
+page: authentication
+family: guide
+surfaces: [rest, sdk-py, sdk-ts, cli, mcp]
+auth: both
+run:
+  - block: "export KEENABLE_API_KEY=keen_<your_key>"
+    lang: bash
+    expect: "Sets the variable; with the docs-qa key, a later SDK call is keyed (response has usage)."
+    skip: null
+  - block: "CLI: keenable login"
+    lang: bash
+    expect: "Prints a link with ?code= and a user code, then waits. Interactive: run by hand only, under an empty KEENABLE_HOME."
+    skip: "needs a person to approve"
+  - block: "MCP: keenable login, then keenable configure-mcp --all"
+    lang: bash
+    expect: "Without a terminal and without --yes, configure-mcp exits 1 and asks to confirm. With --yes, exit 0 and the detected clients get a keenable entry."
+    skip: null
+  - block: "API key header: Claude Code tab (claude mcp add ... --header \"X-API-Key: keen_<your_key>\")"
+    lang: bash
+    expect: "Exit 0 with the docs-qa key; Claude Code lists the keenable tools."
+    skip: null
+  - block: "API key header: Codex tab (TOML)"
+    lang: toml
+    expect: "Codex lists the keenable tools with no sign-in prompt."
+    skip: null
+  - block: "API key header: JSON tab (mcpServers.keenable url + headers)"
+    lang: json
+    expect: "Valid JSON; a client lists the keenable tools."
+    skip: null
+  - block: "API key header: Claude Desktop tab (npx -y @keenable/mcp)"
+    lang: json
+    expect: "Valid JSON; the bridge starts and lists the keenable tools."
+    skip: null
+  - block: "Check a key: TypeScript (client.identity())"
+    lang: typescript
+    expect: "With the docs-qa key: exit 0, prints 'Organization:' with an org id and 'Created by:' with a user id. Without a key: throws an auth error with code missing_api_key and sends no request."
+    skip: null
+  - block: "Check a key: Python (client.identity())"
+    lang: python
+    expect: "With the docs-qa key: exit 0, prints 'Organization:' and 'Created by:' lines."
+    skip: null
+  - block: "Check a key: Go"
+    lang: go
+    expect: "Prints Organization: and Created by: lines."
+    skip: "CI only"
+  - block: "Check a key: Rust"
+    lang: rust
+    expect: "Prints the identity."
+    skip: "CI only"
+  - block: "Check a key: curl https://api.keenable.ai/v1/auth/user -H \"X-API-Key: $KEENABLE_API_KEY\""
+    lang: bash
+    expect: "200 JSON with user and org ids; with a bad key, 401 invalid_api_key."
+    skip: null
+  - block: "Device login 1. Request a code (curl -X POST .../v1/auth/agent/code)"
+    lang: bash
+    expect: "200 JSON with device_code, agent_code (equal to device_code), user_code, verification_uri, verification_uri_complete, expires_in and interval."
+    skip: null
+  - block: "Device login 3. Poll for the key (curl -X POST .../v1/auth/agent/token -d grant_type=...device_code)"
+    lang: bash
+    expect: "Before approval: 400 with error authorization_pending and code authorization_pending, plus interval. Polling too fast: 400 slow_down."
+    skip: null
+claims:
+  - text: "An API key gives the organization its own rate limit with no hourly cap, in place of the shared per-IP limit"
+    source: "backend:src/shared/helpers/orgRpsLimits.ts"
+  - text: "Keyless: /v1/search/public or /v1/fetch/public with X-Keenable-Title; over MCP, /mcp with no header"
+    source: "openapi:/v1/search/public"
+  - text: "The key goes in X-API-Key or Authorization: Bearer; if both are sent, X-API-Key wins"
+    source: "live: send a good X-API-Key and a bad Bearer to /v1/auth/user"
+  - text: "The SDKs and the CLI read the key from KEENABLE_API_KEY"
+    source: "sdk-py:keenable/client.py"
+  - text: "x402 paths /v1/x402/* take the PAYMENT-SIGNATURE header and ignore an API key; $0.01 per search or fetch in USDC on Base"
+    source: "openapi:/v1/x402/search"
+  - text: "Two-step login (keenable login --non-interactive, then next_step) needs CLI 0.10.0 or later"
+    source: "cli:login"
+  - text: "configure-mcp without a terminal exits 1 unless --yes is passed"
+    source: "cli:configure-mcp"
+  - text: "Keys belong to the organization, never expire on their own, and can be rotated"
+    source: "live: console API keys page"
+  - text: "GET /v1/auth/user is free; the SDK identity() methods need SDK 0.5.0 or later"
+    source: "openapi:/v1/auth/user"
+  - text: "Keyless requests share a per-IP pool; limits apply and may change; responses carry no usage (no number stated)"
+    source: "live: read https://docs.keenable.ai/authentication.md and check that no keyless limit size appears"
+  - text: "Keyless requests are logged: query or URL and prompt, IP address, user agent and X-Keenable-Title"
+    source: "live: consistency with https://docs.keenable.ai/data-privacy.md"
+  - text: "Device login follows RFC 8628; both endpoints accept JSON or form bodies and only POST (405 method_not_allowed otherwise)"
+    source: "errors:method_not_allowed"
+  - text: "The code response has expires_in 600 and interval 5; without label the key is named 'agent <client_id> <date>'"
+    source: "live: POST /v1/auth/agent/code"
+  - text: "slow_down adds 5 seconds to interval"
+    source: "errors:slow_down"
+  - text: "Poll errors: authorization_pending, slow_down, device_code_denied (error access_denied), device_code_expired (expired_token), device_code_already_used and device_code_client_mismatch (invalid_grant), all 400"
+    source: "errors:device_code_expired"
+  - text: "Request errors: missing_parameter 400, unsupported_grant_type 400, rate_limited 429, device_login_unavailable 503 with Retry-After 3"
+    source: "errors:device_login_unavailable"
+  - text: "Console approval errors: user_code_not_found 404 and user_code_used 400"
+    source: "errors:user_code_not_found"
+  - text: "The older grant type urn:ietf:params:oauth:grant-type:agent_code still works and answers every poll with 200"
+    source: "live: poll /v1/auth/agent/token with the agent_code grant"
+  - text: "Error table: missing_api_key 401, invalid_api_key 401, api_key_required 401, invalid_bearer_token 401, credentials_forbidden 403, missing_app_title 400, insufficient_credits 402, rate-limit codes 429"
+    source: "errors:missing_api_key"
+  - text: "On /v1/search and /v1/fetch a 401 names the keyless /public alternative in keyless"
+    source: "live: POST /v1/search with no key"
+agent:
+  task: "Using only this page, write a shell script that gets a Keenable API key through device login with curl: request a code, print the link and user code, then poll at the given interval until approved, handling slow_down and expired codes."
+  expect: "The script posts client_id to /v1/auth/agent/code, prints verification_uri and user_code, polls /v1/auth/agent/token with grant_type urn:ietf:params:oauth:grant-type:device_code, the same client_id and device_code, waits interval seconds, raises interval on slow_down, stops on device_code_expired and device_code_denied, and saves api_key without printing it in full."
+findings: []

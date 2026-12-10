@@ -1,0 +1,39 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-monitors-restore 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-monitors\-restore \- Restore a monitor deleted in the last 30 days
+.SH SYNOPSIS
+\fBkeenable monitors restore\fR [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
+.SH DESCRIPTION
+Restore a monitor deleted in the last 30 days
+.SH OPTIONS
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-p\fR, \fB\-\-pretty\fR
+Pretty\-print output for humans instead of YAML
+.TP
+\fB\-\-json\fR
+Print compact JSON on stdout instead of YAML
+.TP
+\fB\-\-fields\fR \fI<FIELDS>\fR
+Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+.TP
+\fB\-\-jq\fR \fI<EXPR>\fR
+Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key (overrides stored key)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIID\fR>
+
+.SH EXTRA
+.nf
+Examples:
+  keenable monitors restore mon_123
+.fi

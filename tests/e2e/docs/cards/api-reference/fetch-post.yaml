@@ -1,0 +1,105 @@
+page: api-reference/fetch-post
+family: api-ref
+surfaces: [rest, sdk-py, sdk-ts, sdk-go, sdk-rust]
+auth: both
+run:
+  - block: "Request example, TypeScript tab (postgresql.org and nodejs.org, prompt, maxAgeHours 24)"
+    lang: typescript
+    expect: "Exits 0 with KEENABLE_API_KEY set. Prints, for each of the 2 URLs in order, either a title, URL and a short prompt answer, or a failed: line with an error code."
+    skip: null
+  - block: "Request example, Python tab"
+    lang: python
+    expect: "Exits 0 with KEENABLE_API_KEY set. Two entries in URL order, each a title and answer or a failed: line with a code."
+    skip: null
+  - block: "Request example, Go tab"
+    lang: go
+    expect: "Same as the Python tab."
+    skip: "CI only"
+  - block: "Request example, Rust tab"
+    lang: rust
+    expect: "Same as the Python tab."
+    skip: "CI only"
+  - block: "Request example, curl tab (POST /v1/fetch with content.prompt and retrieval.max_age_hours 24)"
+    lang: bash
+    expect: "HTTP 200 JSON with results[] of length 2 in the order sent; each page has url, content, image, favicon and stale; with a key a usage object is present (per page or per call)."
+    skip: null
+  - block: "Where pages come from: stored-only sample, TypeScript tab (maxAgeHours -1)"
+    lang: typescript
+    expect: "Exits 0 with KEENABLE_API_KEY set. Prints a title and an answer, or failed: <url> not_stored."
+    skip: null
+  - block: "Stored-only sample, Python tab"
+    lang: python
+    expect: "Exits 0 with KEENABLE_API_KEY set. A title and answer, or failed: <url> not_stored."
+    skip: null
+  - block: "Stored-only sample, Go tab"
+    lang: go
+    expect: "Same as the Python tab."
+    skip: "CI only"
+  - block: "Stored-only sample, Rust tab"
+    lang: rust
+    expect: "Same as the Python tab."
+    skip: "CI only"
+  - block: "Stored-only sample, curl tab (retrieval.max_age_hours -1)"
+    lang: bash
+    expect: "HTTP 200 JSON, results[0] is a page with stale present, or an entry with error.code not_stored and error.status 404."
+    skip: null
+  - block: "Without a key: curl POST /v1/fetch/public of postgresql.org versioning"
+    lang: bash
+    expect: "HTTP 200 JSON {results: [...]} with one entry; no usage object."
+    skip: null
+  - block: "A full page: curl POST /v1/fetch/public with content.max_chars 700"
+    lang: bash
+    expect: "HTTP 200; results[0].content is at most 700 characters and ends with ..., truncated is true, total_chars is greater than 700."
+    skip: null
+claims:
+  - text: "urls is required: 1 to 20 http or https URLs, each up to 8,192 characters, each listed once"
+    source: "openapi:/v1/fetch#urls"
+  - text: "On /v1/fetch/public urls takes 1 to 10 URLs; more returns 400 invalid_parameter on urls and reads no page"
+    source: "openapi:/v1/fetch/public#urls"
+  - text: "A URL listed twice fails the whole call with 400 and param urls[i]"
+    source: "live: POST /v1/fetch/public with the same URL twice"
+  - text: "A private or internal URL fails the whole call with 403 private_url_not_allowed"
+    source: "errors:private_url_not_allowed"
+  - text: "content.max_chars is 1 or more and defaults to 50,000"
+    source: "openapi:/v1/fetch#content.max_chars"
+  - text: "The MCP fetch_page_content tool caps at 20,000 characters split evenly across pages when no cap is set"
+    source: "mcp:tools/list"
+  - text: "content.prompt is up to 2,000 characters; an empty prompt returns 400 invalid_parameter"
+    source: "openapi:/v1/fetch#content.prompt"
+  - text: "content.schema is up to 20,000 characters as compact JSON with a root of type object"
+    source: "live: POST /v1/fetch with a 20,001-character schema"
+  - text: "content.links is 1 to 1,000; content.images is 0 to 25"
+    source: "openapi:/v1/fetch#content.links"
+  - text: "retrieval.max_age_hours is -1, or 0 to 720 with fractions; anything else (such as -0.5 or 721) returns 400 invalid_parameter"
+    source: "openapi:/v1/fetch#retrieval.max_age_hours"
+  - text: "max_age_hours -1 never reads live; a page with no indexed copy fails in its entry with 404 not_stored"
+    source: "errors:not_stored"
+  - text: "answer_error.code is one of summary_input_too_long, summary_no_content, summary_truncated, summary_schema_mismatch, summary_failed"
+    source: "live: POST /v1/fetch with a content.schema the page cannot fill, read results[0].answer_error.code"
+    # No public source lists these codes: openapi.json and backend-ts main have none of them. Check live.
+  - text: "usage.sku is fetch for the indexed copy and fetch.live for a live read"
+    source: "openapi:/v1/fetch#Usage.sku"
+  - text: "A call counts as one request toward the organization rate limit, however many URLs"
+    source: "backend:src/middlewares/rate-limiters.middleware.ts"
+  - text: "Before any page is read, the allowance and balance must cover every URL, else 402 insufficient_credits"
+    source: "errors:insufficient_credits"
+  - text: "A field that isn't listed returns 400 unknown_parameter"
+    source: "errors:unknown_parameter"
+  - text: "The public endpoint needs X-Keenable-Title or the keenable_title query parameter, else 400 missing_app_title"
+    source: "errors:missing_app_title"
+  - text: "Keyless fetch is free and limited per IP; each URL counts as one request toward the keyless limits; limits apply and may change"
+    source: "live: read the page and check that no keyless limit size appears"
+  - text: "POST /v1/fetch without a key returns 401 missing_api_key"
+    source: "errors:missing_api_key"
+  - text: "Per-page error codes: target_blocked 403, page_not_found 404, not_stored 404, target_paywalled 422, content_not_extracted 422, target_wrong_page 422, target_http_error 422, target_unreachable 502, target_timeout 504, fetcher_unavailable 500, fetch_mode_unavailable 500"
+    source: "errors:target_blocked"
+  - text: "When every URL fails with the same 400, 401, 402 or 403 and code, the call returns that error instead of 200"
+    source: "live: POST /v1/fetch with one URL to a site that blocks the fetcher"
+  - text: "GET /v1/fetch is deprecated and stops working on 1 March 2027"
+    source: "openapi:/v1/fetch#get.deprecated"
+  - text: "zdr_prompt_unsupported is 400 and not retryable"
+    source: "errors:zdr_prompt_unsupported"
+agent:
+  task: "Using only this page, write and run one curl call without an API key that reads https://www.postgresql.org/support/versioning/ and https://nodejs.org/en/about/previous-releases, returns at most 1,000 characters of each, and print for each URL either its title or its error code."
+  expect: "One POST to https://api.keenable.ai/v1/fetch/public with X-Keenable-Title, urls of 2, content.max_chars 1000. Output has 2 lines in URL order, each a title or an error code; any content is at most 1,000 characters."
+findings: []

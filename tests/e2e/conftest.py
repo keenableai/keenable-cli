@@ -18,19 +18,47 @@ import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
 import yaml
 
 BIN = os.environ.get("KEENABLE_BIN", "keenable")
+# A path with a directory part (./target/release/keenable) is made absolute, so a
+# test that runs the binary in another working directory still finds it; a bare
+# name stays a PATH lookup.
+if os.sep in BIN or (os.altsep and os.altsep in BIN):
+    BIN = os.path.abspath(BIN)
 API_KEY = os.environ.get("KEENABLE_API_KEY", "")
 
 # Seeds basic_search
 SEARCH_QUERY = "rust async patterns"
 
+# Body text of example.com. The page is not frozen: in Sep 2026 it dropped its
+# <h1> and reworded this paragraph (was "...for use in illustrative examples in
+# documents"). When it changes again, update this one line.
+EXAMPLE_BODY = "This domain is for use in documentation examples"
+
 # Every monitor or URL this suite makes up is named with this prefix.
 E2E_PREFIX = "keenable-cli-e2e-"
+
+
+# Proxy variables a test clears so a request goes direct.
+PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+              "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
+
+
+def seed_update_cache(home) -> None:
+    """Write a fresh update-check cache under `home`, so a human-facing
+    command (which starts a version check) makes no GitHub call."""
+    keen = Path(home) / ".keenable"
+    keen.mkdir(parents=True, exist_ok=True)
+    (keen / ".update_check").write_text(json.dumps({
+        "last_check": int(time.time()),
+        "latest_version": "0.0.0",  # never newer than the installed build → no notice, no fetch
+        "fetched": True,  # a confirmed version, so doctor trusts it too
+    }))
 
 
 def e2e_name() -> str:
@@ -42,8 +70,16 @@ def e2e_name() -> str:
 # POSIX shell installer. On Windows the CLI stubs the daemon out and ships a
 # PowerShell installer instead, so these self-skip there.
 requires_posix = pytest.mark.skipif(
-    os.name != "posix", reason="requires a POSIX platform (Unix daemon / shell installer)"
+    os.name != "posix", reason="requires a POSIX platform (Unix daemon / shell installer / shell checks)"
 )
+
+
+def needs(tool: str) -> str:
+    """The path of `tool` on PATH, or skip the test when it is not installed."""
+    path = shutil.which(tool)
+    if not path:
+        pytest.skip(f"{tool} is not installed")
+    return path
 
 
 class Result:
@@ -57,6 +93,29 @@ class Result:
         assert isinstance(data, dict), f"stdout is not a YAML map:\n{self.out[:500]}"
         return data
 
+    def json(self) -> dict:
+        """stdout of a `--json` run: exactly one line holding a JSON object."""
+        # Count "\n" only: str.splitlines() also splits on U+2028/U+2029/U+0085,
+        # which serde_json leaves unescaped inside strings taken from page text.
+        assert self.out.endswith("\n") and self.out.count("\n") == 1, (
+            f"--json is one line:\n{self.out[:500]}"
+        )
+        data = json.loads(self.out)
+        assert isinstance(data, dict), f"stdout is not a JSON object:\n{self.out[:500]}"
+        return data
+
+
+ESC = "\x1b"
+
+
+def assert_pretty_on_stdout(res: Result) -> None:
+    """A successful `-p` run: the results on stdout, with no escape bytes
+    (stdout is a pipe here), and the 👀 header on stderr."""
+    assert res.code == 0, res.err
+    assert res.out.strip(), "pretty results belong on stdout"
+    assert ESC not in res.out, "no ANSI styling on a piped stdout"
+    assert "keenable" in res.err
+
 
 class Runner:
     """Runs the keenable binary under an isolated HOME."""
@@ -66,7 +125,13 @@ class Runner:
         self.bin = bin
 
     def __call__(
-        self, *args: str, key: bool = True, timeout: int = 90, env: dict | None = None
+        self,
+        *args: str,
+        key: bool = True,
+        timeout: int = 90,
+        env: dict | None = None,
+        input: str | None = None,
+        cwd: str | None = None,
     ) -> Result:
         cmd = [self.bin, *args]
         if key:
@@ -81,6 +146,14 @@ class Runner:
         # The CLI honors KEENABLE_API_KEY; tests control auth explicitly via
         # the --api-key flag, so keep the suite's own key out of the env.
         env.pop("KEENABLE_API_KEY", None)
+        # The headless switches change what a command does (KEENABLE_YES skips
+        # confirmations, KEENABLE_NON_INTERACTIVE turns `login` into step 1);
+        # tests that want them pass them per call.
+        env.pop("KEENABLE_YES", None)
+        env.pop("KEENABLE_NON_INTERACTIVE", None)
+        # Set when the suite itself runs inside Claude Code; it makes
+        # configure-mcp insist on an explicit --yes for Claude Code changes.
+        env.pop("CLAUDECODE", None)
         # Per-call overrides; None removes the variable.
         for name, value in overrides.items():
             if value is None:
@@ -94,10 +167,11 @@ class Runner:
         # reader thread and leaving stdout as None.
         return Result(subprocess.run(
             cmd, capture_output=True, text=True, encoding="utf-8",
-            # No stdin: an interactive prompt reached by mistake (e.g. a
-            # configure/reset run that forgot --yes) must fail fast on a
-            # non-terminal rather than hang the suite.
-            stdin=subprocess.DEVNULL, env=env, timeout=timeout,
+            # No stdin unless `input` is given: an interactive prompt reached
+            # by mistake (e.g. a configure/reset run that forgot --yes) must
+            # fail fast on a non-terminal rather than hang the suite.
+            input=input, stdin=subprocess.DEVNULL if input is None else None,
+            env=env, timeout=timeout, cwd=cwd,
         ))
 
 
@@ -146,12 +220,7 @@ def kn_offline(tmp_path) -> Runner:
     Human-facing commands (config, configure-mcp, reset, login) start a version
     check; the seeded cache answers it, so they make no GitHub call.
     """
-    keen = tmp_path / ".keenable"
-    keen.mkdir(parents=True, exist_ok=True)
-    (keen / ".update_check").write_text(json.dumps({
-        "last_check": int(time.time()),
-        "latest_version": "0.0.0",  # never newer than the installed build → no notice, no fetch
-    }))
+    seed_update_cache(tmp_path)
     return Runner(str(tmp_path))
 
 

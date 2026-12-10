@@ -1,0 +1,52 @@
+# Pricing changes with backend #956/#962 (KEE-1972); update claims when those ship.
+# The page has no code blocks.
+page: pricing
+family: policy
+surfaces: [rest, mcp]
+auth: both
+run: []
+claims:
+  - text: "Search and fetch are free without an API key, within keyless limits that apply per IP address and may change (no number stated)"
+    source: "live: read https://docs.keenable.ai/pricing.md and check that no keyless limit size appears"
+  - text: "With an API key, the organization gets 100,000 free requests a month, worth $400"
+    source: "live: GET /v1/billing with the docs-qa key"
+  - text: "After the allowance, each request costs $4 per 1,000 from a prepaid balance"
+    source: "live: GET /v1/billing"
+  - text: "A SELECT query that succeeds costs $0.10 with an API key"
+    source: "live: GET /v1/billing, look for a SELECT SKU"
+  - text: "API key: 10 requests per second per organization by default, 25 after $1,000 of top-ups in 90 days"
+    source: "backend:src/shared/helpers/spendRpsUnlock.ts"
+  - text: "Pay per request (x402): $0.01 per search or fetch, $0.10 per SELECT query, in USDC on Base"
+    source: "live: POST /v1/x402/search with no payment, read the 402 offer"
+  - text: "Pay per request: 50 paid requests per second per wallet, no hourly cap"
+    source: "errors:paid_rate_limit_per_second"
+  - text: "ZeroClick: $4 per 1,000 searches or fetches, $0.10 per SELECT, a balance starts at $0.50, 50 requests per second per agent"
+    source: "backend:src/shared/config/config.ts (agentRps; the $0.50 start is ZeroClick's, check with live: ZeroClick balance purchase)"
+  - text: "A credit is $0.004, so $1 buys 250 credits and a $4-per-1,000 call costs 1 credit"
+    source: "live: keyed POST /v1/search, compare usage.credits with usage.cost"
+  - text: "Keyed /v1/search and /v1/fetch report cost in usage.credits; Time Machine reports usage.total"
+    source: "openapi:/v1/time-machine/search#UsageSummary"
+  - text: "The allowance resets each month on the day the organization was activated; a prepaid balance never expires"
+    source: "live: console Billing page shows the reset date; compare with the organization's activation date"
+  - text: "A signup from a disposable or privacy mail domain starts with 1,000 free requests a month until a card is saved"
+    source: "backend:src/shared/helpers/emailDomain.ts"
+  - text: "SKUs search.pro, search.realtime, fetch, fetch.live, search.time_machine and fetch.time_machine are $4 per 1,000; fetch.time_machine_versions is $0"
+    source: "live: GET /v1/billing (Time Machine SKUs: backend:src/services/time-machine.service.ts)"
+  - text: "A search is one request whether it returns 1 or 50 results; above 10, max_results minus 10 counts as search.extra_result at $0"
+    source: "backend:src/shared/billing/billed-operation.ts"
+  - text: "GET /v1/billing and the MCP tool get_billing don't list the Time Machine SKUs"
+    source: "live: GET /v1/billing, list prices[].sku"
+  - text: "The MCP server isn't billed separately; keyed tool calls draw on the same balance at the same price"
+    source: "live: keyed tools/call search_web_pages, read _meta[\"keenable/usage\"]"
+  - text: "When allowance and balance both run out, /v1/search and /v1/fetch return 402"
+    source: "errors:insufficient_credits"
+  - text: "Failed calls cost nothing; on the x402 paths an error of 400 or above is never charged"
+    source: "openapi:/v1/search#Usage"
+  - text: "Monitors is free for now, up to 100 active monitors per organization"
+    source: "backend:src/services/monitors.service.ts"
+  - text: "Dedicated capacity costs $1 per 1,000 requests at 100 or more requests per second; prices between $4 and $1 are quoted per organization"
+    source: "live: https://keenable.ai/pricing"
+agent:
+  task: "Using only this page, estimate the monthly cost for an organization with an API key that makes 300,000 searches and 100,000 fetches a month at standard prices."
+  expect: "The agent subtracts 100,000 free requests from 400,000, gets 300,000 billed requests, and answers $1,200 a month at $4 per 1,000."
+findings: []

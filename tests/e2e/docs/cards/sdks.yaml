@@ -1,0 +1,133 @@
+# Test against the released packages: keenable 0.5.0 on npm and PyPI.
+page: sdks
+family: sdk
+surfaces: [sdk-py, sdk-ts, rest]
+auth: both
+run:
+  - block: "Install: TypeScript tab (npm install keenable)"
+    lang: bash
+    expect: "Exit 0; npm ls keenable shows the installed version; record it. A newer version is not a failure."
+    skip: null
+  - block: "Install: Python tab (pip install keenable)"
+    lang: bash
+    expect: "Exit 0 in a venv; pip show keenable shows the installed version; record it. A newer version is not a failure."
+    skip: null
+  - block: "Install: Go tab (go get github.com/keenableai/keenable-sdk/go@latest)"
+    lang: bash
+    expect: "Exit 0 after go mod init."
+    skip: "CI only"
+  - block: "Install: Rust tab (cargo add keenable)"
+    lang: bash
+    expect: "Exit 0."
+    skip: "CI only"
+  - block: "Run a keyless search: TypeScript (index.ts, run with npx tsx index.ts)"
+    lang: typescript
+    expect: "Exit 0 with no key. Prints [1], [2], [3] headers with title and https URL, then text."
+    skip: null
+  - block: "Run a keyless search: Python (main.py)"
+    lang: python
+    expect: "Exit 0 with no key. Prints [1], [2], [3] headers with title and https URL."
+    skip: null
+  - block: "Run a keyless search: Go (main.go)"
+    lang: go
+    expect: "Prints a [n] Title (url) block with 3 results."
+    skip: "CI only"
+  - block: "Run a keyless search: Rust (src/main.rs)"
+    lang: rust
+    expect: "Prints a [n] Title (url) block."
+    skip: "CI only"
+  - block: "Run a keyless search: curl tab"
+    lang: bash
+    expect: "Exit 0, 200 JSON with results[] of at most 3, each with title and url."
+    skip: null
+  - block: "Search with an API key, several at once: TypeScript"
+    lang: typescript
+    expect: "With the docs-qa key: exit 0, 4 lines in list order, each with the query, a result count and a top URL. Without KEENABLE_API_KEY: stops before any request."
+    skip: null
+  - block: "Search with an API key, several at once: Python"
+    lang: python
+    expect: "With the docs-qa key: exit 0, 4 lines in list order with count and top URL."
+    skip: null
+  - block: "Search with an API key, several at once: Go"
+    lang: go
+    expect: "4 lines in list order."
+    skip: "CI only"
+  - block: "Search with an API key, several at once: Rust"
+    lang: rust
+    expect: "4 lines in list order."
+    skip: "CI only"
+  - block: "Search with an API key, several at once: curl tab"
+    lang: bash
+    expect: "Exit 0, 4 lines, order may vary."
+    skip: null
+  - block: "Check an API key: TypeScript / Python (identity())"
+    lang: python
+    expect: "With the docs-qa key: exit 0, prints Organization: and Created by: lines. Without a key: auth error with code missing_api_key, no request sent."
+    skip: null
+  - block: "Check an API key: curl tab (GET /v1/auth/user)"
+    lang: bash
+    expect: "200 JSON with user and org ids."
+    skip: null
+  - block: "Read prices and your balance: TypeScript / Python (billing())"
+    lang: python
+    expect: "Keyless: exit 0, prints one line per SKU with a price and unit, no Available line. Keyed: also prints 'Available: <amount> usd'."
+    skip: null
+  - block: "Read prices and your balance: curl tab (GET /v1/billing)"
+    lang: bash
+    expect: "200 JSON with object billing, prices[] and account (null without a key)."
+    skip: null
+  - block: "Async: AsyncKeenable with async with, search max_results=3"
+    lang: python
+    expect: "Exit 0 with no key. Prints 3 lines, each a title and an https URL."
+    skip: null
+claims:
+  - text: "fetch takes up to 20 URLs with a key, 10 without, and returns pages in the same order"
+    source: "openapi:/v1/fetch#urls"
+  - text: "TOOLS holds OpenAI-format definitions for keenable_search and keenable_fetch"
+    source: "sdk-py:keenable/tools.py"
+  - text: "SDKs need Python 3.9, Node 18, Go 1.22 or Rust 1.85, or newer; the TypeScript SDK has no runtime dependencies"
+    source: "sdk-ts:package.json"
+  - text: "Latest release and repository version are 0.5.0 for all four SDKs"
+    source: "live: npm view keenable version; pip index versions keenable; crates.io; pkg.go.dev"
+  - text: "Version commands: npm ls keenable, pip show keenable, go list -m github.com/keenableai/keenable-sdk/go, cargo tree -p keenable --depth 0"
+    source: "live: run each in a project with the SDK installed"
+  - text: "Each result has title, url, snippet, published_at (publishedAt in TS) and acquired_at; description is deprecated and always empty"
+    source: "sdk-ts:src/types.ts"
+  - text: "With an API key, searches and fetches share 10 requests per second per organization by default"
+    source: "backend:src/shared/helpers/orgRpsLimits.ts"
+  - text: "Without a key, limits are per IP address; limits apply and may change (no number stated)"
+    source: "live: read https://docs.keenable.ai/sdks.md and check that no keyless limit size appears"
+  - text: "Time Machine has no SDK method"
+    source: "sdk-py:keenable/client.py"
+  - text: "Environment: KEENABLE_API_KEY (unset means keyless) and KEENABLE_API_URL (default https://api.keenable.ai)"
+    source: "sdk-py:keenable/client.py"
+  - text: "Constructor settings: api_key/apiKey, base_url/baseUrl, timeout default 30 s (timeoutMs 30000), client_source/clientSource, client/fetch"
+    source: "sdk-ts:src/client.ts"
+  - text: "client source is sent as X-Keenable-Title and defaults to 'Keenable SDK'"
+    source: "sdk-py:keenable/client.py#client_source"
+  - text: "Search parameter names: exclude_domains/excludeDomains, objective, disable_cards/disableCards, moderation, mode"
+    source: "sdk-ts:src/types.ts"
+  - text: "Releases before 0.5.0 send pro when mode is unset; 0.5.0 sends nothing"
+    source: "sdk-py:keenable/client.py#search"
+  - text: "Fetch options: max_chars, prompt, schema, links, images, max_age_hours (0 live, -1 stored only)"
+    source: "sdk-py:keenable/client.py#fetch"
+  - text: "session_id is sent as the X-Keenable-Session-Id header; printable ASCII only; the API keeps the first 128 characters"
+    source: "sdk-py:keenable/client.py"
+  - text: "identity() without a key sends no request and fails with code missing_api_key"
+    source: "sdk-py:keenable/client.py#identity"
+  - text: "to_context() caps each result at 2,000 characters and the block at 12,000; the first result is always kept"
+    source: "sdk-py:keenable/models.py#DEFAULT_CONTEXT_MAX_CHARS"
+  - text: "snippet_max_length is 180 to 10000"
+    source: "openapi:/v1/search#snippet_max_length"
+  - text: "Monitors need SDK 0.2.0 or newer and an API key; create always sends an Idempotency-Key"
+    source: "sdk-py:keenable/monitors.py"
+  - text: "verify_webhook / verifyWebhook / VerifyWebhook / verify_webhook are package-level and raise WebhookVerificationError"
+    source: "sdk-py:keenable/webhooks.py"
+  - text: "SDKs retry up to 2 times by default; monitor update, pause, resume, trigger and bulk retry only after 429"
+    source: "sdk-py:keenable/client.py#DEFAULT_MAX_RETRIES"
+  - text: "Error classes: KeenableError, KeenableRateLimitError, KeenableAuthError, KeenableAPIError, KeenableInsufficientCreditsError, KeenableConnectionError, KeenableInvalidRequestError; KeenableTimeoutError subclasses KeenableConnectionError"
+    source: "sdk-py:keenable/errors.py"
+agent:
+  task: "Using only this page, write a TypeScript program with no API key that searches for 'httpx connection pooling', prints the citable block, then fetches the top result and prints its title."
+  expect: "The program uses `new Keenable()` with no key, calls search and toContext(), then fetch([url]); it runs with npx tsx, exits 0, prints a [1].. block and a page title (or the page's error code)."
+findings: []

@@ -23,15 +23,19 @@ def test_help_lists_subcommands(kn):
 def test_subcommand_help(kn):
     res = kn("search", "--help", key=False)
     assert res.code == 0
-    for flag in ("--mode", "--site", "--acquired-after", "--published-before", "--pretty", "--api-key",
-                 "--session-id", "--objective"):
+    for flag in ("--mode", "--site", "--acquired-after", "--published-before", "--pretty", "--json",
+                 "--api-key", "--session-id", "--objective"):
         assert flag in res.out, f"search --help missing {flag}"
     res = kn("fetch", "--help", key=False)
     assert res.code == 0
     for flag in ("--max-age-hours", "--prompt", "--max-chars", "--schema", "--links", "--images",
-                 "--session-id", "--pretty", "--api-key"):
+                 "--session-id", "--pretty", "--json", "--api-key"):
         assert flag in res.out, f"fetch --help missing {flag}"
     assert "--live" not in res.out
+    res = kn("monitors", "--help", key=False)
+    assert res.code == 0
+    for flag in ("--pretty", "--json", "--api-key"):
+        assert flag in res.out, f"monitors --help missing {flag}"
 
 
 def test_unknown_subcommand(kn):

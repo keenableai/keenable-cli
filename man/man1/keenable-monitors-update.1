@@ -1,0 +1,152 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-monitors-update 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-monitors\-update \- Change a monitor; only the flags given are sent
+.SH SYNOPSIS
+\fBkeenable monitors update\fR [\fB\-\-query\fR <\fIQUERY\fR>] [\fB\-\-name\fR <\fINAME\fR>] [\fB\-\-objective\fR <\fIOBJECTIVE\fR>] [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-moderation\fR <\fIMODERATION\fR>] [\fB\-\-max\-results\fR <\fIN|unlimited\fR>] [\fB\-\-deduplicate\fR <\fIDEDUPLICATE\fR>] [\fB\-\-min\-importance\fR <\fIMIN_IMPORTANCE\fR>] [\fB\-\-metadata\fR <\fIKEY=VALUE\fR>]... [\fB\-\-interval\fR <\fIINTERVAL\fR>] [\fB\-\-cron\fR <\fICRON\fR>] [\fB\-\-timezone\fR <\fITIMEZONE\fR>] [\fB\-\-webhook\fR <\fIWEBHOOK\fR>] [\fB\-\-event\fR <\fIEVENT\fR>]... [\fB\-\-webhook\-header\fR <\fINAME: VALUE\fR>]... [\fB\-\-webhook\-header\-env\fR <\fIHEADER=VARIABLE\fR>]... [\fB\-\-no\-schedule\fR] [\fB\-\-no\-webhook\fR] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
+.SH DESCRIPTION
+Change a monitor; only the flags given are sent
+.SH OPTIONS
+.TP
+\fB\-\-query\fR \fI<QUERY>\fR
+What to watch (search.query); sends search with only the search flags given
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-\-name\fR \fI<NAME>\fR
+Display name (default: the query)
+.TP
+\fB\-\-objective\fR \fI<OBJECTIVE>\fR
+What the results are for, in one to three sentences; the judge reads it (search.objective)
+.TP
+\fB\-\-exclude\-domain\fR \fI<DOMAIN>\fR
+Never pages of these hosts and their subdomains (search.exclude_domains; comma\-separated, repeatable)
+.TP
+\fB\-\-moderation\fR \fI<MODERATION>\fR
+Content moderation level (search.moderation; default moderate)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+moderate
+.IP \(bu 2
+strict
+.RE
+.TP
+\fB\-\-max\-results\fR \fI<N|unlimited>\fR
+The most results one delivery carries: a number from 1, or `unlimited` (server default 10)
+.TP
+\fB\-\-deduplicate\fR \fI<DEDUPLICATE>\fR
+Group repeated reports of the same story (true or false)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+true
+.IP \(bu 2
+false
+.RE
+.TP
+\fB\-\-min\-importance\fR \fI<MIN_IMPORTANCE>\fR
+Deliver only results of this importance or higher (default regular)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+regular
+.IP \(bu 2
+notable
+.IP \(bu 2
+major
+.RE
+.TP
+\fB\-\-metadata\fR \fI<KEY=VALUE>\fR
+Your own tag, key=value (repeatable, up to 50)
+.TP
+\fB\-\-interval\fR \fI<INTERVAL>\fR
+A delivery every N, counted from the last one: one unit, m, h, d or w (90m, 6h, 1d), from 5m
+.TP
+\fB\-\-cron\fR \fI<CRON>\fR
+Deliveries on a 5\-field cron schedule ("0 8 * * *"), at least 5 minutes apart
+.TP
+\fB\-p\fR, \fB\-\-pretty\fR
+Pretty\-print output for humans instead of YAML
+.TP
+\fB\-\-timezone\fR \fI<TIMEZONE>\fR
+IANA time zone for \-\-cron (default UTC)
+.TP
+\fB\-\-json\fR
+Print compact JSON on stdout instead of YAML
+.TP
+\fB\-\-webhook\fR \fI<WEBHOOK>\fR
+Send deliveries to this public https URL
+.TP
+\fB\-\-event\fR \fI<EVENT>\fR
+Webhook events to send (comma\-separated, repeatable; default monitor.delivered)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+monitor.delivered
+.IP \(bu 2
+monitor.created
+.IP \(bu 2
+monitor.updated
+.IP \(bu 2
+monitor.deleted
+.IP \(bu 2
+monitor.restored
+.IP \(bu 2
+monitor.paused
+.IP \(bu 2
+monitor.resumed
+.RE
+.TP
+\fB\-\-fields\fR \fI<FIELDS>\fR
+Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+.TP
+\fB\-\-jq\fR \fI<EXPR>\fR
+Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
+.TP
+\fB\-\-webhook\-header\fR \fI<NAME: VALUE>\fR
+Header sent with every webhook event, "Name: value" (repeatable, up to 10)
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key (overrides stored key)
+.TP
+\fB\-\-webhook\-header\-env\fR \fI<HEADER=VARIABLE>\fR
+Extra webhook header from an environment variable, e.g. Authorization=HOOK_AUTH
+.TP
+\fB\-\-no\-schedule\fR
+Remove the schedule: deliver each result as soon as found (schedule: null)
+.TP
+\fB\-\-no\-webhook\fR
+Remove the webhook and its secret (webhook: null)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIID\fR>
+
+.SH EXTRA
+.nf
+Pass \-\-query with \-\-objective, \-\-exclude\-domain or \-\-moderation. Omitted search settings are kept. The same holds for the webhook: \-\-event and
+\-\-webhook\-header need \-\-webhook. A new webhook prints its secret once.
+
+Examples:
+  keenable monitors update mon_123 \-\-interval 1d                     A delivery a day
+  keenable monitors update mon_123 \-\-no\-schedule                     Live again
+  keenable monitors update mon_123 \-\-max\-results unlimited           Every result found
+  keenable monitors update mon_123 \-\-query "OpenSSL CVEs" \-\-objective "Only critical ones"
+  keenable monitors update mon_123 \-\-no\-webhook                      Read with `deliveries` instead
+.fi

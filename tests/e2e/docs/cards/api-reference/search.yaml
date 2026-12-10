@@ -1,0 +1,133 @@
+page: api-reference/search
+family: api-ref
+surfaces: [rest, sdk-py, sdk-ts, sdk-go, sdk-rust]
+auth: both
+run:
+  - block: "Request example, TypeScript tab (arxiv.org, published_after 2026-01-01, maxResults 2)"
+    lang: typescript
+    expect: "Exits 0 with KEENABLE_API_KEY set. Prints a to_context block with at most 2 numbered [n] Title (url) entries, every URL on arxiv.org."
+    skip: null
+  - block: "Request example, Python tab"
+    lang: python
+    expect: "Exits 0 with KEENABLE_API_KEY set. Prints at most 2 numbered entries, every URL on arxiv.org."
+    skip: null
+  - block: "Request example, Go tab"
+    lang: go
+    expect: "Same shape as the Python tab."
+    skip: "CI only"
+  - block: "Request example, Rust tab"
+    lang: rust
+    expect: "Same shape as the Python tab."
+    skip: "CI only"
+  - block: "Request example, curl tab (POST /v1/search with X-API-Key)"
+    lang: bash
+    expect: "HTTP 200 JSON with query, mode (pro or realtime), results[] of at most 2, each with title and url on arxiv.org and a snippet of at most 200 characters; a usage object with sku, amount, credits, paid."
+    skip: null
+  - block: "Without a key: curl POST /v1/search/public with X-Keenable-Title"
+    lang: bash
+    expect: "HTTP 200 JSON with query, mode and results[]; no usage object."
+    skip: null
+  - block: "Deprecation warnings: curl -i with safety_mode moderate"
+    lang: bash
+    expect: "HTTP 200 with Deprecation and Sunset headers; body has results[] and warnings[] with code deprecated_parameter and path /safety_mode."
+    skip: null
+  - block: "Exclude domains sample, TypeScript tab (keyless, pinterest.com and quora.com, maxResults 5)"
+    lang: typescript
+    expect: "Exits 0 with no key. Prints up to 5 title and URL pairs; no URL on pinterest.com, quora.com or their subdomains."
+    skip: null
+  - block: "Exclude domains sample, Python tab"
+    lang: python
+    expect: "Exits 0 with no key. Up to 5 title and URL pairs; none on pinterest.com or quora.com."
+    skip: null
+  - block: "Exclude domains sample, Go tab"
+    lang: go
+    expect: "Same as the Python tab."
+    skip: "CI only"
+  - block: "Exclude domains sample, Rust tab"
+    lang: rust
+    expect: "Same as the Python tab."
+    skip: "CI only"
+  - block: "Exclude domains sample, curl tab (POST /v1/search/public)"
+    lang: bash
+    expect: "HTTP 200 JSON, results[] of at most 5, no URL on pinterest.com or quora.com."
+    skip: null
+  - block: "Search operators sample, TypeScript tab (undici \"other side closed\" -site:github.com)"
+    lang: typescript
+    expect: "Exits 0 with no key. Up to 3 title and URL pairs; none on github.com."
+    skip: null
+  - block: "Search operators sample, Python tab"
+    lang: python
+    expect: "Exits 0 with no key. Up to 3 title and URL pairs; none on github.com."
+    skip: null
+  - block: "Search operators sample, Go tab"
+    lang: go
+    expect: "Same as the Python tab."
+    skip: "CI only"
+  - block: "Search operators sample, Rust tab"
+    lang: rust
+    expect: "Same as the Python tab."
+    skip: "CI only"
+  - block: "Search operators sample, curl tab"
+    lang: bash
+    expect: "HTTP 200 JSON, results[] of at most 3, no URL on github.com."
+    skip: null
+claims:
+  - text: "Only query is required; an unknown parameter returns 400 unknown_parameter with the supported list and a did_you_mean hint"
+    source: "errors:unknown_parameter"
+  - text: "A missing, empty or whitespace query returns 400 missing_parameter with message \"query\" is required"
+    source: "live: POST /v1/search/public with {\"query\": \"  \"}"
+  - text: "mode is pro or realtime; pro bills search.pro, realtime bills search.realtime; any other value returns 400"
+    source: "openapi:/v1/search#mode"
+  - text: "Without mode the search runs in pro (unless the org has another default); keyless calls always default to pro"
+    source: "backend:src/services/search.service.ts"
+  - text: "max_results is 1 to 50 and defaults to 10; outside the range returns 400 \"max_results\": must be an integer between 1 and 50"
+    source: "openapi:/v1/search#max_results"
+  - text: "snippet_max_length is 180 to 10000"
+    source: "openapi:/v1/search#snippet_max_length"
+  - text: "disable_cards is a boolean, default false; card URLs look like https://cards.keenable.ai/w/<id> and work for one day"
+    source: "openapi:/v1/search#disable_cards"
+  - text: "moderation takes moderate or strict; empty string or null means no moderation; any other value, including off, returns 400"
+    source: "openapi:/v1/search#moderation"
+  - text: "safety_mode is deprecated, takes off, moderate or strict, and stops working on 1 March 2027"
+    source: "openapi:/v1/search#safety_mode"
+  - text: "Sending both moderation and safety_mode returns 400 \"moderation\": replaces \"safety_mode\"; send only \"moderation\""
+    source: "live: POST /v1/search/public with both fields"
+  - text: "A safety_mode request gets Deprecation: @1795392000 and Sunset: Mon, 01 Mar 2027 00:00:00 GMT headers and a warnings entry with code deprecated_parameter"
+    source: "live: the curl -i block on the page"
+  - text: "Today the only deprecated parameter is safety_mode"
+    source: "openapi:/v1/search#enable_wizards"
+    # suspect: openapi.json also marks enable_wizards as deprecated ("Deprecated and ignored: wizards were retired"). It is silently ignored with no warning, so the sentence is true for warnings but not for deprecated parameters in general.
+  - text: "objective is at most 1,000 Unicode code points after trimming; over that returns 400 invalid_parameter"
+    source: "openapi:/v1/search#objective"
+  - text: "session_id is up to 128 characters; the X-Keenable-Session-Id header wins if both are sent"
+    source: "openapi:/v1/search#session_id"
+  - text: "exclude_domains: up to 2,000 entries as sent, 1,000 distinct entries after clean-up, 2,048 bytes per entry; over a limit returns 400 invalid_filter"
+    source: "openapi:/v1/search#exclude_domains"
+  - text: "A path or a wildcard host such as un.org/press or *.un.org in exclude_domains returns 400 with error invalid_filter and code invalid_parameter"
+    source: "live: POST /v1/search/public with exclude_domains [\"un.org/press\"]"
+  - text: "query_time accepts <N><unit> deltas with min, h, d, w, mo, y; other forms such as 30m return 400 invalid_parameter"
+    source: "live: POST /v1/search/public with query_time \"30m\""
+  - text: "A date on a _before bound resolves to 23:59:59.999 UTC of that day; on an _after bound to 00:00:00"
+    source: "backend:src/shared/helpers/searchRequestHandler.ts"
+  - text: "The public endpoint requires X-Keenable-Title; without it the API returns 400 Missing app identifier (missing_app_title)"
+    source: "errors:missing_app_title"
+  - text: "Keyless calls are limited per IP address and free; limits apply and may change"
+    source: "live: read the page and check that no keyless limit size appears"
+  - text: "Keyless search on a restricted site returns 429 public_domain_requires_api_key, and retrying without a key returns 429 again"
+    source: "errors:public_domain_requires_api_key"
+  - text: "No key on /v1/search returns 401 missing_api_key; a malformed or unknown key returns 401 invalid_api_key"
+    source: "errors:missing_api_key"
+  - text: "422 search_failed_upstream: nothing charged, retry after Retry-After at most 2 more times"
+    source: "errors:search_failed_upstream"
+  - text: "A query of only operators returns 400 invalid_parameter with param query; a query of only site: operators is searched for the site names with a warning"
+    source: "live: POST /v1/search/public with {\"query\": \"-site:reddit.com\"} and with {\"query\": \"site:python.org\"}"
+  - text: "A query that trips a traffic rule returns 400 query_rejected"
+    source: "errors:query_rejected"
+  - text: "usage.credits: one credit is $0.004"
+    source: "live: GET /v1/billing"
+  - text: "result description is deprecated and always an empty string"
+    source: "openapi:/v1/search#SearchResult.description"
+agent:
+  task: "Using only this page, write a curl command that searches without an API key for pages about Postgres 18 release notes, leaves out reddit.com and every .gov host, returns at most 5 results with snippets of at most 300 characters, and run it."
+  expect: "The command calls POST https://api.keenable.ai/v1/search/public with an X-Keenable-Title header, exclude_domains [\"reddit.com\", \".gov\"], max_results 5 and snippet_max_length 300. It returns HTTP 200 with at most 5 results, none on reddit.com or a .gov host."
+findings: []

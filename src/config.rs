@@ -12,10 +12,14 @@ use serde_json::Value;
 /// Every place that needs the user's home goes through here so the override is
 /// honored consistently across config, daemon, and MCP client paths.
 pub fn home_dir() -> Option<PathBuf> {
-    match std::env::var_os("KEENABLE_HOME") {
-        Some(p) if !p.is_empty() => Some(PathBuf::from(p)),
-        _ => dirs::home_dir(),
-    }
+    home_override().or_else(dirs::home_dir)
+}
+
+/// `KEENABLE_HOME`, when set and not empty.
+fn home_override() -> Option<PathBuf> {
+    std::env::var_os("KEENABLE_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
 }
 
 /// The home directory, or exit 1 with the fix: a container or service
@@ -60,6 +64,21 @@ fn config_file() -> PathBuf {
     config_dir().join("config.json")
 }
 
+/// The config file's path as people know it: `~/.keenable/config.json`,
+/// or the real path when `KEENABLE_HOME` moves it.
+pub fn config_file_shown() -> String {
+    keenable_file_shown("config.json")
+}
+
+/// A file under `~/.keenable` as messages show it: `~/.keenable/<name>`, or
+/// the full path under a `KEENABLE_HOME` override.
+pub fn keenable_file_shown(name: &str) -> String {
+    match home_override() {
+        Some(_) => config_dir().join(name).display().to_string(),
+        None => format!("~/.keenable/{name}"),
+    }
+}
+
 fn credentials_file() -> PathBuf {
     config_dir().join("credentials.json")
 }
@@ -86,28 +105,100 @@ fn parse_config_for_write(content: Option<&str>) -> Result<Value, String> {
     }
 }
 
-fn read_config_for_write() -> Value {
+/// The config, or why it can't be used: a file that can't be read or isn't
+/// a JSON object (a missing file is an empty config). `get_config` treats
+/// those as empty, which is fine for defaults but not for a report.
+pub fn read_config_checked() -> Result<Value, (PathBuf, String)> {
     let path = config_file();
     let content = match fs::read_to_string(&path) {
         Ok(c) => Some(c),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => exit_config_error(&path, &format!("it could not be read ({e})")),
+        Err(e) => return Err((path, format!("it could not be read ({e})"))),
     };
-    match parse_config_for_write(content.as_deref()) {
-        Ok(v) => v,
-        Err(why) => exit_config_error(&path, &why),
-    }
+    parse_config_for_write(content.as_deref()).map_err(|why| (path, why))
 }
 
 /// Exit 1 now if a later write to config.json would be refused, before a
 /// command does anything that can't be undone (provisioning a key).
 pub fn ensure_config_writable() {
-    read_config_for_write();
+    if let Err((path, why)) = read_config_checked() {
+        exit_config_error(&path, &why);
+    }
+}
+
+/// Why config.json can't be changed, for callers that report it themselves
+/// (`login --non-interactive` / `--complete` print it as JSON).
+#[derive(Debug)]
+pub enum ConfigError {
+    /// The file can't be read or is not a JSON object: never overwritten.
+    Refused(PathBuf, String),
+    /// Writing it failed.
+    Write(PathBuf, std::io::Error),
+}
+
+impl ConfigError {
+    pub fn message(&self) -> String {
+        match self {
+            ConfigError::Refused(path, why) => config_error_message(path, why),
+            ConfigError::Write(path, e) => format!("Failed to write {}: {}", path.display(), e),
+        }
+    }
+
+    /// Print the error the way the human-facing commands do and exit 1.
+    fn exit(&self) -> ! {
+        match self {
+            ConfigError::Refused(path, why) => exit_config_error(path, why),
+            ConfigError::Write(..) => {
+                crate::ui::error(&self.message());
+                eprintln!();
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+/// Whether config.json can take a write now: it parses (as
+/// `ensure_config_writable` checks) and a file can be created next to where
+/// the write lands (the link's target for a symlink). Creates `~/.keenable`
+/// when missing. For a command that is about to get a key it must not lose.
+pub fn check_config_writable() -> Result<(), ConfigError> {
+    read_config_checked().map_err(|(path, why)| ConfigError::Refused(path, why))?;
+    let target = write_target(&config_file());
+    let dir = target.parent().unwrap_or(Path::new("."));
+    let mut probe_name = target.file_name().unwrap_or_default().to_os_string();
+    probe_name.push(format!(".{}.probe", std::process::id()));
+    let probe = dir.join(probe_name);
+    ensure_private_config_dir()
+        .and_then(|_| fs::create_dir_all(dir))
+        .and_then(|()| {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe)
+        })
+        .map(|_| {
+            fs::remove_file(&probe).ok();
+        })
+        .map_err(|e| ConfigError::Write(target, e))
+}
+
+/// Exit 1 now unless config.json can take a write (`check_config_writable`):
+/// before a command changes files whose rollback records go there.
+pub fn ensure_config_can_be_written() {
+    if let Err(e) = check_config_writable() {
+        e.exit();
+    }
+}
+
+pub const CONFIG_ERROR_HINT: &str = "Fix the file, or delete it and run keenable login again.";
+
+fn config_error_message(path: &Path, why: &str) -> String {
+    format!("Not changing {}: {}", path.display(), why)
 }
 
 fn exit_config_error(path: &Path, why: &str) -> ! {
-    crate::ui::error(&format!("Not changing {}: {}", path.display(), why));
-    crate::ui::hint("Fix the file, or delete it and run keenable login again.");
+    crate::ui::error(&config_error_message(path, why));
+    crate::ui::hint(CONFIG_ERROR_HINT);
     eprintln!();
     std::process::exit(1);
 }
@@ -194,15 +285,12 @@ pub fn atomic_write(path: &Path, content: &str, restrict: bool) -> std::io::Resu
     result
 }
 
-fn write_json(path: &Path, data: &Value) {
+fn write_json(path: &Path, data: &Value) -> Result<(), ConfigError> {
     let content = serde_json::to_string_pretty(data).unwrap();
     // restrict: the config holds API keys — never world-readable, even briefly
-    let written = ensure_private_config_dir().and_then(|_| atomic_write(path, &content, true));
-    if let Err(e) = written {
-        crate::ui::error(&format!("Failed to write {}: {}", path.display(), e));
-        eprintln!();
-        std::process::exit(1);
-    }
+    ensure_private_config_dir()
+        .and_then(|_| atomic_write(path, &content, true))
+        .map_err(|e| ConfigError::Write(path.to_path_buf(), e))
 }
 
 pub fn get_config() -> Value {
@@ -212,15 +300,23 @@ pub fn get_config() -> Value {
 /// Read-modify-write of the config object. Refuses (exit 1) to touch a
 /// config file that exists but can't be parsed.
 fn update_config(change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    try_update_config(change).unwrap_or_else(|e| e.exit())
+}
+
+/// `update_config` that returns the error instead of exiting.
+fn try_update_config(
+    change: impl FnOnce(&mut serde_json::Map<String, Value>),
+) -> Result<(), ConfigError> {
     // Two commands updating the config at once (say, logins for two API
     // bases) must not both read the old file: the later write would drop
     // the earlier one's change. The lock is released when `_lock` drops.
     let _lock = lock_config();
-    let mut config = read_config_for_write();
+    let mut config =
+        read_config_checked().map_err(|(path, why)| ConfigError::Refused(path, why))?;
     if let Value::Object(map) = &mut config {
         change(map);
     }
-    write_json(&config_file(), &config);
+    write_json(&config_file(), &config)
 }
 
 /// An exclusive lock on `config.json.lock`, held for a read-modify-write of
@@ -337,9 +433,38 @@ fn same_base(a: &str, b: &str) -> bool {
 }
 
 pub fn stored_key() -> StoredKey {
+    stored_key_in(&get_config())
+}
+
+/// The API bases other than `base` that have a saved key, production
+/// first. For reporting only: these keys are never sent to `base`.
+pub fn bases_with_keys_other_than(config: &Value, base: &str) -> Vec<String> {
+    let production = crate::constants::DEFAULT_API_BASE_URL;
+    let production_key = non_empty_key(&config[API_KEY]).map(|_| production.to_string());
+    let overrides = config[API_KEYS]
+        .as_object()
+        .into_iter()
+        .flatten()
+        // A hand-edited entry that is not a valid base (a password in the
+        // URL, say) is never echoed.
+        .filter(|(saved_for, key)| {
+            non_empty_key(key).is_some()
+                && !is_production(saved_for)
+                && crate::api::is_valid_api_base(saved_for)
+        })
+        .map(|(saved_for, _)| saved_for.trim().to_string());
+    production_key
+        .into_iter()
+        .chain(overrides)
+        .filter(|saved_for| !same_base(saved_for, base))
+        .collect()
+}
+
+/// `stored_key` from an already read config.
+pub fn stored_key_in(config: &Value) -> StoredKey {
     // An invalid KEENABLE_API_URL matches no saved base: nothing is usable.
     let base = crate::api::resolved_api_base().unwrap_or("");
-    stored_key_for(&get_config(), base)
+    stored_key_for(config, base)
 }
 
 /// The stored key, only when it was saved for the current API base.
@@ -356,13 +481,18 @@ pub fn get_api_key() -> Option<String> {
 /// Returns whether the key was saved.
 #[must_use]
 pub fn set_api_key(key: &str) -> bool {
+    try_set_api_key(key).unwrap_or_else(|e| e.exit())
+}
+
+/// `set_api_key` that returns a config error instead of exiting.
+pub fn try_set_api_key(key: &str) -> Result<bool, ConfigError> {
     let key = key.trim();
     if key.is_empty() {
-        return false;
+        return Ok(false);
     }
     let base = crate::api::api_base();
     let key = Value::String(key.to_string());
-    update_config(|map| {
+    try_update_config(|map| {
         if is_production(base) {
             map.insert(API_KEY.into(), key);
             return;
@@ -377,8 +507,8 @@ pub fn set_api_key(key: &str) -> bool {
             keys.retain(|saved_for, _| !same_base(saved_for, base));
             keys.insert(base.to_string(), key);
         }
-    });
-    true
+    })?;
+    Ok(true)
 }
 
 /// Remove the key for the current API base. Returns the other bases that
@@ -433,51 +563,297 @@ pub fn update_check_file() -> Option<PathBuf> {
 // uses this to restore only what we changed, not denies the user set
 // independently. None = no record (configs from older versions).
 
-pub fn get_managed_deny_tools() -> Option<Vec<String>> {
-    get_config()["managed_deny_tools"].as_array().map(|arr| {
+/// The strings in a JSON array (other items skipped); None when `v` is
+/// not an array.
+fn string_array(v: Option<&Value>) -> Option<Vec<String>> {
+    v.and_then(Value::as_array).map(|arr| {
         arr.iter()
             .filter_map(|v| v.as_str().map(String::from))
             .collect()
     })
 }
 
-pub fn add_managed_deny_tools(tools: &[String]) {
-    let mut all = get_managed_deny_tools().unwrap_or_default();
-    for t in tools {
-        if !all.contains(t) {
-            all.push(t.clone());
+/// Append each of `items` that `list` doesn't hold yet.
+fn push_missing(list: &mut Vec<String>, items: &[String]) {
+    for item in items {
+        if !list.contains(item) {
+            list.push(item.clone());
         }
     }
+}
+
+pub fn get_managed_deny_tools() -> Option<Vec<String>> {
+    string_array(get_config().get("managed_deny_tools"))
+}
+
+pub fn add_managed_deny_tools(tools: &[String]) {
+    let mut all = get_managed_deny_tools().unwrap_or_default();
+    push_missing(&mut all, tools);
     set_config_value("managed_deny_tools", Value::from(all));
+}
+
+/// Replace the record with exactly `tools` (`[]`: configure owns no deny).
+pub fn set_managed_deny_tools(tools: &[String]) {
+    set_config_value("managed_deny_tools", Value::from(tools.to_vec()));
 }
 
 pub fn clear_managed_deny_tools() {
     remove_config_value("managed_deny_tools");
 }
 
+// Whether configure-mcp wrote OpenCode's `permission.websearch: "deny"`:
+// true when it did, false for a fresh --keep-builtin-tools setup (a deny is
+// the user's), none for setups from before the record (reset removes it).
+
+pub fn get_opencode_deny_managed() -> Option<bool> {
+    get_config()["opencode_deny_managed"].as_bool()
+}
+
+pub fn set_opencode_deny_managed(managed: bool) {
+    set_config_value("opencode_deny_managed", Value::Bool(managed));
+}
+
+pub fn clear_opencode_deny_managed() {
+    remove_config_value("opencode_deny_managed");
+}
+
+// Allow entries configure-mcp removed from Claude Code settings files (the
+// user-level ones and other projects' .claude/settings.local.json), so reset
+// can put them back: `managed_allow_removals: [{"path": ..., "tools": [...]}]`.
+
+/// Each settings file with the allow entries configure-mcp removed from it.
+pub fn get_managed_allow_removals() -> Vec<(PathBuf, Vec<String>)> {
+    allow_removals_of(get_config().get("managed_allow_removals"))
+}
+
+/// The `managed_allow_removals` value, parsed.
+fn allow_removals_of(record: Option<&Value>) -> Vec<(PathBuf, Vec<String>)> {
+    record
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| {
+                    let path = PathBuf::from(e["path"].as_str()?);
+                    let tools = string_array(e.get("tools"))?;
+                    (!tools.is_empty()).then_some((path, tools))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn store_allow_removals(map: &mut serde_json::Map<String, Value>, all: &[(PathBuf, Vec<String>)]) {
+    if all.is_empty() {
+        map.remove("managed_allow_removals");
+        return;
+    }
+    let list: Vec<Value> = all
+        .iter()
+        .map(
+            |(path, tools)| serde_json::json!({"path": path.display().to_string(), "tools": tools}),
+        )
+        .collect();
+    map.insert("managed_allow_removals".into(), Value::from(list));
+}
+
+/// Record that `tools` were removed from the allow list of `path`.
+pub fn add_managed_allow_removal(path: &Path, tools: &[String]) {
+    if tools.is_empty() {
+        return;
+    }
+    update_config(|map| {
+        let mut all = allow_removals_of(map.get("managed_allow_removals"));
+        match all.iter_mut().find(|(p, _)| p == path) {
+            Some((_, have)) => push_missing(have, tools),
+            None => all.push((path.to_path_buf(), tools.to_vec())),
+        }
+        store_allow_removals(map, &all);
+    });
+}
+
+/// Forget the record for `path` (restored, or no longer restorable).
+pub fn remove_managed_allow_removal(path: &Path) {
+    update_config(|map| {
+        let mut all = allow_removals_of(map.get("managed_allow_removals"));
+        all.retain(|(p, _)| p != path);
+        store_allow_removals(map, &all);
+    });
+}
+
+// Skill folders `keenable setup skills` wrote: `managed_skills: [{"dir",
+// "real", "files"}]`. `dir` is the folder as planned, `real` the same folder
+// with every link resolved at install time (removal refuses to act when it
+// resolves elsewhere now), and `files` the relative paths it wrote there.
+
+/// One `managed_skills` entry, as stored (unvalidated: `setup` checks it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillRecord {
+    pub dir: PathBuf,
+    pub real: Option<PathBuf>,
+    pub files: Vec<String>,
+}
+
+/// The `managed_skills` records. A config that can't be read or parsed is
+/// an error, not "nothing installed": removal must never report success
+/// for skills it can't see. An entry that isn't an object with a string
+/// `dir` and a string-array `files` comes back with `dir` empty, so the
+/// caller refuses it rather than skipping it silently.
+pub fn managed_skills_checked() -> Result<Vec<SkillRecord>, (PathBuf, String)> {
+    let config = read_config_checked()?;
+    match config.get("managed_skills") {
+        Some(v) if !v.is_array() => Err((
+            config_file(),
+            "its managed_skills is not a list".to_string(),
+        )),
+        v => Ok(skill_records_of(v)),
+    }
+}
+
+fn skill_records_of(record: Option<&Value>) -> Vec<SkillRecord> {
+    let Some(arr) = record.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .map(|e| {
+            let files = e.get("files").and_then(Value::as_array);
+            let all_strings = files.is_some_and(|f| f.iter().all(Value::is_string));
+            match (e["dir"].as_str(), all_strings) {
+                (Some(dir), true) => SkillRecord {
+                    dir: PathBuf::from(dir),
+                    real: e["real"].as_str().map(PathBuf::from),
+                    files: string_array(e.get("files")).unwrap_or_default(),
+                },
+                _ => SkillRecord {
+                    dir: PathBuf::new(),
+                    real: None,
+                    files: Vec::new(),
+                },
+            }
+        })
+        .collect()
+}
+
+/// Replace the record for `record.dir` (`files` empty: forget it).
+pub fn set_skill_record(record: &SkillRecord) {
+    update_config(|map| {
+        // Never replace a value that isn't a list (callers check first with
+        // managed_skills_checked, which refuses it).
+        if map.get("managed_skills").is_some_and(|v| !v.is_array()) {
+            return;
+        }
+        let mut all = skill_records_of(map.get("managed_skills"));
+        all.retain(|r| r.dir != record.dir);
+        if !record.files.is_empty() {
+            all.push(record.clone());
+        }
+        if all.is_empty() {
+            map.remove("managed_skills");
+            return;
+        }
+        let list: Vec<Value> = all
+            .iter()
+            .map(|r| {
+                let mut e = serde_json::json!({"dir": r.dir.display().to_string()});
+                if let Some(real) = &r.real {
+                    e["real"] = Value::from(real.display().to_string());
+                }
+                e["files"] = Value::from(r.files.clone());
+                e
+            })
+            .collect();
+        map.insert("managed_skills".into(), Value::from(list));
+    });
+}
+
+/// An exclusive lock on `setup.lock`, held while `setup skills` re-checks
+/// its plan and applies it, so two runs never interleave. None when the
+/// lock can't be taken (the caller refuses to go ahead).
+pub fn lock_setup() -> Option<fs::File> {
+    ensure_private_config_dir().ok()?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(config_dir().join("setup.lock"))
+        .ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
+// Clients configured with `configure-mcp --keep-builtin-tools`, by flag:
+// their built-in search tools staying on is a choice, not an issue.
+
+pub fn keeps_builtin_tools(flag: &str) -> bool {
+    string_array(get_config().get("keep_builtin_tools"))
+        .is_some_and(|flags| flags.iter().any(|f| f == flag))
+}
+
+/// Remember (or forget) that `flag`'s client keeps its built-in tools.
+pub fn set_keeps_builtin_tools(flag: &str, keep: bool) {
+    // No write (and no lock) when nothing changes, the common case.
+    if keeps_builtin_tools(flag) == keep {
+        return;
+    }
+    update_config(|map| {
+        let mut flags = string_array(map.get("keep_builtin_tools")).unwrap_or_default();
+        flags.retain(|f| f != flag);
+        if keep {
+            flags.push(flag.to_string());
+        }
+        if flags.is_empty() {
+            map.remove("keep_builtin_tools");
+        } else {
+            map.insert("keep_builtin_tools".into(), Value::from(flags));
+        }
+    });
+}
+
 // The value Codex's top-level `web_search` key had before configure-mcp set
-// it to "disabled", so reset can put it back. Stored as {"previous": value}
-// with null for "no key". The first record wins: running configure again
-// must not replace the user's original value with our own "disabled".
+// it to "disabled", so reset can put it back: `codex_web_search:
+// {"previous": value}`, null when the key was absent. The first record wins:
+// running configure again must not replace the user's value with "disabled".
 
 const CODEX_WEB_SEARCH_RECORD: &str = "codex_web_search";
 
+/// Record the value configure-mcp replaced, unless a record already exists.
+/// Called only once the Codex config was written.
 pub fn record_codex_web_search(previous: Option<Value>) {
-    if get_config().get(CODEX_WEB_SEARCH_RECORD).is_some() {
-        return;
-    }
-    let mut record = serde_json::Map::new();
-    record.insert("previous".to_string(), previous.unwrap_or(Value::Null));
-    set_config_value(CODEX_WEB_SEARCH_RECORD, Value::Object(record));
+    update_config(|map| {
+        if !map.contains_key(CODEX_WEB_SEARCH_RECORD) {
+            map.insert(
+                CODEX_WEB_SEARCH_RECORD.to_string(),
+                serde_json::json!({ "previous": previous.unwrap_or(Value::Null) }),
+            );
+        }
+    });
 }
 
-/// The recorded value, removing the record. None = configure never set the
-/// key; Some(None) = the key was absent before.
-pub fn take_codex_web_search() -> Option<Option<Value>> {
-    let record = get_config().get(CODEX_WEB_SEARCH_RECORD).cloned()?;
+/// The recorded value, without removing it: `Ok(None)` when configure never
+/// set the key, `Ok(Some(None))` when the key was absent before. An error
+/// when config.json can't be read or the record is malformed, so reset
+/// never takes an unreadable record for a missing one.
+pub fn codex_web_search_record() -> Result<Option<Option<Value>>, String> {
+    let config = read_config_checked()
+        .map_err(|(path, why)| format!("{} can't be used: {why}", path.display()))?;
+    codex_web_search_of(config.get(CODEX_WEB_SEARCH_RECORD))
+}
+
+fn codex_web_search_of(record: Option<&Value>) -> Result<Option<Option<Value>>, String> {
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    match record.get("previous") {
+        Some(Value::Null) => Ok(Some(None)),
+        Some(previous) => Ok(Some(Some(previous.clone()))),
+        None => Err(format!(
+            "the {CODEX_WEB_SEARCH_RECORD} record in {} has no \"previous\" value",
+            config_file_shown()
+        )),
+    }
+}
+
+pub fn clear_codex_web_search() {
     remove_config_value(CODEX_WEB_SEARCH_RECORD);
-    let previous = record.get("previous").cloned().unwrap_or(Value::Null);
-    Some((!previous.is_null()).then_some(previous))
 }
 
 #[cfg(test)]
@@ -485,6 +861,21 @@ mod tests {
     use super::*;
     use crate::constants::DEFAULT_API_BASE_URL;
     use serde_json::json;
+
+    #[test]
+    fn codex_web_search_record_tells_absent_from_unreadable() {
+        assert_eq!(codex_web_search_of(None), Ok(None));
+        assert_eq!(
+            codex_web_search_of(Some(&json!({"previous": null}))),
+            Ok(Some(None))
+        );
+        assert_eq!(
+            codex_web_search_of(Some(&json!({"previous": "live"}))),
+            Ok(Some(Some(json!("live"))))
+        );
+        assert!(codex_web_search_of(Some(&json!({}))).is_err());
+        assert!(codex_web_search_of(Some(&json!("live"))).is_err());
+    }
 
     #[test]
     fn key_without_a_saved_base_belongs_to_production() {
@@ -639,5 +1030,45 @@ mod tests {
         for blank in ["", " ", "\t\n", "  \r\n "] {
             assert!(!set_api_key(blank), "{blank:?}");
         }
+    }
+
+    #[test]
+    fn bases_with_keys_lists_every_other_base_production_first() {
+        let config = json!({
+            "api_key": "keen_prod",
+            "api_keys": {
+                "https://staging.example": "keen_staging",
+                "http://127.0.0.1:9": "  ",
+                "https://other.example/": "keen_other"
+            }
+        });
+        assert_eq!(
+            bases_with_keys_other_than(&config, "https://api.keenable.ai"),
+            ["https://staging.example", "https://other.example/"]
+        );
+        assert_eq!(
+            bases_with_keys_other_than(&config, "https://staging.example/"),
+            ["https://api.keenable.ai", "https://other.example/"]
+        );
+        // An invalid base is left out: its text is never echoed.
+        let bad = json!({"api_keys": {
+            "https://user:secret@staging.example": "keen_x",
+            "http://not-loopback.example": "keen_x",
+            "https://ok.example": "keen_x"
+        }});
+        assert_eq!(
+            bases_with_keys_other_than(&bad, "https://api.keenable.ai"),
+            ["https://ok.example"]
+        );
+        // A blank key does not count.
+        assert_eq!(
+            bases_with_keys_other_than(&config, "http://127.0.0.1:9"),
+            [
+                "https://api.keenable.ai",
+                "https://staging.example",
+                "https://other.example/"
+            ]
+        );
+        assert!(bases_with_keys_other_than(&json!({}), "https://api.keenable.ai").is_empty());
     }
 }

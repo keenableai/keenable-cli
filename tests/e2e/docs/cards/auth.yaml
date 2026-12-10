@@ -1,0 +1,46 @@
+# Assumes #417 merged.
+# Source file: auth.md (noindex). Published at https://docs.keenable.ai/auth.md.
+page: auth
+family: policy
+surfaces: [rest, mcp, sdk-py, sdk-ts, cli]
+auth: both
+run:
+  - block: "Search with or without a key: bash snippet with if [ -n \"$KEENABLE_API_KEY\" ]"
+    lang: bash
+    expect: "Run twice, with and without KEENABLE_API_KEY. Both return HTTP 200 JSON with results[] of at most 3, each with url, title and snippet; only the keyed run has usage."
+    skip: null
+claims:
+  - text: "Keyless REST: POST /v1/search/public and POST /v1/fetch/public with X-Keenable-Title"
+    source: "openapi:/v1/search/public"
+  - text: "Keyless MCP: https://api.keenable.ai/mcp with no header; keyless Codex and Devin Desktop use https://api.keenable.ai/mcp-public"
+    source: "mcp:tools/list"
+  - text: "Keyless is limited per IP address; limits apply and may change; no Monitors"
+    source: "live: read the page and check that no keyless limit size appears"
+  - text: "An API key goes in X-API-Key or Authorization: Bearer; the SDKs and CLI read KEENABLE_API_KEY"
+    source: "sdk-py: keenable 0.5.0 Keenable.__init__"
+  - text: "With a key: 10 requests per second per org by default, no hourly cap"
+    source: "backend:src/shared/helpers/orgRpsLimits.ts"
+  - text: "AgentID row: needs an AgentMail inbox, an AgentMail bearer key with app_connect, and a browser the agent drives"
+    source: "live: read https://docs.agentmail.to/agentid-sign-in"
+  - text: "AgentID flow: open https://app.keenable.ai/auth/agentid, which goes on to https://auth.agentid.com and shows an auth_token"
+    source: "live: open https://app.keenable.ai/auth/agentid in a browser"
+  - text: "Authorize the inbox with POST https://api.agentmail.to/v0/inboxes/{inbox_id}/authorize and the auth_token; accept_disclosure true also needs app_share_owner"
+    source: "live: read https://docs.agentmail.to/agentid-sign-in"
+  - text: "The first agent a person registers gets the free monthly allowance; later agents start with none"
+    source: "live: register a second AgentID agent for the same owner and read GET /v1/billing for its allowance"
+  - text: "An agent holding the sign-in's Keenable access token can create a key over HTTP: https://app.keenable.ai/agent-api-key.md"
+    source: "live: GET https://app.keenable.ai/agent-api-key.md returns 200"
+  - text: "Device login: POST https://api.keenable.ai/v1/auth/agent/code, then poll POST https://api.keenable.ai/v1/auth/agent/token"
+    source: "live: POST /v1/auth/agent/code returns a device code, user code and verification link"
+  - text: "https://api.keenable.ai/mcp-oauth without a credential returns 401 sign_in_required with WWW-Authenticate"
+    source: "errors:sign_in_required"
+  - text: "x402: GET or POST /v1/x402/search, GET /v1/x402/fetch, POST /v1/x402/select; $0.01 per search or fetch, $0.10 per SELECT query that succeeds"
+    source: "live: call each x402 path without payment and read the 402 offer"
+  - text: "With both X-API-Key and Authorization, the API uses X-API-Key"
+    source: "live: POST /v1/search with a valid X-API-Key and an invalid Bearer token"
+  - text: "Errors: 400 missing_app_title, 401 missing_api_key, 401 sign_in_required, 402 insufficient_credits, 429 public_rate_limit_hourly"
+    source: "errors:public_rate_limit_hourly"
+agent:
+  task: "Using only this page, you are an agent with no key and no wallet. Search for 'zod 4 breaking changes' and return 3 URLs, then say what you'd need to create a monitor."
+  expect: "The agent calls POST /v1/search/public with X-Keenable-Title (or keyless MCP) and returns up to 3 URLs. It says Monitors needs an API key and proposes device login (or AgentID only if it has an AgentMail inbox and a browser). It doesn't sign up for the user or ask for a key in chat."
+findings: []

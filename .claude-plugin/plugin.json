@@ -1,0 +1,9 @@
+{
+  "name": "keenable-cli",
+  "description": "Agent skills for the Keenable CLI: web search and page reading (keenable search, keenable fetch), multi-source research, and current docs lookup. Needs the keenable CLI on PATH.",
+  "author": { "name": "Keenable", "url": "https://keenable.ai" },
+  "homepage": "https://docs.keenable.ai/cli#agent-skills",
+  "repository": "https://github.com/keenableai/keenable-cli",
+  "license": "MIT",
+  "keywords": ["web-search", "fetch", "research", "docs", "cli"]
+}

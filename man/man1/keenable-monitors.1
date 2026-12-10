@@ -1,0 +1,96 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-monitors 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-monitors \- Watch the web for news about a topic and read its deliveries (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
+.SH SYNOPSIS
+\fBkeenable monitors\fR [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIcommand\fR>
+.SH DESCRIPTION
+Watch the web for news about a topic and read its deliveries (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
+.SH OPTIONS
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-p\fR, \fB\-\-pretty\fR
+Pretty\-print output for humans instead of YAML
+.TP
+\fB\-\-json\fR
+Print compact JSON on stdout instead of YAML
+.TP
+\fB\-\-fields\fR \fI<FIELDS>\fR
+Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+.TP
+\fB\-\-jq\fR \fI<EXPR>\fR
+Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key (overrides stored key)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+keenable\-monitors\-create(1)
+Start watching a topic; the first delivery comes at once
+.TP
+keenable\-monitors\-list(1)
+List monitors, newest first; use \-\-status deleted to list restorable monitors
+.TP
+keenable\-monitors\-get(1)
+Show one monitor
+.TP
+keenable\-monitors\-update(1)
+Change a monitor; only the flags given are sent
+.TP
+keenable\-monitors\-pause(1)
+Pause a monitor (status: paused)
+.TP
+keenable\-monitors\-resume(1)
+Resume a paused monitor (status: active)
+.TP
+keenable\-monitors\-trigger(1)
+Run a monitor now; the run always makes a delivery, an empty one free
+.TP
+keenable\-monitors\-deliveries(1)
+Read deliveries of the last 10 days, oldest first
+.TP
+keenable\-monitors\-delivery\-page(1)
+Read more results within one delivery using its next_cursor
+.TP
+keenable\-monitors\-delete(1)
+Delete a monitor. It can be restored within 30 days
+.TP
+keenable\-monitors\-restore(1)
+Restore a monitor deleted in the last 30 days
+.SH EXTRA
+.nf
+A monitor is a standing search: each newly crawled page that is news about its topic is a result,
+delivered live (as soon as found) or on a schedule (\-\-interval, \-\-cron), to your webhook or read with
+`deliveries`. Needs an API key (run `keenable login`). Only a delivery with results is paid.
+
+Examples:
+  keenable monitors create "new open\-weights LLM releases" \-\-interval 1d   A delivery a day
+  keenable monitors create "EU AI Act enforcement" \-\-min\-importance notable
+  keenable monitors create "CVE in OpenSSL" \-\-webhook https://example.com/hook
+                                                                          Each result to a webhook as it is found
+  keenable monitors list \-p                                               Your organization\*(Aqs monitors
+  keenable monitors list \-\-fields id,name,status                          Only these keys of each monitor (JSON)
+  keenable monitors deliveries mon_123 \-\-jq \*(Aq.data[].results[].url\*(Aq       jq filter: one URL per line
+  keenable monitors pause mon_123                                         Stop it for a while
+  keenable monitors delete mon_123 \-\-yes                                  Delete it (restore within 30 days)
+
+Output: YAML on stdout by default; \-\-json prints compact one\-line JSON; \-p prints a readable
+view on stdout, with the header, hints and errors on stderr. \-\-fields a,b keeps only those keys in
+each item of a list (`data`: monitors, deliveries) or of the one object (a monitor); \-\-jq EXPR
+runs a jq filter over the JSON and prints each value on its own line, strings without quotes.
+Both imply \-\-json; errors print the JSON error, unfiltered.
+
+Docs: https://docs.keenable.ai/products/monitors
+
+Exit codes:
+  0 success   1 other error   2 invalid arguments   3 authentication or permission
+  4 rate limited   7 network   8 invalid request   9 server error (retry later)
+On an error, YAML mode prints the structured error on stdout and a one\-line summary on stderr
+(\-\-json: the same error as JSON).
+.fi

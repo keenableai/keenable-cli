@@ -48,6 +48,65 @@ def test_unknown_key_is_usage_error(kn_offline):
         assert "default_search_mode" in res.err
 
 
+@pytest.mark.offline
+def test_skip_setup_confirmation_is_shown_and_can_be_unset(kn_offline):
+    """ "Proceed and don't ask again" stores a boolean; `config` shows it and
+    `config unset` turns the configure-mcp question back on."""
+    import json
+    from pathlib import Path
+
+    cfg = Path(kn_offline.home) / ".keenable" / "config.json"
+    cfg.write_text(json.dumps({"skip_setup_confirmation": True}))
+
+    res = kn_offline("config", key=False)
+    assert res.code == 0, res.err
+    assert "skip_setup_confirmation = true" in res.err
+
+    res = kn_offline("config", "get", "skip_setup_confirmation", key=False)
+    assert res.code == 0 and res.out.strip() == "true"
+
+    res = kn_offline("config", "unset", "skip_setup_confirmation", key=False)
+    assert res.code == 0, res.err
+    assert "skip_setup_confirmation" not in json.loads(cfg.read_text())
+
+    res = kn_offline("config", "set", "skip_setup_confirmation", "false", key=False)
+    assert res.code == 0, res.err
+    assert json.loads(cfg.read_text())["skip_setup_confirmation"] is False
+
+    res = kn_offline("config", "set", "skip_setup_confirmation", "yes", key=False)
+    assert res.code == 2
+    assert "Allowed: true, false" in res.err
+
+
+# A closed local port: the search fails after the mode is chosen, so only
+# stderr matters and no key or network is needed. No proxy, so nothing
+# leaves the machine.
+CLOSED_API = {
+    "KEENABLE_API_URL": "http://127.0.0.1:9",
+    **{v: None for v in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+                         "ALL_PROXY", "all_proxy")},
+    "NO_PROXY": "127.0.0.1,localhost",
+    "no_proxy": "127.0.0.1,localhost",
+}
+
+
+@pytest.mark.offline
+def test_forced_mode_that_drops_a_different_flag_warns(kn_offline):
+    assert kn_offline("config", "set", "forced_search_mode", "pro", key=False).code == 0
+    res = kn_offline("search", "x", "--mode", "realtime", key=False, env=CLOSED_API)
+    assert ("warning: --mode realtime ignored: forced_search_mode is pro "
+            "(keenable config unset forced_search_mode)") in res.err
+    assert "ignored" not in res.out
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("flags", [["--mode", "pro"], []])
+def test_forced_mode_matching_or_without_a_flag_does_not_warn(kn_offline, flags):
+    assert kn_offline("config", "set", "forced_search_mode", "pro", key=False).code == 0
+    res = kn_offline("search", "x", *flags, key=False, env=CLOSED_API)
+    assert "ignored" not in res.err
+
+
 def test_forced_mode_overrides_flag(kn_fresh):
     assert kn_fresh("config", "set", "forced_search_mode", "realtime", key=False).code == 0
     res = kn_fresh("search", "x", "--mode", "pro")
