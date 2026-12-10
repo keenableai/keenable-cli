@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-09
+
 - **Breaking:** `keenable monitors` now calls Live Monitors v2 (`/v2/monitors`).
   Commands: `create`, `list`, `get`, `update`, `pause`, `resume`, `trigger`,
   `deliveries` (the deliveries and their `results`, `--after` to read on),
@@ -21,6 +23,21 @@ that heading into the version number.
   or `--cron` with `--timezone`, `--webhook` with `--event` and
   `--webhook-header "Name: value"`, `--metadata`, `--idempotency-key`;
   `--every`, `--once`, `--include-domain` and `--text` are gone.
+- Bodyless monitor trigger and restore requests send an explicit zero content length.
+- `keenable monitors create` and `update` take `--live` (`"schedule": "live"`: each result
+  as soon as it is found). Without a schedule flag, `create` gets the API's default, a
+  delivery every 10 minutes. `update --no-schedule` sends `"live"` too, with a deprecation
+  warning: use `--live`.
+- `keenable monitors create` and `update` take `--snippet-max-length` (180 to 10000, or
+  `default`).
+- Error objects (YAML and `--json`) of `search`, `fetch`, `monitors` and the agent
+  login steps end with `status`, the HTTP status code of the failed request. A network
+  error has no `status`. New keys go after the existing ones, so scripts that read the
+  other keys are unaffected.
+- **Breaking:** an error response whose body names no error, such as a proxy's or
+  gateway's HTML page, now reads `Request failed (HTTP 502 Bad Gateway)` instead of
+  `Request failed` in `error`. A script that matched the exact text should check the
+  exit code (9 for a server error) or the new `status` instead.
 
 ## 0.12.0 - 2026-11-30
 

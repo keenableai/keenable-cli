@@ -1187,7 +1187,15 @@ mod tests {
         );
         let v = limited.to_machine_value_with_hint(false, Some("Later".into()));
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
-        assert_eq!(keys.last().map(|k| k.as_str()), Some("billing_url"), "{v}");
+        assert_eq!(
+            keys.iter()
+                .rev()
+                .take(2)
+                .map(|k| k.as_str())
+                .collect::<Vec<_>>(),
+            ["status", "billing_url"],
+            "{v}"
+        );
         assert_eq!(v["hint"], "Later");
     }
 

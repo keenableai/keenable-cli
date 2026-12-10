@@ -255,9 +255,19 @@ mod tests {
     }
 
     #[test]
-    fn no_script_offers_the_hidden_live_flag() {
+    fn no_script_offers_the_hidden_live_flag_of_fetch() {
+        // `monitors create` / `update` have a visible --live of their own, so
+        // the scripts are generated from `fetch` alone.
+        let cli = crate::Cli::command();
+        let fetch = cli
+            .find_subcommand("fetch")
+            .expect("fetch subcommand")
+            .clone();
+        let mut tree = visible_only(&Command::new(BIN).subcommand(fetch));
         for shell in Shell::value_variants() {
-            let out = script(*shell);
+            let mut raw = Vec::new();
+            clap_complete::generate(*shell, &mut tree, BIN, &mut raw);
+            let out = String::from_utf8_lossy(&raw);
             // fish spells long flags `-l live`, the others `--live`.
             assert!(
                 !out.contains("--live") && !out.contains("-l live"),

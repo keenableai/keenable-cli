@@ -253,6 +253,8 @@ async fn send(call: &Call, key: &str) -> Result<Value, Box<ApiError>> {
         .query(&call.query);
     if let Some(body) = &call.body {
         req = req.json(body);
+    } else if call.method == Method::POST {
+        req = req.header(reqwest::header::CONTENT_LENGTH, 0);
     }
     if let Some(k) = &call.idempotency_key {
         req = req.header("Idempotency-Key", k);

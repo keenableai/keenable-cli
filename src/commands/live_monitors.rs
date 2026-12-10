@@ -28,6 +28,20 @@ const EVENTS: [&str; 7] = [
     "monitor.resumed",
 ];
 
+/// `--snippet-max-length`: a number from 180 to 10000, or `default` for
+/// `null` (the snippet step's own length).
+fn parse_snippet_max_length(raw: &str) -> Result<Value, String> {
+    if raw.trim().eq_ignore_ascii_case("default") {
+        return Ok(Value::Null);
+    }
+    match raw.trim().parse::<u64>() {
+        Ok(n) if (180..=10_000).contains(&n) => Ok(json!(n)),
+        _ => Err(format!(
+            "expected a whole number from 180 to 10000, or `default`, got {raw:?}"
+        )),
+    }
+}
+
 /// `--max-results`: a number from 1, or `unlimited` for `null` (no limit).
 fn parse_max_results(raw: &str) -> Result<Value, String> {
     if raw.trim().eq_ignore_ascii_case("unlimited") {
@@ -49,8 +63,11 @@ fn header_pair(raw: &str, delimiter: char) -> Option<(&str, &str)> {
 }
 
 #[derive(Args, Default)]
-#[command(group(ArgGroup::new("schedule_kind").args(["interval", "cron"])))]
+#[command(group(ArgGroup::new("schedule_kind").args(["interval", "cron", "live"])))]
 struct Fields {
+    /// Deliver each result as soon as it is found (schedule: "live")
+    #[arg(long)]
+    live: bool,
     /// Display name (default: the query)
     #[arg(long)]
     name: Option<String>,
@@ -66,7 +83,10 @@ struct Fields {
     /// The most results one delivery carries: a number from 1, or `unlimited` (server default 10)
     #[arg(long, value_name = "N|unlimited", value_parser = parse_max_results)]
     max_results: Option<Value>,
-    /// Group repeated reports of the same story (true or false)
+    /// The longest snippet of a result, in characters: 180 to 10000, or `default` (server default)
+    #[arg(long, value_name = "N|default", value_parser = parse_snippet_max_length)]
+    snippet_max_length: Option<Value>,
+    /// Group repeated reports of the same news item (true or false)
     #[arg(long, action = clap::ArgAction::Set)]
     deduplicate: Option<bool>,
     /// Deliver only results of this importance or higher (default regular)
@@ -107,24 +127,26 @@ struct Fields {
 }
 
 impl Fields {
-    /// The request body; `search` is sent whole, and only with a query.
+    /// Build the request from supplied fields, including individual search settings.
     fn body(self, query: Option<String>) -> Value {
         let mut body = Map::new();
         if let Some(name) = self.name {
             body.insert("name".into(), json!(name));
         }
+        let mut search = Map::new();
         if let Some(query) = query {
-            let mut search = Map::new();
             search.insert("query".into(), json!(query));
-            if let Some(objective) = self.objective {
-                search.insert("objective".into(), json!(objective));
-            }
-            if !self.exclude_domains.is_empty() {
-                search.insert("exclude_domains".into(), json!(self.exclude_domains));
-            }
-            if let Some(moderation) = self.moderation {
-                search.insert("moderation".into(), json!(moderation));
-            }
+        }
+        if let Some(objective) = self.objective {
+            search.insert("objective".into(), json!(objective));
+        }
+        if !self.exclude_domains.is_empty() {
+            search.insert("exclude_domains".into(), json!(self.exclude_domains));
+        }
+        if let Some(moderation) = self.moderation {
+            search.insert("moderation".into(), json!(moderation));
+        }
+        if !search.is_empty() {
             body.insert("search".into(), Value::Object(search));
         }
         if let Some(enabled) = self.deduplicate {
@@ -133,6 +155,9 @@ impl Fields {
         if let Some(max) = self.max_results {
             body.insert("max_results".into(), max);
         }
+        if let Some(length) = self.snippet_max_length {
+            body.insert("snippet_max_length".into(), length);
+        }
         if let Some(level) = self.min_importance {
             body.insert("min_importance".into(), json!(level));
         }
@@ -140,7 +165,9 @@ impl Fields {
             let meta: BTreeMap<_, _> = self.metadata.into_iter().collect();
             body.insert("metadata".into(), json!(meta));
         }
-        if let Some(interval) = self.interval {
+        if self.live {
+            body.insert("schedule".into(), json!("live"));
+        } else if let Some(interval) = self.interval {
             body.insert("schedule".into(), json!({"interval": interval}));
         } else if let Some(cron) = self.cron {
             let mut schedule = json!({"cron": cron});
@@ -199,7 +226,7 @@ enum Action {
     /// Start watching a topic; the first delivery comes at once
     #[command(
         group(ArgGroup::new("topic").required(true).args(["query", "positional_query"])),
-        after_help = "Without --interval or --cron the monitor is live: each result is delivered as soon as it is found.\nWith a schedule, a delivery comes at every scheduled time, also an empty one (free). Only a\ndelivery with results is paid. --webhook prints webhook.secret once: store it to check signatures.\n\nExamples:\n  keenable monitors create \"EU AI Act enforcement\"                         Live; read with `deliveries`\n  keenable monitors create \"chip plant openings\" --min-importance notable --max-results 5\n  keenable monitors create \"Series A rounds in robotics\" --objective 'Only rounds over $10M'\n  keenable monitors create \"CVE in OpenSSL\" --interval 6h                  A delivery every 6 hours\n  keenable monitors create \"rate decisions\" --cron \"0 8 * * 1-5\" --timezone Europe/London\n  keenable monitors create \"OpenSSL CVEs\" --webhook https://example.com/hook --webhook-header \"Authorization: Bearer $TOKEN\"\n  keenable monitors create \"LLM releases\" --idempotency-key llm-1 -p   Safe to retry; readable output\n\nNext: keenable monitors deliveries <ID>"
+        after_help = "Without --interval, --cron or --live, a delivery comes every 10 minutes. --live delivers each\nresult as soon as it is found. On a schedule, a delivery comes at every scheduled time, also an\nempty one (free). Only a delivery with results is paid. --webhook prints webhook.secret once:\nstore it to check signatures.\n\nExamples:\n  keenable monitors create \"EU AI Act enforcement\"                         A delivery every 10 minutes\n  keenable monitors create \"OpenSSL CVEs\" --live                           Each result as soon as found\n  keenable monitors create \"chip plant openings\" --min-importance notable --max-results 5\n  keenable monitors create \"Series A rounds in robotics\" --objective 'Only rounds over $10M'\n  keenable monitors create \"CVE in OpenSSL\" --interval 6h                  A delivery every 6 hours\n  keenable monitors create \"rate decisions\" --cron \"0 8 * * 1-5\" --timezone Europe/London\n  keenable monitors create \"OpenSSL CVEs\" --webhook https://example.com/hook --webhook-header \"Authorization: Bearer $TOKEN\"\n  keenable monitors create \"LLM releases\" --idempotency-key llm-1 -p   Safe to retry; readable output\n\nNext: keenable monitors deliveries <ID>"
     )]
     Create {
         /// What to watch, in plain words (search.query)
@@ -245,10 +272,10 @@ enum Action {
         override_usage = "keenable monitors update <ID> <OPTIONS>...",
         group(ArgGroup::new("change").required(true).multiple(true).args([
             "query", "name", "objective", "exclude_domains", "moderation", "max_results",
-            "min_importance", "deduplicate", "metadata", "interval", "cron", "webhook", "no_schedule", "no_webhook",
+            "snippet_max_length", "min_importance", "deduplicate", "metadata", "interval", "cron", "live", "webhook",
+            "no_schedule", "no_webhook",
         ])),
-        group(ArgGroup::new("search_fields").multiple(true).args(["objective", "exclude_domains", "moderation"]).requires("query")),
-        after_help = "Pass --query with --objective, --exclude-domain or --moderation. Omitted search settings are kept. The same holds for the webhook: --event and\n--webhook-header need --webhook. A new webhook prints its secret once.\n\nExamples:\n  keenable monitors update mon_123 --interval 1d                     A delivery a day\n  keenable monitors update mon_123 --no-schedule                     Live again\n  keenable monitors update mon_123 --max-results unlimited           Every result found\n  keenable monitors update mon_123 --query \"OpenSSL CVEs\" --objective \"Only critical ones\"\n  keenable monitors update mon_123 --no-webhook                      Read with `deliveries` instead"
+        after_help = "Each search setting can change on its own. Omitted settings are kept. For webhooks, --event and\n--webhook-header need --webhook. A new webhook prints its secret once.\n\nExamples:\n  keenable monitors update mon_123 --interval 1d                     A delivery a day\n  keenable monitors update mon_123 --live                            Each result as soon as found\n  keenable monitors update mon_123 --max-results unlimited           Every result found\n  keenable monitors update mon_123 --query \"OpenSSL CVEs\" --objective \"Only critical ones\"\n  keenable monitors update mon_123 --no-webhook                      Read with `deliveries` instead"
     )]
     Update {
         id: String,
@@ -257,8 +284,8 @@ enum Action {
         query: Option<String>,
         #[command(flatten)]
         fields: Fields,
-        /// Remove the schedule: deliver each result as soon as found (schedule: null)
-        #[arg(long, conflicts_with = "schedule_kind")]
+        /// Deprecated: the same as --live
+        #[arg(long, hide = true, conflicts_with = "schedule_kind")]
         no_schedule: bool,
         /// Remove the webhook and its secret (webhook: null)
         #[arg(long, conflicts_with_all=["webhook","webhook_headers","webhook_header_env","events"])]
@@ -279,7 +306,7 @@ enum Action {
     Trigger { id: String },
     /// Read deliveries of the last 10 days, oldest first
     #[command(
-        after_help = "Each delivery has its results, most important first. Pass the last delivery's id as --after to\nread on.\n\nExamples:\n  keenable monitors deliveries mon_123                         YAML (for agents)\n  keenable monitors deliveries mon_123 -p                      Readable output\n  keenable monitors deliveries mon_123 --after 42 --json       The ones after delivery 42\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'   One URL per line"
+        after_help = "Each delivery has its results, most important first. Pass the last delivery's id as --after to\nread on.\n\nExamples:\n  keenable monitors deliveries mon_123                         YAML (for agents)\n  keenable monitors deliveries mon_123 -p                      Readable output\n  keenable monitors deliveries mon_123 --after dlv_42 --json   The ones after delivery dlv_42\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'   One URL per line"
     )]
     Deliveries {
         id: String,
@@ -365,7 +392,8 @@ impl LiveArgs {
                 let mut call = one(Method::PATCH, &id, "");
                 let mut body = fields.body(query);
                 if no_schedule {
-                    body["schedule"] = Value::Null;
+                    crate::ui::warning_line("--no-schedule is deprecated; use --live");
+                    body["schedule"] = json!("live");
                 }
                 if no_webhook {
                     body["webhook"] = Value::Null;
