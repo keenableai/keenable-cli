@@ -337,7 +337,14 @@ A wait of a minute or more also reads as minutes and hours
 `429` (`error: Rate limit exceeded: … Retry after 10m 22s (622s)`). Out of
 credits (exit 5) and a keyless rate limit add `billing_url`
 (https://keenable.ai/console, or the link the API sent) after `hint`; `-p`
-shows it as `Add credits: …` when credits are out. The exit code
+shows it as `Add credits: …` when credits are out. An error the API
+answered ends with `status`, the HTTP status code; for the one failed page of a
+single-URL fetch it is that page's status. A network error has none. A
+`Failed to parse response` keeps the status when the body was not JSON (such as
+`200` for an HTML page), and has none when a fetch answer was JSON without
+usable `results`. When a non-2xx
+answer names no error (a proxy's or gateway's page), `error` names the status:
+`Request failed (HTTP 502 Bad Gateway)`. The exit code
 says what failed, so a script does not need to parse the output:
 
 | Code | Meaning |
