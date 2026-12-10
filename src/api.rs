@@ -939,7 +939,7 @@ pub(crate) mod tests {
         // is never printed into a command.
         for other in [
             "Monitor mon_1 not found.",
-            "Monitor mon_1;rm is deleted; restore it with POST /v2/monitors/mon_1;rm/restore until y.",
+            "Monitor mon_1;rm is deleted; restore it with POST /v2/monitors/mon_1;rm/restore until 2027-01-09T11:33:49Z.",
             // The restore path names another monitor.
             "Monitor mon_a is deleted; restore it with POST /v2/monitors/mon_b/restore until 2027-01-09T11:33:49Z.",
             // Not a monitor id: would read as a flag.
