@@ -19,6 +19,16 @@ that heading into the version number.
 - `keenable monitors get` (or any command) on a deleted monitor now hints
   `keenable monitors restore <ID>` and `keenable monitors list --status
   deleted`, instead of the API's REST call.
+- A `keenable monitors` command on a monitor that isn't there (exit 8,
+  `not_found`) now hints `keenable monitors list` and `keenable monitors
+  restore <ID>`. The error no longer carries the API's generic `fix`
+  ("correct it and retry"). `restore` points at `keenable monitors list
+  --status deleted`, and `delivery-page` at `keenable monitors deliveries
+  <ID>`.
+- `keenable monitors create --help` leads with a Live Monitor (`--live`).
+- `keenable monitors list -p` prints the whole next-page command, with the
+  same filters and `--cursor <next_cursor>`, when there are more pages. YAML
+  and JSON output are unchanged.
 
 ## 0.13.0 - 2026-12-09
 

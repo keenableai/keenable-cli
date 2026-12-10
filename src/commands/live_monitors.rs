@@ -65,7 +65,7 @@ fn header_pair(raw: &str, delimiter: char) -> Option<(&str, &str)> {
 #[derive(Args, Default)]
 #[command(group(ArgGroup::new("schedule_kind").args(["interval", "cron", "live"])))]
 struct Fields {
-    /// Deliver each result as soon as it is found (schedule: "live")
+    /// Live Monitor: deliver each result as soon as it is found (schedule: "live")
     #[arg(long)]
     live: bool,
     /// Display name (create defaults to the query)
@@ -226,7 +226,7 @@ enum Action {
     /// Start watching a topic; the first delivery comes at once
     #[command(
         group(ArgGroup::new("topic").required(true).args(["query", "positional_query"])),
-        after_help = "Without --interval, --cron or --live, a delivery comes every 10 minutes. --live delivers each\nresult as soon as it is found. On a schedule, a delivery comes at every scheduled time, also an\nempty one (free). Only a delivery with results is paid. --webhook prints webhook.secret once:\nstore it to check signatures.\n\nExamples:\n  keenable monitors create \"EU AI Act enforcement\"                         A delivery every 10 minutes\n  keenable monitors create \"OpenSSL CVEs\" --live                           Each result as soon as found\n  keenable monitors create \"chip plant openings\" --min-importance notable --max-results 5\n  keenable monitors create \"Series A rounds in robotics\" --objective 'Only rounds over $10M'\n  keenable monitors create \"CVE in OpenSSL\" --interval 6h                  A delivery every 6 hours\n  keenable monitors create \"rate decisions\" --cron \"0 8 * * 1-5\" --timezone Europe/London\n  keenable monitors create \"OpenSSL CVEs\" --webhook https://example.com/hook --webhook-header \"Authorization: Bearer $TOKEN\"\n  keenable monitors create \"LLM releases\" --idempotency-key llm-1 -p   Safe to retry; readable output\n\nNext: keenable monitors deliveries <ID>"
+        after_help = "--live makes a Live Monitor: each result is delivered as soon as it is found. Without --live,\n--interval or --cron, a delivery comes every 10 minutes. On a schedule, a delivery comes at every\nscheduled time, also an empty one (free). Only a delivery with results is paid. --webhook prints\nwebhook.secret once: store it to check signatures.\n\nExamples:\n  keenable monitors create \"OpenSSL CVEs\" --live                           Live: each result as soon as found\n  keenable monitors create \"EU AI Act enforcement\"                         A delivery every 10 minutes\n  keenable monitors create \"chip plant openings\" --min-importance notable --max-results 5\n  keenable monitors create \"Series A rounds in robotics\" --objective 'Only rounds over $10M'\n  keenable monitors create \"CVE in OpenSSL\" --interval 6h                  A delivery every 6 hours\n  keenable monitors create \"rate decisions\" --cron \"0 8 * * 1-5\" --timezone Europe/London\n  keenable monitors create \"OpenSSL CVEs\" --webhook https://example.com/hook --webhook-header \"Authorization: Bearer $TOKEN\"\n  keenable monitors create \"LLM releases\" --idempotency-key llm-1 -p   Safe to retry; readable output\n\nNext: keenable monitors deliveries <ID>"
     )]
     Create {
         /// What to watch, in plain words (search.query)
@@ -366,7 +366,34 @@ enum Action {
 const ROOT: &str = "/v2/monitors";
 
 fn one(method: Method, id: &str, suffix: &str) -> Call {
-    Call::new(method, format!("{ROOT}/{}{suffix}", monitors::segment(id)))
+    Call::new(method, format!("{ROOT}/{}{suffix}", monitors::segment(id))).on_monitor(id)
+}
+
+/// `keenable monitors list` with the given filters and page size, as one
+/// shell line; the pretty view adds `--cursor` and `-p`.
+fn list_command(
+    status: Option<&str>,
+    name: Option<&str>,
+    limit: Option<u64>,
+    metadata: &[(String, String)],
+) -> String {
+    let mut command = String::from("keenable monitors list");
+    if let Some(status) = status {
+        command.push_str(&format!(" --status {}", monitors::shell_word(status)));
+    }
+    if let Some(name) = name {
+        command.push_str(&format!(" --name {}", monitors::shell_word(name)));
+    }
+    if let Some(limit) = limit {
+        command.push_str(&format!(" --limit {limit}"));
+    }
+    for (k, v) in metadata {
+        command.push_str(&format!(
+            " --metadata {}",
+            monitors::shell_word(&format!("{k}={v}"))
+        ));
+    }
+    command
 }
 
 impl LiveArgs {
@@ -395,6 +422,7 @@ impl LiveArgs {
                 metadata,
             } => {
                 view = View::List;
+                let next_page = list_command(status.as_deref(), name.as_deref(), limit, &metadata);
                 let mut call = Call::new(Method::GET, ROOT.into())
                     .param("status", status)
                     .param("name", name)
@@ -403,6 +431,7 @@ impl LiveArgs {
                 for (k, v) in metadata {
                     call.query.push((format!("metadata[{k}]"), v));
                 }
+                call.next_page = Some(next_page);
                 call
             }
             Action::Get { id } => one(Method::GET, &id, ""),
@@ -428,7 +457,14 @@ impl LiveArgs {
             Action::Pause { id } => status(&id, "paused"),
             Action::Resume { id } => status(&id, "active"),
             Action::Trigger { id } => one(Method::POST, &id, "/trigger"),
-            Action::Restore { id } => one(Method::POST, &id, "/restore"),
+            Action::Restore { id } => {
+                let mut call = one(Method::POST, &id, "/restore");
+                call.not_found_hint = Some(
+                    "Only a monitor deleted in the last 30 days can be restored: `keenable monitors list --status deleted` lists them."
+                        .into(),
+                );
+                call
+            }
             Action::Deliveries { id, after, limit } => {
                 view = View::DeliveryList;
                 one(Method::GET, &id, "/deliveries")
@@ -441,7 +477,12 @@ impl LiveArgs {
                 cursor,
             } => {
                 let suffix = format!("/deliveries/{}", monitors::segment(&delivery_id));
-                one(Method::GET, &id, &suffix).param("cursor", Some(cursor))
+                let mut call = one(Method::GET, &id, &suffix).param("cursor", Some(cursor));
+                call.not_found_hint = Some(format!(
+                    "Run `keenable monitors deliveries {}` to list its deliveries of the last 10 days, or `keenable monitors list` to see your monitors.",
+                    monitors::printable_id(&id)
+                ));
+                call
             }
             Action::Delete { id, yes } => {
                 monitors::delete(&id, yes, output, key).await;

@@ -93,6 +93,10 @@ pub struct ApiError {
     /// Transport or local-setup fix, e.g. set SSL_CERT_FILE or HTTPS_PROXY.
     /// `hint()` returns it for errors with no HTTP status.
     pub transport_hint: Option<String>,
+    /// The command's own next step for this error, ahead of the status hints
+    /// and the server's `fix` (a monitor command's 404 names `keenable
+    /// monitors list` rather than the REST route).
+    pub command_hint: Option<String>,
     /// Every message in the chain, outermost first (shown with --verbose).
     pub chain: Vec<String>,
     /// The request failed before any HTTP response arrived (or, for the
@@ -480,6 +484,9 @@ impl ApiError {
             return Some(format!(
                 "Restore it with `keenable monitors restore {id}`; `keenable monitors list --status deleted` lists what can still be restored."
             ));
+        }
+        if let Some(hint) = &self.command_hint {
+            return Some(hint.clone());
         }
         match self.status {
             400 | 422 => Some(
@@ -956,6 +963,41 @@ pub(crate) mod tests {
                 "{other}"
             );
         }
+    }
+
+    #[test]
+    fn a_command_hint_replaces_the_server_fix_but_not_the_deleted_monitor_hint() {
+        let not_found = |message: &str| ApiError {
+            error: "Not found".into(),
+            status: 404,
+            code: Some("not_found".into()),
+            message: Some(message.into()),
+            command_hint: Some("Run `keenable monitors list`.".into()),
+            ..Default::default()
+        };
+        let e =
+            not_found("No monitor mon_1 in this organization; list yours with GET /v2/monitors.");
+        assert_eq!(
+            e.hint(true).as_deref(),
+            Some("Run `keenable monitors list`.")
+        );
+        let deleted = not_found(
+            "Monitor mon_1 is deleted; restore it with POST /v2/monitors/mon_1/restore until 2027-01-09T11:33:49Z.",
+        );
+        assert!(
+            deleted
+                .hint(true)
+                .unwrap()
+                .contains("keenable monitors restore mon_1"),
+            "deleted hint first"
+        );
+        // An auth error keeps the login hint.
+        let auth = ApiError {
+            status: 401,
+            command_hint: Some("Run `keenable monitors list`.".into()),
+            ..Default::default()
+        };
+        assert_eq!(auth.hint(true).as_deref(), Some(LOGIN_HINT));
     }
 
     #[test]

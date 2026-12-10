@@ -668,3 +668,132 @@ async fn live_delete_shows_when_it_can_be_restored() {
         }
     }
 }
+
+/// The API's 404 for a monitor that isn't there, with the catalog's generic fix.
+fn no_monitor(id: &str) -> (u16, Value) {
+    (
+        404,
+        json!({
+            "error": "Not found",
+            "type": "invalid_request_error",
+            "code": "not_found",
+            "message": format!("No monitor {id} in this organization; list yours with GET /v2/monitors."),
+            "fix": "Nothing was found for this request: read \"message\", correct it and retry.",
+        }),
+    )
+}
+
+#[tokio::test]
+async fn a_missing_monitor_hints_cli_commands_not_rest() {
+    let stub = Stub::start(Routes::from([
+        ("GET /v2/monitors/mon_gone", no_monitor("mon_gone")),
+        ("PATCH /v2/monitors/mon_gone", no_monitor("mon_gone")),
+        ("POST /v2/monitors/mon_gone/trigger", no_monitor("mon_gone")),
+        ("DELETE /v2/monitors/mon_gone", no_monitor("mon_gone")),
+        (
+            "GET /v2/monitors/mon_gone/deliveries",
+            no_monitor("mon_gone"),
+        ),
+    ]))
+    .await;
+    for args in [
+        &["get", "mon_gone"][..],
+        &["pause", "mon_gone"][..],
+        &["resume", "mon_gone"][..],
+        &["update", "mon_gone", "--live"][..],
+        &["trigger", "mon_gone"][..],
+        &["delete", "mon_gone", "--yes"][..],
+        &["deliveries", "mon_gone"][..],
+    ] {
+        let mut json_args = args.to_vec();
+        json_args.push("--json");
+        let (out, stdout, stderr) = monitors(&stub, &json_args).await;
+        assert_eq!(out.status.code(), Some(8), "{args:?}: {stderr}");
+        let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(v["code"], "not_found", "{args:?}");
+        let hint = v["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("`keenable monitors list`"),
+            "{args:?}: {hint}"
+        );
+        assert!(
+            hint.contains("`keenable monitors restore mon_gone`"),
+            "{args:?}: {hint}"
+        );
+        // The catalog's "correct it and retry" is wrong for a missing monitor.
+        assert!(v.get("fix").is_none(), "{args:?}: {v}");
+        assert!(!stdout.contains("retry"), "{args:?}: {stdout}");
+
+        let mut pretty = args.to_vec();
+        pretty.push("-p");
+        let (out, _, stderr) = monitors(&stub, &pretty).await;
+        assert_eq!(out.status.code(), Some(8), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("keenable monitors list"),
+            "{args:?}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("correct it and retry"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn restore_and_delivery_page_404s_have_their_own_hints() {
+    let stub = Stub::start(Routes::new()).await;
+    let (out, stdout, _) = monitors(&stub, &["restore", "mon_old"]).await;
+    assert_eq!(out.status.code(), Some(8));
+    assert!(
+        stdout.contains("keenable monitors list --status deleted"),
+        "{stdout}"
+    );
+    let (out, stdout, _) =
+        monitors(&stub, &["delivery-page", "mon_1", "dlv_9", "--cursor", "c"]).await;
+    assert_eq!(out.status.code(), Some(8));
+    assert!(
+        stdout.contains("keenable monitors deliveries mon_1"),
+        "{stdout}"
+    );
+}
+
+#[tokio::test]
+async fn a_list_with_more_pages_prints_the_next_command() {
+    let page = json!({
+        "data": [{"id": "mon_1", "name": "a"}],
+        "has_more": true,
+        "next_cursor": "cur_2",
+    });
+    let stub = Stub::start(Routes::from([("GET /v2/monitors", (200, page.clone()))])).await;
+    let (out, _, stderr) = monitors(
+        &stub,
+        &[
+            "list",
+            "--status",
+            "active",
+            "--name",
+            "EU AI",
+            "--limit",
+            "1",
+            "--metadata",
+            "team=research",
+            "-p",
+        ],
+    )
+    .await;
+    assert!(out.status.success(), "{stderr}");
+    let one_line = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        one_line.contains(
+            "More monitors: keenable monitors list --status active --name 'EU AI' --limit 1 --metadata team=research --cursor cur_2 -p"
+        ),
+        "{stderr}"
+    );
+    // JSON and YAML output stay as sent, with no extra line.
+    let (out, stdout, stderr) = monitors(&stub, &["list", "--json"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(serde_json::from_str::<Value>(stdout.trim()).unwrap(), page);
+    assert!(!stderr.contains("More monitors"), "{stderr}");
+    let (_, _, stderr) = monitors(&stub, &["list"]).await;
+    assert!(!stderr.contains("More monitors"), "{stderr}");
+}
