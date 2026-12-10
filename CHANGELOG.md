@@ -14,6 +14,8 @@ that heading into the version number.
   `keenable monitors` (Live Monitors v2). Existing v1 monitors stay reachable
   through the REST API at `/v1/monitors` until it is retired. The hints for
   removed v1 commands and flags now point there instead of at `monitors-v1`.
+- `keenable monitors create|update --webhook ... -p` prints the one-time
+  `webhook.secret` on stderr too, so it isn't lost when stdout is discarded.
 
 ## 0.13.0 - 2026-12-09
 

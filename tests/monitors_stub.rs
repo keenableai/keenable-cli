@@ -344,6 +344,10 @@ async fn create_with_jq_or_fields_honors_them_and_shows_the_secret_on_stderr() {
     assert!(out.status.success(), "{stderr}");
     assert_eq!(stdout, "{\"id\":\"mon_1\"}\n");
     assert!(stderr.contains("webhook secret: whsec_123"), "{stderr}");
+    // -p prints it on stderr too, so a discarded stdout never loses it.
+    let (out, _, stderr) = monitors(&stub, &["create", "q", "-p"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("Webhook secret: whsec_123"), "{stderr}");
     // Plain JSON and YAML print the secret on stdout as sent, nothing more.
     let (_, stdout, stderr) = monitors(&stub, &["create", "q", "--json"]).await;
     assert!(stdout.contains("whsec_123"), "{stdout}");

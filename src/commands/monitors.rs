@@ -242,9 +242,18 @@ fn list_of(data: &Value) -> &[Value] {
 }
 
 /// The readable view of a response: the answer as YAML on stdout; the
-/// header and the paging hint on stderr.
+/// header, the one-time webhook secret and the paging hint on stderr.
 fn print_pretty(view: View, data: &Value) {
     ui::header("keenable monitors");
+    // The secret first, on stderr: it is shown only once, and a failed or
+    // discarded stdout must not lose it.
+    if let Some(secret) = data["webhook"]["secret"].as_str() {
+        ui::warning(&format!(
+            "Webhook secret: {} (store it now: it is not shown again)",
+            ui::one_line(secret)
+        ));
+        eprintln!();
+    }
     let yaml = Output::Yaml.render(data);
     ui::out_indented(&ui::printable(&yaml), "   ");
     if view == View::List {

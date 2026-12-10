@@ -305,7 +305,7 @@ Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domai
 
 `create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. `delete` asks first, naming the monitor. Without a terminal it refuses with exit code 1 and `code: confirmation_required` unless `--yes` is on the command line; `KEENABLE_YES` does not apply to it. Agents should confirm with the user before passing `--yes`.
 
-v1 monitors (`/v1/monitors`) have no CLI command since 0.13.1; they stay reachable through the [REST API](https://docs.keenable.ai/products/monitors) until it is retired.
+v1 monitors have no CLI command since 0.13.1. Existing ones stay reachable with direct HTTP calls to `https://api.keenable.ai/v1/monitors` (with your `X-API-Key`) until that API is retired; responses carry `Deprecation` and `Sunset` headers with the date.
 
 ### Errors and exit codes in scripts
 

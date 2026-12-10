@@ -12,8 +12,12 @@ are deleted before the next create, only when tagged with the suite's owner
 metadata or named and queried exactly as the suite makes them.
 """
 
+import json
+import os
 import re
 import time
+import urllib.parse
+import urllib.request
 
 import pytest
 
@@ -133,9 +137,34 @@ def test_monitors_get_unknown_id(kn):
     assert data["request_id"]
 
 
+def _v1(method, path):
+    """A direct call to the v1 Monitors API, which the CLI no longer has a command for."""
+    base = os.environ.get("KEENABLE_API_URL", "https://api.keenable.ai").rstrip("/")
+    req = urllib.request.Request(base + path, method=method,
+                                 headers={"X-API-Key": os.environ["KEENABLE_API_KEY"]})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        body = resp.read()
+    return json.loads(body) if body else None
+
+
+def _delete_v1_leftovers():
+    """Delete v1 monitors that an interrupted release leg (CLI 0.13.0 and
+    earlier still runs the v1 lifecycle) left with this key: v1 and v2
+    monitors count toward the same active-monitor limit. Only the exact
+    names e2e_name() makes are touched."""
+    if not os.environ.get("KEENABLE_API_KEY"):
+        return
+    page = _v1("GET", "/v1/monitors?limit=100&name=" + urllib.parse.quote(E2E_PREFIX))
+    for m in page.get("data", []):
+        name = m.get("name") or ""
+        if name.startswith(E2E_PREFIX) and re.fullmatch(r"[0-9a-f]{12}", name[len(E2E_PREFIX):]):
+            _v1("DELETE", "/v1/monitors/" + urllib.parse.quote(m["id"], safe=""))
+
+
 @pytest.fixture(scope="module")
 def no_leftovers(kn):
     """Free the slots of monitors an interrupted run left, before a lifecycle creates one."""
+    _delete_v1_leftovers()
     _delete_live_leftovers(kn)
 
 
