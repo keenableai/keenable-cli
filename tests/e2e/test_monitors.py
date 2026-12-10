@@ -12,6 +12,7 @@ are deleted before the next create, only when tagged with the suite's owner
 metadata or named and queried exactly as the suite makes them.
 """
 
+import ipaddress
 import json
 import os
 import re
@@ -153,15 +154,18 @@ _V1_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def _v1_base():
-    """The API base, only https or http to loopback (the CLI's rule): the key goes there."""
-    base = os.environ.get("KEENABLE_API_URL", "https://api.keenable.ai").rstrip("/")
+    """The API base by the CLI's rule (blank is production; https, or http to
+    localhost or a loopback IP; no user, password, query or fragment): the key goes there."""
+    base = (os.environ.get("KEENABLE_API_URL") or "").strip().rstrip("/") or "https://api.keenable.ai"
     url = urllib.parse.urlsplit(base)
     host = url.hostname or ""
-    ok = url.username is None and url.password is None and (
-        (url.scheme == "https" and host)
-        or (url.scheme == "http" and (host == "localhost" or host == "::1" or host.startswith("127.")))
-    )
-    assert ok, "KEENABLE_API_URL must be https, or http to loopback, without a user or password"
+    try:
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    ok = (url.username is None and url.password is None and not url.query and not url.fragment
+          and ((url.scheme == "https" and host) or (url.scheme == "http" and loopback)))
+    assert ok, "KEENABLE_API_URL must be https, or http to localhost or a loopback IP, without a user or password"
     return base
 
 
@@ -190,16 +194,29 @@ def _v1_suite_leftovers(monitors):
     return ids
 
 
+class _V1Retired(Exception):
+    """The first v1 list was a 404 or 410: the endpoint is gone."""
+
+
 def _v1_pages(get):
-    """Every page of the name-filtered v1 list, following next_cursor."""
+    """Every page of the name-filtered v1 list, following next_cursor.
+
+    Only the first request's 404/410 means v1 is retired (_V1Retired); a
+    later one, or has_more without a new cursor, fails."""
     path = "/v1/monitors?limit=100&name=" + urllib.parse.quote(E2E_PREFIX)
     cursor, seen = None, set()
     while True:
-        page = get(path + ("&cursor=" + urllib.parse.quote(cursor) if cursor else ""))
+        try:
+            page = get(path + ("&cursor=" + urllib.parse.quote(cursor) if cursor else ""))
+        except urllib.error.HTTPError as e:
+            if cursor is None and e.code in (404, 410):
+                raise _V1Retired() from None
+            raise
         yield page.get("data") or []
-        cursor = page.get("next_cursor")
-        if not (page.get("has_more") and cursor) or cursor in seen:
+        if not page.get("has_more"):
             return
+        cursor = page.get("next_cursor")
+        assert cursor and cursor not in seen, "v1 list: has_more without a new next_cursor"
         seen.add(cursor)
 
 
@@ -214,10 +231,8 @@ def _delete_v1_leftovers():
         return
     try:
         ids = [i for page in _v1_pages(lambda p: _v1("GET", p)) for i in _v1_suite_leftovers(page)]
-    except urllib.error.HTTPError as e:
-        if e.code in (404, 410):
-            return
-        raise
+    except _V1Retired:
+        return
     for mid in ids:
         _v1("DELETE", "/v1/monitors/" + urllib.parse.quote(mid, safe=""))
 
@@ -240,6 +255,45 @@ def test_v1_cleanup_takes_only_suite_monitors_across_pages():
 
     ids = [i for page in _v1_pages(get) for i in _v1_suite_leftovers(page)]
     assert ids == ["mon_a", "mon_c"]
+
+
+def _http_error(code):
+    return urllib.error.HTTPError("https://api.keenable.ai/v1/monitors", code, "x", {}, None)
+
+
+@pytest.mark.offline
+def test_v1_cleanup_stops_only_on_a_retired_first_page():
+    def gone(path):
+        raise _http_error(410)
+    with pytest.raises(_V1Retired):
+        list(_v1_pages(gone))
+
+    calls = []
+
+    def later_404(path):
+        calls.append(path)
+        if len(calls) == 1:
+            return {"data": [], "has_more": True, "next_cursor": "c2"}
+        raise _http_error(404)
+    with pytest.raises(urllib.error.HTTPError):
+        list(_v1_pages(later_404))
+
+    def stuck(path):
+        return {"data": [], "has_more": True, "next_cursor": None}
+    with pytest.raises(AssertionError):
+        list(_v1_pages(stuck))
+
+
+@pytest.mark.offline
+def test_v1_cleanup_base_follows_the_cli_rule(monkeypatch):
+    for ok, base in [("https://api.keenable.ai", ""), ("https://api.keenable.ai", "  "),
+                     ("http://127.0.0.1:8080", "http://127.0.0.1:8080/"), ("http://[::1]:9", "http://[::1]:9")]:
+        monkeypatch.setenv("KEENABLE_API_URL", base)
+        assert _v1_base() == ok
+    for bad in ["http://127.evil.example", "http://api.keenable.ai", "https://u:p@api.keenable.ai", "https://api.keenable.ai/?x=1"]:
+        monkeypatch.setenv("KEENABLE_API_URL", bad)
+        with pytest.raises(AssertionError):
+            _v1_base()
 
 
 @pytest.fixture(scope="module")
