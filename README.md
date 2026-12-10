@@ -590,6 +590,7 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 ## Help and feedback
 
 - Docs: [docs.keenable.ai/cli](https://docs.keenable.ai/cli) (`keenable docs [topic]` opens the right page), and `keenable <command> --help`
+- Recipes and guides: the [cookbook](https://docs.keenable.ai/cookbook) (`keenable docs cookbook`) has runnable examples for search, fetch and monitors
 - Bugs and feature requests: [GitHub issues](https://github.com/keenableai/keenable-cli/issues/new/choose)
 - Account, billing or API questions: support@keenable.ai
 - Security: see [SECURITY.md](SECURITY.md)

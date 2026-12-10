@@ -42,6 +42,8 @@ DOCS = "https://docs.keenable.ai"
     (("api-url",), f"{DOCS}/cli#api-base-url"),
     (("api",), f"{DOCS}/api-reference"),
     (("rate-limits",), f"{DOCS}/rate-limits"),
+    (("cookbook",), f"{DOCS}/cookbook"),
+    (("recipes",), f"{DOCS}/cookbook"),
     (("errors",), f"{DOCS}/errors"),
     (("errors", "invalid_api_key"), f"{DOCS}/errors#invalid-api-key"),
     (("Errors", "INVALID-API-KEY"), f"{DOCS}/errors#invalid-api-key"),

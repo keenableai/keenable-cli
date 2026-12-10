@@ -51,6 +51,9 @@ pub enum Topic {
     Api,
     /// Rate limits with and without a key
     RateLimits,
+    /// Recipes and guides: runnable examples for search, fetch and monitors
+    #[value(alias = "recipes", alias = "guides")]
+    Cookbook,
 }
 
 impl Topic {
@@ -76,6 +79,7 @@ impl Topic {
             Topic::ApiUrl => "/cli#api-base-url",
             Topic::Api => "/api-reference",
             Topic::RateLimits => "/rate-limits",
+            Topic::Cookbook => "/cookbook",
         }
     }
 }
@@ -362,6 +366,9 @@ mod tests {
             ("exit-codes", Topic::ExitCodes),
             ("API-URL", Topic::ApiUrl),
             ("rate-limits", Topic::RateLimits),
+            ("cookbook", Topic::Cookbook),
+            ("Recipes", Topic::Cookbook),
+            ("guides", Topic::Cookbook),
             ("Auth", Topic::Login),
             ("logout", Topic::Login),
             ("configure-mcp", Topic::Mcp),

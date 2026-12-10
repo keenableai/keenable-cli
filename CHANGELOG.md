@@ -21,6 +21,8 @@ that heading into the version number.
   or `--cron` with `--timezone`, `--webhook` with `--event` and
   `--webhook-header "Name: value"`, `--metadata`, `--idempotency-key`;
   `--every`, `--once`, `--include-domain` and `--text` are gone.
+- `keenable docs cookbook` (aliases `recipes`, `guides`) opens the cookbook of
+  recipes and guides at docs.keenable.ai/cookbook.
 
 ## 0.12.0 - 2026-11-30
 
