@@ -709,6 +709,29 @@ async fn non_interactive_keeps_the_status_of_a_code_response_that_is_not_json() 
 }
 
 #[tokio::test]
+async fn non_interactive_reports_a_code_response_cut_off_as_a_network_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{")
+                .await;
+            drop(stream);
+        }
+    });
+    let home = Home::new("agent-code-cutoff");
+
+    let out = keenable(&home, &base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
+    let v = json_line(&out);
+    assert!(v.get("status").is_none(), "{v}");
+    assert!(v["hint"].is_string(), "{v}");
+}
+
+#[tokio::test]
 async fn non_interactive_keeps_the_fix_out_of_the_message() {
     let body = json!({
         "error": "Service unavailable",

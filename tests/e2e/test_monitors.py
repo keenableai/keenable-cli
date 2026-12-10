@@ -230,6 +230,25 @@ def _delete_live_leftovers(kn):
                 break
 
 
+@pytest.mark.offline
+@pytest.mark.parametrize("monitor, selected", [
+    ({"name": "anything", "metadata": {"owner": "keenable-cli-e2e"}}, True),
+    ({"name": E2E_PREFIX + "0123456789ab",
+      "search": {"query": PLACEHOLDER_QUERY + "0123456789ab"}}, True),
+    ({"name": E2E_PREFIX + "dashboard",
+      "search": {"query": PLACEHOLDER_QUERY + "dashboard"}}, False),
+    ({"name": E2E_PREFIX + "0123456789ab",
+      "search": {"query": "the team's real topic"}}, False),
+    ({"name": E2E_PREFIX + "0123456789ab",
+      "search": {"query": PLACEHOLDER_QUERY + "ba9876543210"}}, False),
+    ({"name": E2E_PREFIX + "0123456789ab",
+      "metadata": {"owner": "someone-else"}}, False),
+    ({"name": None, "search": None, "metadata": None}, False),
+])
+def test_cleanup_deletes_only_monitors_this_suite_made(monitor, selected):
+    assert _made_by_this_suite(monitor) is selected
+
+
 def test_live_monitor_lifecycle(kn, no_leftovers):
 
     name = e2e_name()

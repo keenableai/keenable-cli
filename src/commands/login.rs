@@ -221,9 +221,11 @@ async fn request_code(client: &Client, label: &str) -> Result<DeviceCode, Box<Ap
         status,
         ..login_error(msg)
     };
-    let data: serde_json::Value = resp
-        .json()
+    let raw = resp
+        .bytes()
         .await
+        .map_err(|e| ApiError::from_transport(&e))?;
+    let data: serde_json::Value = serde_json::from_slice(&raw)
         .map_err(|e| error_at_status(format!("Failed to parse code response: {}", e)))?;
 
     Ok(DeviceCode {
