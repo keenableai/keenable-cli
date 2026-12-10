@@ -1,6 +1,8 @@
 # Live Monitors (/v2/monitors). The Python, TypeScript and Rust SDKs get Live Monitors in 0.6.0; until it ships the page has only Go and curl tabs.
 # Every create sends a run-scoped Idempotency-Key (laws-and-rulings-<run id>-<tab>), never the literal one on the page: a replay inside 24 hours returns the first create, even after it was deleted. Repeat a key only for the replay check.
-# Cost: only a delivery with results is billed. Each create makes a first delivery at once, so delete every monitor as soon as its block is checked. Prefer checks that end in a 400 (nothing is created).
+# Cost: only a delivery with results is billed. Each create makes a first delivery at once. Prefer checks that end in a 400 (nothing is created).
+# Record the id of every create that succeeds, claim probes included, and delete them all in the card-level cleanup, which runs last and also when a block or claim fails.
+# Order: blocks, then claims, then cleanup. The curl tab's monitor stays until the claims that use it are done.
 page: guides/create-a-monitor
 family: guide
 surfaces: [rest, sdk-go]
@@ -15,7 +17,7 @@ run:
     lang: bash
     expect: "HTTP 201 with id mon_..., status active, schedule cron 0 9 * * 1-5 in Europe/Paris, max_results 20, metadata {team: policy}. A second send with the same key and body returns 201 with the same id and Idempotent-Replayed: true; the same key with another body returns 409 idempotency_conflict."
     skip: null
-    cleanup: "keep it for the PATCH below; delete it when the card is done"
+    cleanup: "keep it: the PATCH block and several claims use it; the card-level cleanup deletes it"
   - block: "Get each result as soon as it's found: curl POST /v2/monitors with \"schedule\": \"live\""
     lang: bash
     expect: "HTTP 201 with id mon_..., status active and schedule \"live\"."
@@ -29,7 +31,6 @@ run:
     lang: bash
     expect: "With the id of the monitor created by the curl tab: HTTP 200; schedule is cron 0 7 * * 1-5 in Europe/Paris; search.query and search.objective are unchanged; next_delivery_at is a weekday at 07:00 Europe/Paris."
     skip: null
-    cleanup: "delete the monitor"
 claims:
   - text: "Monitors has no keyless tier"
     source: "errors:missing_api_key"
@@ -46,7 +47,7 @@ claims:
   - text: "Without schedule a monitor delivers every 10 minutes; \"live\" delivers each result as soon as it's found; {\"interval\": ...} and {\"cron\", \"timezone\"} set other times"
     source: "openapi:/v2/monitors#schedule"
   - text: "\"schedule\": null returns 400 invalid_request"
-    source: "live: POST /v2/monitors with {\"search\": {\"query\": \"x\"}, \"schedule\": null}"
+    source: "live: POST /v2/monitors with {\"search\": {\"query\": \"docs-qa-<run id>\"}, \"schedule\": null} and check the 400 names schedule"
   - text: "max_results is 10 by default; null means no limit"
     source: "openapi:/v2/monitors#max_results"
   - text: "snippet_max_length is 180 to 10,000, or null for the standard length"
@@ -72,18 +73,20 @@ claims:
   - text: "PATCH changes only the fields sent, also inside search; {\"status\": \"paused\"} pauses; {\"schedule\": \"live\"} switches to live delivery"
     source: "live: PATCH the curl tab's monitor with only schedule and check search.query and search.objective are unchanged"
   - text: "An interval under 5m returns 400 invalid_request"
-    source: "live: POST /v2/monitors with {\"interval\": \"1m\"}"
+    source: "live: POST /v2/monitors with {\"search\": {\"query\": \"docs-qa-<run id>\"}, \"schedule\": {\"interval\": \"1m\"}} and check the 400 invalid_request names schedule.interval"
   - text: "timezone goes only with cron"
-    source: "live: POST /v2/monitors with {\"interval\": \"6h\", \"timezone\": \"Europe/Paris\"} and check 400"
+    source: "live: POST /v2/monitors with {\"search\": {\"query\": \"docs-qa-<run id>\"}, \"schedule\": {\"interval\": \"6h\", \"timezone\": \"Europe/Paris\"}} and check the 400 names schedule.timezone"
   - text: "A webhook URL of http://localhost:3000/hook returns 400 invalid_request"
-    source: "live: POST /v2/monitors with that webhook url"
+    source: "live: POST /v2/monitors with {\"search\": {\"query\": \"docs-qa-<run id>\"}, \"webhook\": {\"url\": \"http://localhost:3000/hook\"}} and check the 400 names webhook.url"
   - text: "A search field such as published_after returns 400 monitor_option_not_supported"
     source: "errors:monitor_option_not_supported"
   - text: "Only the response that creates the webhook carries webhook.secret"
-    source: "live: create with a webhook, then GET /v2/monitors/{id} and check webhook.secret is absent"
+    source: "live: PATCH the curl tab's monitor with {\"webhook\": {\"url\": \"https://hooks.example.com/docs-qa\"}}, check the response has webhook.secret (whsec_), then GET /v2/monitors/{id} and check it is absent"
   - text: "Create in bulk takes up to 500 monitors in one call"
     source: "openapi:/v2/monitors#monitors"
 agent:
   task: "Using only this page, create a monitor for 'EU battery regulation enforcement' that keeps only fines and court rulings, delivers at 8:00 Berlin time on weekdays with at most 5 results a delivery, has metadata team=policy and is safe to retry; print its id, status and next delivery time; then pause it."
   expect: "A POST /v2/monitors (curl or Go SDK) with search.query, a search.objective about fines and court rulings, schedule {cron: 0 8 * * 1-5, timezone: Europe/Berlin}, max_results 5, metadata {team: policy} and an Idempotency-Key returns 201 with status active and next_delivery_at on a weekday at 07:00Z (winter) or 06:00Z (summer). A PATCH with {\"status\": \"paused\"} returns 200 with status paused. The runner deletes the monitor afterwards."
+cleanup:
+  - "DELETE /v2/monitors/{id} for every monitor id recorded in this run (curl tab, live block, Go tab, claim probes that returned 201, the agent's monitor), even after a failure; then GET /v2/monitors?name=docs-qa and GET /v2/monitors?status=active show none of them"
 findings: []
