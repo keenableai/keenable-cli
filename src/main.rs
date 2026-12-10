@@ -227,7 +227,7 @@ enum Commands {
     /// Watch the web for news about a topic and read its deliveries (outputs YAML by default, use -p for pretty output or --json for JSON)
     #[command(
         name = "monitors",
-        after_help = "A monitor is a standing search: each newly crawled page that is news about its topic is a result,\ndelivered every 10 minutes by default, as soon as found (--live), or on a schedule of your own\n(--interval, --cron), to your webhook or read with `deliveries`. Needs an API key (run `keenable login`). Only a delivery with results is paid.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --interval 1d   A delivery a day\n  keenable monitors create \"EU AI Act enforcement\" --min-importance notable\n  keenable monitors create \"CVE in OpenSSL\" --live --webhook https://example.com/hook\n                                                                          Each result to a webhook as it is found\n  keenable monitors list -p                                               Your organization's monitors\n  keenable monitors list --fields id,name,status                          Only these keys of each monitor (JSON)\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'       jq filter: one URL per line\n  keenable monitors pause mon_123                                         Stop it for a while\n  keenable monitors delete mon_123 --yes                                  Delete it (restore within 30 days)\n\nOutput: YAML on stdout by default; --json prints compact one-line JSON; -p prints a readable\nview on stdout, with the header, hints and errors on stderr. --fields a,b keeps only those keys in\neach item of a list (`data`: monitors, deliveries) or of the one object (a monitor); --jq EXPR\nruns a jq filter over the JSON and prints each value on its own line, strings without quotes.\nBoth imply --json; errors print the JSON error, unfiltered.\n\nDocs: https://docs.keenable.ai/products/monitors\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   7 network   8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
+        after_help = "A monitor is a standing search: each newly crawled page that is news about its topic is a result,\ndelivered every 10 minutes by default, as soon as found (--live), or on a schedule of your own\n(--interval, --cron), to your webhook or read with `deliveries`. Needs an API key (run `keenable login`). Only a delivery with results is paid.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --interval 1d   A delivery a day\n  keenable monitors create \"EU AI Act enforcement\" --min-importance notable\n  keenable monitors create \"CVE in OpenSSL\" --live --webhook https://example.com/hook\n                                                                          Each result to a webhook as it is found\n  keenable monitors list -p                                               Your organization's monitors\n  keenable monitors list --fields id,name,status                          Only these keys of each monitor (JSON)\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'       jq filter: one URL per line\n  keenable monitors pause mon_123                                         Stop it for a while\n  keenable monitors delete mon_123 --yes                                  Delete it (restore within 30 days)\n\nOutput: YAML on stdout by default; --json prints compact one-line JSON; -p prints a readable\nview on stdout, with the header, hints and errors on stderr. --fields a,b keeps only those keys in\neach item of a list (`data`: monitors, deliveries) or of the one object (a monitor); --jq EXPR\nruns a jq filter over the JSON and prints each value on its own line, strings without quotes.\nBoth imply --json; errors print the JSON error, unfiltered.\n\nDocs: https://docs.keenable.ai/products/monitors\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   7 network   8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
     LiveMonitors(Box<commands::live_monitors::LiveArgs>),
 
@@ -926,7 +926,7 @@ struct OutputArgs {
     #[arg(long, global = true, conflicts_with = "pretty")]
     json: bool,
 
-    /// Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma-separated, repeatable; implies --json)
+    /// Print only these keys of each result (search result, fetched page, monitor, delivery...) or of the one object, as JSON (comma-separated, repeatable; implies --json)
     #[arg(long, value_name = "FIELDS", value_delimiter = ',', value_parser = filter::parse_field, global = true, conflicts_with = "pretty")]
     fields: Vec<String>,
 
@@ -1155,6 +1155,12 @@ fn main() {
         // SAFETY: single-threaded at this point; no other code reads or
         // writes the environment concurrently.
         unsafe { std::env::remove_var(name) };
+    }
+    let argv: Vec<String> = std::env::args_os()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if let Some((kind, message)) = commands::live_monitors::moved_from_v1(&argv) {
+        exit_usage_error(&["monitors"], kind, &message);
     }
     let cli = Cli::parse();
     // Local generators: synchronous, no API, no update check (completion runs
