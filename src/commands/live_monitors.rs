@@ -480,6 +480,15 @@ pub fn moved_from_v1(argv: &[String], token: &str) -> Option<(clap::error::Error
     }
     let sub = *rest.get(i)?;
     let flag = token.split('=').next().unwrap_or(token);
+    // A flag hint only for an option given before `--`: after it, clap
+    // refuses the same spelling as an extra positional argument.
+    if flag != sub
+        && !rest[i + 1..]
+            .iter()
+            .any(|a| a.split('=').next() == Some(flag))
+    {
+        return None;
+    }
     let instead = match (sub, flag) {
         ("results" | "runs" | "run", _) if flag == sub => {
             "v2 monitors deliver their results in deliveries: run `keenable monitors deliveries <ID>`"
@@ -581,5 +590,6 @@ mod tests {
         assert!(check(&["monitors-v1", "results", "m"], "results").is_none());
         assert!(check(&["search", "monitors", "results"], "results").is_none());
         assert!(check(&["monitors", "--jq", "results", "list"], "results").is_none());
+        assert!(check(&["monitors", "create", "q", "--", "--text"], "--text").is_none());
     }
 }

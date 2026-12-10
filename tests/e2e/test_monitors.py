@@ -76,6 +76,10 @@ def test_monitors_v1_hint_leaves_help_and_values_to_clap(kn_fresh):
     # `--text` here is the value of --jq, not the v1 flag.
     res = kn_fresh("monitors", "create", "q", "--jq", "--text", key=False)
     assert "v1 flag" not in res.err, res.err
+    # After `--`, a v1 flag's spelling is an extra argument, not a flag.
+    res = kn_fresh("monitors", "create", "q", "--", "--text", key=False)
+    assert res.code == 2
+    assert "v1 flag" not in res.err, res.err
     # An unknown flag that never existed keeps clap's own error.
     res = kn_fresh("monitors", "create", "q", "--bogus", key=False)
     assert res.code == 2
