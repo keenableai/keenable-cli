@@ -10,6 +10,11 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Breaking:** the hidden `keenable monitors-v1` command is removed. Use
+  `keenable monitors` (Live Monitors v2). Existing v1 monitors stay reachable
+  through the REST API at `/v1/monitors` until it is retired. The hints for
+  removed v1 commands and flags now point there instead of at `monitors-v1`.
+
 ## 0.13.0 - 2026-12-09
 
 - **Breaking:** `keenable monitors` now calls Live Monitors v2 (`/v2/monitors`).

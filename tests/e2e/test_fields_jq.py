@@ -131,7 +131,7 @@ def test_an_empty_field_name_is_a_usage_error(kn_fresh, value):
     ["fetch", "https://example.com", "-p", "--jq", ".title"],
     ["monitors", "list", "--fields", "id", "-p"],
     ["monitors", "--jq", ".", "list", "-p"],
-    ["monitors-v1", "-p", "stats", "--fields", "total"],
+    ["monitors", "-p", "get", "mon_1", "--fields", "id"],
 ])
 @pytest.mark.offline
 def test_fields_and_jq_conflict_with_pretty(kn_fresh, args):

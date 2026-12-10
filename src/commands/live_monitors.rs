@@ -394,7 +394,7 @@ impl LiveArgs {
                 limit,
                 metadata,
             } => {
-                view = View::LiveList;
+                view = View::List;
                 let mut call = Call::new(Method::GET, ROOT.into())
                     .param("status", status)
                     .param("name", name)
@@ -430,7 +430,7 @@ impl LiveArgs {
             Action::Trigger { id } => one(Method::POST, &id, "/trigger"),
             Action::Restore { id } => one(Method::POST, &id, "/restore"),
             Action::Deliveries { id, after, limit } => {
-                view = View::LiveDeliveryList;
+                view = View::DeliveryList;
                 one(Method::GET, &id, "/deliveries")
                     .param("after", after)
                     .param("limit", limit)
@@ -444,7 +444,7 @@ impl LiveArgs {
                 one(Method::GET, &id, &suffix).param("cursor", Some(cursor))
             }
             Action::Delete { id, yes } => {
-                monitors::delete_live(&id, yes, output, key).await;
+                monitors::delete(&id, yes, output, key).await;
                 return;
             }
         };
@@ -458,9 +458,12 @@ const VALUE_FLAGS: [&str; 3] = ["--fields", "--jq", "--api-key"];
 /// The hint for `token`, the argument clap refused as an unknown subcommand
 /// or flag, when it is a v1 subcommand or flag that `keenable monitors`
 /// dropped in 0.13.0: the error kind and a message naming its v2 replacement
-/// and `monitors-v1`. Clap alone would say only "unrecognized", and
-/// `monitors-v1` is hidden. `argv` only tells which `monitors` subcommand
+/// and where v1 monitors still live. Clap alone would say only "unrecognized". `argv` only tells which `monitors` subcommand
 /// was given; clap decides what is a flag and what is a value.
+/// Where existing v1 monitors stay reachable once the CLI has no v1 command.
+const V1_REST: &str =
+    "Existing v1 monitors stay reachable through the REST API at /v1/monitors until it is retired.";
+
 pub fn moved_from_v1(argv: &[String], token: &str) -> Option<(clap::error::ErrorKind, String)> {
     use clap::error::ErrorKind;
     let args: Vec<&str> = argv
@@ -512,7 +515,7 @@ pub fn moved_from_v1(argv: &[String], token: &str) -> Option<(clap::error::Error
             ErrorKind::InvalidSubcommand,
             format!(
                 "`keenable monitors {sub}` was a v1 command (CLI 0.12 and earlier): {instead}. \
-                 For v1 monitors, run `keenable monitors-v1 {sub}`."
+                 {V1_REST}"
             ),
         )
     } else {
@@ -520,7 +523,7 @@ pub fn moved_from_v1(argv: &[String], token: &str) -> Option<(clap::error::Error
             ErrorKind::UnknownArgument,
             format!(
                 "{flag} was a v1 flag of `keenable monitors {sub}` (CLI 0.12 and earlier): {instead}. \
-                 To keep it, use `keenable monitors-v1 {sub}`."
+                 {V1_REST}"
             ),
         )
     })
@@ -551,9 +554,11 @@ mod tests {
             let (kind, message) = check(&["monitors", sub, "mon_1"], sub).expect(sub);
             assert_eq!(kind, ErrorKind::InvalidSubcommand);
             assert!(
-                message.contains(&format!("keenable monitors-v1 {sub}")),
+                message.contains(&format!("keenable monitors {sub}")),
                 "{message}"
             );
+            assert!(message.contains("/v1/monitors"), "{message}");
+            assert!(!message.contains("monitors-v1"), "{message}");
         }
         let (_, message) = check(
             &["-v", "monitors", "--fields", "id", "results", "m"],
@@ -572,10 +577,11 @@ mod tests {
             check(&["monitors", "create", "q", "--every", "1d"], "--every").unwrap();
         assert_eq!(kind, ErrorKind::UnknownArgument);
         assert!(message.contains("--interval"), "{message}");
-        assert!(message.contains("keenable monitors-v1 create"), "{message}");
+        assert!(message.contains("/v1/monitors"), "{message}");
         for flag in ["--once=now", "--include-domain", "--text"] {
             let (_, message) = check(&["monitors", "update", "m", flag], flag).expect(flag);
-            assert!(message.contains("keenable monitors-v1 update"), "{message}");
+            assert!(message.contains("keenable monitors update"), "{message}");
+            assert!(!message.contains("monitors-v1"), "{message}");
         }
         let (_, message) = check(&["monitors", "create", "q", "--once", "2h"], "--once").unwrap();
         assert!(message.contains("no one-time schedule"), "{message}");
