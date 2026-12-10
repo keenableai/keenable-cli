@@ -66,13 +66,13 @@ Restore a monitor deleted in the last 30 days
 .SH EXTRA
 .nf
 A monitor is a standing search: each newly crawled page that is news about its topic is a result,
-delivered every 10 minutes by default, as found (\-\-schedule live), or on a schedule (\-\-interval, \-\-cron), to your webhook or read with
-`deliveries`. Needs an API key (run `keenable login`). Only a delivery with results is paid.
+delivered every 10 minutes by default, as soon as found (\-\-live), or on a schedule of your own
+(\-\-interval, \-\-cron), to your webhook or read with `deliveries`. Needs an API key (run `keenable login`). Only a delivery with results is paid.
 
 Examples:
   keenable monitors create "new open\-weights LLM releases" \-\-interval 1d   A delivery a day
   keenable monitors create "EU AI Act enforcement" \-\-min\-importance notable
-  keenable monitors create "CVE in OpenSSL" \-\-webhook https://example.com/hook
+  keenable monitors create "CVE in OpenSSL" \-\-live \-\-webhook https://example.com/hook
                                                                           Each result to a webhook as it is found
   keenable monitors list \-p                                               Your organization\*(Aqs monitors
   keenable monitors list \-\-fields id,name,status                          Only these keys of each monitor (JSON)
