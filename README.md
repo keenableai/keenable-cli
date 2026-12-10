@@ -468,7 +468,7 @@ The text goes to stderr. `--json` prints one line on stdout instead: `{"ok": boo
 
 ### Use with coding agents: agent skills
 
-The [`skills/`](skills/) folder holds [Agent Skills](https://agentskills.io) that teach coding agents to search and read the web with `keenable search` and `keenable fetch`:
+The [`skills/`](skills/) folder holds [Agent Skills](https://agentskills.io) that teach coding agents to search and read the web with `keenable search` and `keenable fetch`, and to watch it with `keenable monitors`:
 
 | Skill | What it does |
 |---|---|
@@ -477,6 +477,7 @@ The [`skills/`](skills/) folder holds [Agent Skills](https://agentskills.io) tha
 | `keenable-fetch` | Page reading (`keenable fetch`): a URL the user gives or a search result, as markdown, with `--prompt`, live reads and several URLs per call |
 | `keenable-research` | Multi-source research with a cited report: splits the question, searches in parallel, reads and cross-checks sources |
 | `keenable-docs-lookup` | Reads current official docs, changelogs and release notes before writing code against a library or API |
+| `keenable-monitors` | Monitors (`keenable monitors`): watches a topic for new pages, picks a schedule or webhook, and reads deliveries; needs an API key |
 
 Install them with the CLI. The skills are built into the binary, so the installed skills always match the installed CLI:
 

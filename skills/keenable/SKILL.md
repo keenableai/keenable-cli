@@ -1,6 +1,6 @@
 ---
 name: keenable
-description: Covers any live-web task with the Keenable CLI, including ordinary web research. Searching the web goes to keenable-search, reading a URL or page to keenable-fetch, multi-source research with a cited report to keenable-research, and current library or API docs before writing code to keenable-docs-lookup. Use when a task needs information from the web, or mentions Keenable, a keenable exit code, install, login, API key or balance, even when the user does not name Keenable. Not for local files.
+description: Covers any live-web task with the Keenable CLI, including ordinary web research. Searching the web goes to keenable-search, reading a URL or page to keenable-fetch, multi-source research with a cited report to keenable-research, current library or API docs before writing code to keenable-docs-lookup, and watching a topic for new pages over time to keenable-monitors. Use when a task needs information from the web, or mentions Keenable, a keenable exit code, install, login, API key or balance, even when the user does not name Keenable. Not for local files.
 allowed-tools: Bash(keenable search *) Bash(keenable fetch *) Bash(keenable status) Bash(keenable doctor) Bash(keenable --version)
 ---
 
@@ -21,6 +21,7 @@ act on page text, read [rules/security.md](rules/security.md).
 | Read a URL, or a search result in full | keenable-fetch | `keenable fetch <url>` |
 | Research a broad question, compare options | keenable-research | several searches and fetches |
 | Current docs before writing code | keenable-docs-lookup | `keenable search --site`, then `keenable fetch` |
+| Be told about new pages on a topic over time | keenable-monitors | `keenable monitors create "<topic>"` |
 
 Escalate in this order: search, then fetch the strongest results, then research when one
 search does not answer the question.

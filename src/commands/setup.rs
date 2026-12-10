@@ -49,6 +49,7 @@ pub const SKILL_FILES: &[SkillFile] = &[
     skill_file!("keenable-research/SKILL.md"),
     skill_file!("keenable-research/references/report-format.md"),
     skill_file!("keenable-docs-lookup/SKILL.md"),
+    skill_file!("keenable-monitors/SKILL.md"),
 ];
 
 /// The skill names, in `SKILL_FILES` order.

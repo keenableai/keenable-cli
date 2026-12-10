@@ -21,6 +21,11 @@ that heading into the version number.
   or `--cron` with `--timezone`, `--webhook` with `--event` and
   `--webhook-header "Name: value"`, `--metadata`, `--idempotency-key`;
   `--every`, `--once`, `--include-domain` and `--text` are gone.
+- A `keenable-monitors` agent skill: `keenable setup skills` (or `npx skills add
+  keenableai/keenable-cli`) installs it next to the others. It teaches agents to
+  write a monitor's topic, pick live, a schedule or a webhook, and read deliveries
+  with `--after`. It pre-approves only `keenable status` in Claude Code, so
+  every `keenable monitors` call still asks first.
 - `keenable docs cookbook` (aliases `recipes`, `guides`) opens the cookbook of
   recipes and guides at docs.keenable.ai/cookbook.
 
