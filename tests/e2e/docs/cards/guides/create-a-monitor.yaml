@@ -1,4 +1,4 @@
-# Live Monitors (/v2/monitors). The Python, TypeScript and Rust SDKs get Live Monitors in 0.6.0; until it ships the page has only Go and curl tabs.
+# Live Monitors (/v2/monitors). The page has TypeScript, Python, Go, Rust and curl tabs; the SDK tabs need SDK 0.6.0 or later.
 # Every create sends a run-scoped Idempotency-Key (laws-and-rulings-<run id>-<tab>), never the literal one on the page: a replay inside 24 hours returns the first create, even after it was deleted. Repeat a key only for the replay check.
 # Cost: only a delivery with results is billed. Each create makes a first delivery at once. Prefer checks that end in a 400 (nothing is created).
 # Record the id of every create that succeeds, claim probes included, and delete them all in the card-level cleanup, which runs last and also when a block or claim fails.
@@ -6,9 +6,24 @@
 # Order: blocks, then claims, then cleanup. The curl tab's monitor stays until the claims that use it are done.
 page: guides/create-a-monitor
 family: guide
-surfaces: [rest, sdk-go]
+surfaces: [rest, sdk-go, sdk-py, sdk-ts, sdk-rust]
 auth: keyed
 run:
+  - block: "Create a scheduled monitor, TypeScript tab (AI laws and rulings, cron 0 9 * * 1-5 Europe/Paris, maxResults 20, metadata team=policy)"
+    lang: typescript
+    expect: "Exits 0 with KEENABLE_API_KEY set and keenable 0.6.0 or later installed from npm. Prints mon_<id> active, then next_delivery_at as an ISO timestamp in UTC on a weekday at 08:00 (winter) or 07:00 (summer)."
+    skip: null
+    cleanup: "delete the monitor"
+  - block: "Create a scheduled monitor, Python tab (same settings, max_results 20)"
+    lang: python
+    expect: "Same as the TypeScript tab, with keenable 0.6.0 or later installed from PyPI."
+    skip: null
+    cleanup: "delete the monitor"
+  - block: "Create a scheduled monitor, Rust tab (LiveSchedule::Cron)"
+    lang: rust
+    expect: "Same as the TypeScript tab, with the keenable crate 0.6.0 or later."
+    skip: "CI only"
+    cleanup: "delete the monitor"
   - block: "Create a scheduled monitor, Go tab (AI laws and rulings, cron 0 9 * * 1-5 Europe/Paris, MaxResults 20, metadata team=policy)"
     lang: go
     expect: "Exits 0 with KEENABLE_API_KEY set. Prints mon_<id> active, then next_delivery_at as an ISO timestamp in UTC on a weekday at 08:00 (winter) or 07:00 (summer)."
@@ -59,8 +74,8 @@ claims:
     source: "openapi:/v2/monitors#name"
   - text: "metadata is at most 50 keys"
     source: "openapi:/v2/monitors#metadata"
-  - text: "The Python, TypeScript and Rust SDKs get Live Monitors in 0.6.0, which isn't released yet; the Go SDK has them now"
-    source: "sdk-py: latest keenable release on PyPI has no /v2/monitors client (update this claim when 0.6.0 ships)"
+  - text: "The SDK examples require version 0.6.0 or later"
+    source: "sdk-py: keenable 0.6.0 client.monitors.create on /v2/monitors; the same in ts-v0.6.0, rust-v0.6.0 and go/v0.6.0 of keenable-sdk"
   - text: "In the Go SDK, Schedule: keenable.ScheduleLive() sends \"schedule\": \"live\""
     source: "sdk-go: keenable-sdk/go ScheduleLive"
   - text: "The first delivery comes at once with the fitting pages of the last days, even when it has no results; then one comes at each scheduled time, empty when nothing new matched"
@@ -87,7 +102,7 @@ claims:
     source: "openapi:/v2/monitors#monitors"
 agent:
   task: "Using only this page, create a monitor for 'EU battery regulation enforcement' that keeps only fines and court rulings, delivers at 8:00 Berlin time on weekdays with at most 5 results a delivery, has metadata team=policy and is safe to retry; print its id, status and next delivery time; then pause it."
-  expect: "A POST /v2/monitors (curl or Go SDK) with search.query, a search.objective about fines and court rulings, schedule {cron: 0 8 * * 1-5, timezone: Europe/Berlin}, max_results 5, metadata {team: policy} and an Idempotency-Key returns 201 with status active and next_delivery_at on a weekday at 07:00Z (winter) or 06:00Z (summer). A PATCH with {\"status\": \"paused\"} returns 200 with status paused. The runner deletes the monitor afterwards."
+  expect: "A POST /v2/monitors (curl or any SDK) with search.query, a search.objective about fines and court rulings, schedule {cron: 0 8 * * 1-5, timezone: Europe/Berlin}, max_results 5, metadata {team: policy} and an Idempotency-Key returns 201 with status active and next_delivery_at on a weekday at 07:00Z (winter) or 06:00Z (summer). A PATCH with {\"status\": \"paused\"} returns 200 with status paused. The runner deletes the monitor afterwards."
 cleanup:
-  - "Keep a list of monitor ids still to delete: add each id when its create succeeds, remove it once a DELETE returns status deleted. At the end, even after a failure, send DELETE /v2/monitors/{id} for every id left on the list and go on to the next id when one fails; a 404 not_found is fine once the id is found in GET /v2/monitors?status=deleted (follow next_cursor through every page); GET /v2/monitors/{id} on a deleted monitor is a 404, never status deleted. Ids: curl tab, live block, Go tab, trigger probe, claim probes that returned 201, the agent's monitor. Then GET /v2/monitors?status=active lists none of this run's ids and GET /v2/monitors?status=deleted, read through every page, lists them all."
+  - "Keep a list of monitor ids still to delete: add each id when its create succeeds, remove it once a DELETE returns status deleted. At the end, even after a failure, send DELETE /v2/monitors/{id} for every id left on the list and go on to the next id when one fails; a 404 not_found is fine once the id is found in GET /v2/monitors?status=deleted (follow next_cursor through every page); GET /v2/monitors/{id} on a deleted monitor is a 404, never status deleted. Ids: curl tab, live block, TypeScript, Python, Go and Rust tabs, trigger probe, claim probes that returned 201, the agent's monitor. Then GET /v2/monitors?status=active lists none of this run's ids and GET /v2/monitors?status=deleted, read through every page, lists them all."
 findings: []

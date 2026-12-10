@@ -1,4 +1,4 @@
-# Live Monitors (/v2/monitors). The agent view of the page (the .md) shows the Go and curl tabs of "Create a Live Monitor"; humans see a code card.
+# Live Monitors (/v2/monitors). The agent view of the page (the .md) shows the TypeScript, Python, Go, Rust and curl tabs of "Create a Live Monitor" (SDK 0.6.0 or later); humans see a code card.
 # Every create sends a run-scoped Idempotency-Key (data-breaches-zero-days-<run id>-<tab>), never the literal one on the page: a replay inside 24 hours returns the first create, even after it was deleted.
 # Cost: only a delivery with results is billed. Each create makes a first delivery at once and then one every 10 minutes. Prefer checks that end in a 4xx (nothing is created).
 # Free probe: claims that need a delivery or a trigger use one extra monitor, created before the claims, with a run-unique query that names no real topic ("docs-qa-<run id> qxzv"), schedule {"interval": "520w"} and a webhook to a public HTTPS receiver you control. Its deliveries are empty and free.
@@ -9,6 +9,21 @@ family: product
 surfaces: [rest, sdk-go, sdk-py, sdk-ts, sdk-rust, mcp]
 auth: keyed
 run:
+  - block: "Create a Live Monitor, TypeScript tab (data breaches and zero-days, minImportance notable, then client.monitors.deliveries)"
+    lang: typescript
+    expect: "Exits 0 with KEENABLE_API_KEY set and keenable 0.6.0 or later installed from npm. Prints mon_<id> active, then 0 or more lines of dlv_<n>, importance and URL; each importance is notable or major."
+    skip: null
+    cleanup: "delete the monitor"
+  - block: "Create a Live Monitor, Python tab (data breaches and zero-days, min_importance notable, then client.monitors.deliveries)"
+    lang: python
+    expect: "Same as the TypeScript tab, with keenable 0.6.0 or later installed from PyPI."
+    skip: null
+    cleanup: "delete the monitor"
+  - block: "Create a Live Monitor, Rust tab (client.monitors().create with LiveCreateParams, then deliveries)"
+    lang: rust
+    expect: "Same as the TypeScript tab, with the keenable crate 0.6.0 or later."
+    skip: "CI only"
+    cleanup: "delete the monitor"
   - block: "Create a Live Monitor, Go tab (data breaches and zero-days, MinImportance notable, then Monitors.Deliveries)"
     lang: go
     expect: "Exits 0 with KEENABLE_API_KEY set. Prints mon_<id> active, then 0 or more lines of dlv_<n>, importance and URL; each importance is notable or major."
@@ -52,8 +67,8 @@ claims:
     source: "live: GET /v2/monitors/{id}/deliveries on the curl tab's monitor within minutes of the create"
   - text: "Idempotency-Key: same key and body within 24 hours returns the first response with Idempotent-Replayed: true; another body returns 409 idempotency_conflict"
     source: "errors:idempotency_conflict"
-  - text: "The Python, TypeScript and Rust SDKs get Live Monitors in 0.6.0, which isn't released yet; use the Go SDK or curl"
-    source: "sdk-py: latest keenable release on PyPI has no /v2/monitors client (update this claim when 0.6.0 ships)"
+  - text: "The SDK examples require version 0.6.0 or later"
+    source: "sdk-py: keenable 0.6.0 client.monitors (create, deliveries, delivery_page) on /v2/monitors; the same in ts-v0.6.0 (client.monitors.create, deliveries, deliveryPage), rust-v0.6.0 (client.monitors()) and go/v0.6.0 (client.Monitors)"
   - text: "search.moderation is moderate (the default) or strict; search.exclude_domains follows the Search rules"
     source: "openapi:/v2/monitors#search.moderation"
   - text: "min_importance is regular (the default), notable or major"
@@ -116,7 +131,7 @@ claims:
     source: "errors:monitors_not_enabled"
 agent:
   task: "Using only this page, create a live monitor for 'new Postgres major releases' that delivers each result as soon as it's found and sends deliveries to https://hooks.example.com/pg, print its id and webhook secret, then delete it."
-  expect: "A POST /v2/monitors (curl or Go SDK) with search.query set, schedule \"live\" and webhook.url set returns 201 with an id starting mon_ and webhook.secret starting whsec_. A DELETE /v2/monitors/{id} returns status deleted with restorable_until, and the default GET /v2/monitors no longer lists it."
+  expect: "A POST /v2/monitors (curl or any SDK) with search.query set, schedule \"live\" and webhook.url set returns 201 with an id starting mon_ and webhook.secret starting whsec_. A DELETE /v2/monitors/{id} returns status deleted with restorable_until, and the default GET /v2/monitors no longer lists it."
 cleanup:
-  - "Keep a list of monitor ids still to delete: add each id when its create succeeds, remove it once a DELETE returns status deleted. At the end, even after a failure, send DELETE /v2/monitors/{id} for every id left on the list and go on to the next id when one fails; a 404 not_found is fine once the id is found in GET /v2/monitors?status=deleted (follow next_cursor through every page); GET /v2/monitors/{id} on a deleted monitor is a 404, never status deleted. Ids: curl tab, Go tab, free probe, claim probes that returned 201, the agent's monitor. Then GET /v2/monitors?status=active lists none of this run's ids and GET /v2/monitors?status=deleted, read through every page, lists them all."
+  - "Keep a list of monitor ids still to delete: add each id when its create succeeds, remove it once a DELETE returns status deleted. At the end, even after a failure, send DELETE /v2/monitors/{id} for every id left on the list and go on to the next id when one fails; a 404 not_found is fine once the id is found in GET /v2/monitors?status=deleted (follow next_cursor through every page); GET /v2/monitors/{id} on a deleted monitor is a 404, never status deleted. Ids: curl tab, TypeScript, Python, Go and Rust tabs, free probe, claim probes that returned 201, the agent's monitor. Then GET /v2/monitors?status=active lists none of this run's ids and GET /v2/monitors?status=deleted, read through every page, lists them all."
 findings: []
