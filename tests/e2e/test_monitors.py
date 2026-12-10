@@ -1,4 +1,4 @@
-"""monitors — the Monitors API (/v1/monitors) through the CLI, against the live API.
+"""monitors-v1 — the Monitors API (/v1/monitors) through the CLI, against the live API.
 
 Read-only calls (list, stats, an unknown id), the keyless refusal, and one
 full lifecycle: create → get → results → pause → resume → delete. The lifecycle monitor
@@ -15,7 +15,7 @@ from conftest import E2E_PREFIX, assert_pretty_on_stdout, e2e_name
 
 def test_monitors_need_a_key(kn_fresh):
     # No stored key, no --api-key: refused before any request.
-    res = kn_fresh("monitors", "list", key=False)
+    res = kn_fresh("monitors-v1", "list", key=False)
     assert res.code == 3, (res.out, res.err)
     data = res.yaml()
     assert data["type"] == "authentication_error"
@@ -25,12 +25,12 @@ def test_monitors_need_a_key(kn_fresh):
 
 @pytest.mark.offline
 def test_monitors_need_a_key_json(kn_fresh):
-    res = kn_fresh("monitors", "list", "--json", key=False)
+    res = kn_fresh("monitors-v1", "list", "--json", key=False)
     assert res.code == 3, (res.out, res.err)
     data = res.json()
     assert data["type"] == "authentication_error"
     assert "keenable login" in data["hint"]
-    assert set(data) == set(kn_fresh("monitors", "list", key=False).yaml())
+    assert set(data) == set(kn_fresh("monitors-v1", "list", key=False).yaml())
     assert res.err.startswith("error: ")
 
 
@@ -38,13 +38,13 @@ def test_monitors_need_a_key_json(kn_fresh):
 def test_monitors_json_conflicts_with_pretty(kn_fresh):
     # -p and --json are global on `monitors`: refused on either level.
     for args in (["list", "--json", "-p"], ["--json", "list", "-p"], ["-p", "stats", "--json"]):
-        res = kn_fresh("monitors", *args, key=False)
+        res = kn_fresh("monitors-v1", *args, key=False)
         assert res.code == 2, args
         assert res.out == ""
 
 
 def test_monitors_list(kn):
-    res = kn("monitors", "list", "--limit", "5")
+    res = kn("monitors-v1", "list", "--limit", "5")
     assert res.code == 0, res.err
     data = res.yaml()
     assert isinstance(data["data"], list)
@@ -56,13 +56,13 @@ def test_monitors_list(kn):
 
 
 def test_monitors_list_fields_and_jq(kn):
-    res = kn("monitors", "list", "--limit", "5", "--fields", "id,object")
+    res = kn("monitors-v1", "list", "--limit", "5", "--fields", "id,object")
     assert res.code == 0, res.err
     data = res.json()  # --fields implies --json
     assert "has_more" in data  # top-level keys stay
     for m in data["data"]:
         assert list(m) == ["id", "object"], m
-    res = kn("monitors", "list", "--limit", "5", "--jq", ".data[].id")
+    res = kn("monitors-v1", "list", "--limit", "5", "--jq", ".data[].id")
     assert res.code == 0, res.err
     for line in res.out.splitlines():
         assert line.startswith("mon_"), line  # raw strings, no quotes
@@ -70,13 +70,13 @@ def test_monitors_list_fields_and_jq(kn):
 
 def test_monitors_stats_fields(kn):
     # stats is one object: --fields keeps its own keys.
-    res = kn("monitors", "stats", "--fields", "total")
+    res = kn("monitors-v1", "stats", "--fields", "total")
     assert res.code == 0, res.err
     assert list(res.json()) == ["total"]
 
 
 def test_monitors_stats(kn):
-    res = kn("monitors", "stats")
+    res = kn("monitors-v1", "stats")
     assert res.code == 0, res.err
     data = res.yaml()
     assert isinstance(data["total"], int)
@@ -85,18 +85,18 @@ def test_monitors_stats(kn):
 
 
 def test_monitors_stats_json_and_pretty(kn):
-    res = kn("monitors", "stats", "--json")
+    res = kn("monitors-v1", "stats", "--json")
     assert res.code == 0, res.err
     assert isinstance(res.json()["total"], int)
     assert res.err == ""
 
-    pretty = kn("monitors", "stats", "-p")
+    pretty = kn("monitors-v1", "stats", "-p")
     assert_pretty_on_stdout(pretty)
     assert "total" in pretty.out
 
 
 def test_monitors_get_unknown_id(kn):
-    res = kn("monitors", "get", "mon_000000000000000000000000")
+    res = kn("monitors-v1", "get", "mon_000000000000000000000000")
     assert res.code == 8, (res.out, res.err)  # invalid request
     data = res.yaml()
     assert data["code"] == "not_found"
@@ -105,18 +105,18 @@ def test_monitors_get_unknown_id(kn):
 
 def _delete_leftovers(kn):
     """Delete monitors an interrupted earlier run left behind."""
-    res = kn("monitors", "list", "--name", E2E_PREFIX, "--limit", "100")
+    res = kn("monitors-v1", "list", "--name", E2E_PREFIX, "--limit", "100")
     assert res.code == 0, res.err
     for m in res.yaml()["data"]:
         if (m.get("name") or "").startswith(E2E_PREFIX):
-            kn("monitors", "delete", m["id"], "--yes")
+            kn("monitors-v1", "delete", m["id"], "--yes")
 
 
 def test_monitor_lifecycle(kn):
     _delete_leftovers(kn)
 
     name = e2e_name()
-    res = kn("monitors", "create", "new Rust compiler releases", "--name", name,
+    res = kn("monitors-v1", "create", "new Rust compiler releases", "--name", name,
              "--max-results", "3")
     # A full organization fails loudly instead of skipping: a silent skip would
     # hide that the lifecycle stopped being tested. Free some monitors (pause or
@@ -135,41 +135,41 @@ def test_monitor_lifecycle(kn):
         assert created["search"]["max_results"] == 3
         assert created["schedule"] is None
 
-        got = kn("monitors", "get", mon_id)
+        got = kn("monitors-v1", "get", mon_id)
         assert got.code == 0, got.err
         assert got.yaml()["id"] == mon_id
         for gone_field in ("agent_run_id", "backfill", "memory_scope",
                            "estimated_cost_usd", "cost_this_month_usd"):
             assert gone_field not in got.yaml(), gone_field
 
-        got_json = kn("monitors", "get", mon_id, "--json")
+        got_json = kn("monitors-v1", "get", mon_id, "--json")
         assert got_json.code == 0, got_json.err
         # Same fields, in the same order (YAML parses the timestamps, so
         # compare the keys and the id rather than whole values).
         assert list(got_json.json()) == list(got.yaml())
         assert got_json.json()["id"] == mon_id
         assert got_json.err == ""
-        got_pretty = kn("monitors", "get", mon_id, "-p")
+        got_pretty = kn("monitors-v1", "get", mon_id, "-p")
         assert_pretty_on_stdout(got_pretty)
         assert name in got_pretty.out and mon_id in got_pretty.out
 
         # A new monitor has no results yet; the list shape is still there.
-        results = kn("monitors", "results", mon_id)
+        results = kn("monitors-v1", "results", mon_id)
         assert results.code == 0, (results.out, results.err)
         assert results.yaml()["data"] == []
         assert results.yaml()["has_more"] is False
 
-        paused = kn("monitors", "pause", mon_id)
+        paused = kn("monitors-v1", "pause", mon_id)
         assert paused.code == 0, paused.err
         assert paused.yaml()["status"] == "paused"
 
-        resumed = kn("monitors", "resume", mon_id)
+        resumed = kn("monitors-v1", "resume", mon_id)
         assert resumed.code == 0, resumed.err
         assert resumed.yaml()["status"] == "active"
     finally:
-        deleted = kn("monitors", "delete", mon_id, "--yes")
+        deleted = kn("monitors-v1", "delete", mon_id, "--yes")
         assert deleted.code == 0, (deleted.out, deleted.err)
 
-    gone = kn("monitors", "get", mon_id)
+    gone = kn("monitors-v1", "get", mon_id)
     assert gone.code == 8, (gone.out, gone.err)
     assert gone.yaml()["code"] == "not_found"

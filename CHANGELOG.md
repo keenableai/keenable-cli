@@ -10,6 +10,17 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Breaking:** `keenable monitors` now calls Live Monitors v2 (`/v2/monitors`).
+  Commands: `create`, `list`, `get`, `update`, `pause`, `resume`, `trigger`,
+  `deliveries` (the deliveries and their `results`, `--after` to read on),
+  `delete` (restorable for 30 days) and the new `restore`; `results`, `runs`,
+  `run` and `stats` are gone (the v1 commands stay under the hidden
+  `keenable monitors-v1`). Flags: `--query` (or the topic), `--objective`,
+  `--exclude-domain`, `--moderation`, `--max-results N|unlimited`,
+  `--min-importance regular|notable|major`, `--interval` (one unit, from `5m`)
+  or `--cron` with `--timezone`, `--webhook` with `--event` and
+  `--webhook-header "Name: value"`, `--metadata`, `--idempotency-key`;
+  `--every`, `--once`, `--include-domain` and `--text` are gone.
 - Error objects (YAML and `--json`) of `search`, `fetch`, `monitors` and the agent
   login steps end with `status`, the HTTP status code of the failed request. A network
   error has no `status`. New keys go after the existing ones, so scripts that read the
