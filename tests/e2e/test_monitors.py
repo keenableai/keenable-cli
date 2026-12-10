@@ -1,20 +1,25 @@
-"""monitors-v1 and monitors — the Monitors API (/v1/monitors and /v2/monitors) through the CLI, against the live API.
+"""monitors: Live Monitors (/v2/monitors) through the CLI, against the live API.
 
-Read-only calls (list, stats, an unknown id), the keyless refusal, and two
-lifecycles. v1: create → get → results → pause → resume → delete; the monitor
-has no schedule and no webhook, so it never runs or sends anything. v2: create
-with --live and a numeric --snippet-max-length → get → update the length to
-`default` → get → delete; it has no webhook, and its query names no real topic,
-so a delivery it makes has no results (only a delivery with results is paid).
-Both are deleted at the end. An organization's active monitors are capped (v1
-and v2 together), so each test frees what it made. Monitors left behind by an
-interrupted run are deleted before the next create: v1 ones by name prefix,
-v2 ones only when tagged with the suite's owner metadata or named and queried
-exactly as the suite makes them.
+Read-only calls (list, an unknown id), the keyless refusal, the hints for
+removed v1 commands, and two lifecycles. One: create with --live and a
+numeric --snippet-max-length → get → update the length to `default` → get →
+delete. Two: create with --interval 1d → trigger → read and page the
+deliveries → delete → deleted list → restore → delete. Neither has a webhook,
+and their queries name no real topic, so a delivery has no results (only a
+delivery with results is paid). An organization's active monitors are capped,
+so each test frees what it made. Monitors left behind by an interrupted run
+are deleted before the next create, only when tagged with the suite's owner
+metadata or named and queried exactly as the suite makes them.
 """
 
+import ipaddress
+import json
+import os
 import re
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import pytest
 
@@ -23,7 +28,7 @@ from conftest import E2E_PREFIX, assert_pretty_on_stdout, e2e_name
 
 def test_monitors_need_a_key(kn_fresh):
     # No stored key, no --api-key: refused before any request.
-    res = kn_fresh("monitors-v1", "list", key=False)
+    res = kn_fresh("monitors", "list", key=False)
     assert res.code == 3, (res.out, res.err)
     data = res.yaml()
     assert data["type"] == "authentication_error"
@@ -33,20 +38,20 @@ def test_monitors_need_a_key(kn_fresh):
 
 @pytest.mark.offline
 def test_monitors_need_a_key_json(kn_fresh):
-    res = kn_fresh("monitors-v1", "list", "--json", key=False)
+    res = kn_fresh("monitors", "list", "--json", key=False)
     assert res.code == 3, (res.out, res.err)
     data = res.json()
     assert data["type"] == "authentication_error"
     assert "keenable login" in data["hint"]
-    assert set(data) == set(kn_fresh("monitors-v1", "list", key=False).yaml())
+    assert set(data) == set(kn_fresh("monitors", "list", key=False).yaml())
     assert res.err.startswith("error: ")
 
 
 @pytest.mark.offline
 def test_monitors_json_conflicts_with_pretty(kn_fresh):
     # -p and --json are global on `monitors`: refused on either level.
-    for args in (["list", "--json", "-p"], ["--json", "list", "-p"], ["-p", "stats", "--json"]):
-        res = kn_fresh("monitors-v1", *args, key=False)
+    for args in (["list", "--json", "-p"], ["--json", "list", "-p"], ["-p", "get", "mon_1", "--json"]):
+        res = kn_fresh("monitors", *args, key=False)
         assert res.code == 2, args
         assert res.out == ""
 
@@ -54,11 +59,11 @@ def test_monitors_json_conflicts_with_pretty(kn_fresh):
 @pytest.mark.offline
 def test_monitors_v1_commands_and_flags_name_their_replacement(kn_fresh):
     cases = [
-        (["results", "mon_1"], ["keenable monitors deliveries <ID>", "keenable monitors-v1 results"]),
-        (["stats"], ["keenable monitors list", "keenable monitors-v1 stats"]),
-        (["create", "q", "--every", "1d"], ["use --interval", "keenable monitors-v1 create"]),
-        (["create", "q", "--once", "2h"], ["no one-time schedule", "keenable monitors-v1 create"]),
-        (["update", "mon_1", "--include-domain", "x.com"], ["--exclude-domain", "keenable monitors-v1 update"]),
+        (["results", "mon_1"], ["keenable monitors deliveries <ID>", "/v1/monitors"]),
+        (["stats"], ["keenable monitors list", "/v1/monitors"]),
+        (["create", "q", "--every", "1d"], ["use --interval", "/v1/monitors"]),
+        (["create", "q", "--once", "2h"], ["no one-time schedule", "/v1/monitors"]),
+        (["update", "mon_1", "--include-domain", "x.com"], ["--exclude-domain", "/v1/monitors"]),
     ]
     for args, expected in cases:
         res = kn_fresh("monitors", *args, key=False)
@@ -66,6 +71,16 @@ def test_monitors_v1_commands_and_flags_name_their_replacement(kn_fresh):
         assert res.out == "", args
         for text in expected:
             assert text in res.err, (args, res.err)
+        assert "monitors-v1" not in res.err, (args, res.err)
+
+
+@pytest.mark.offline
+def test_monitors_v1_command_is_gone(kn_fresh):
+    # Removed in 0.13.1: clap's unknown-subcommand error, exit 2.
+    res = kn_fresh("monitors-v1", "list", key=False)
+    assert res.code == 2, (res.out, res.err)
+    assert res.out == ""
+    assert "monitors-v1" not in kn_fresh("--help", key=False).out
 
 
 @pytest.mark.offline
@@ -88,7 +103,7 @@ def test_monitors_v1_hint_leaves_help_and_values_to_clap(kn_fresh):
 
 
 def test_monitors_list(kn):
-    res = kn("monitors-v1", "list", "--limit", "5")
+    res = kn("monitors", "list", "--limit", "5")
     assert res.code == 0, res.err
     data = res.yaml()
     assert isinstance(data["data"], list)
@@ -96,134 +111,196 @@ def test_monitors_list(kn):
     assert "has_more" in data
     for m in data["data"]:
         assert m["id"].startswith("mon_"), m
-        assert m["object"] == "monitor"
 
 
 def test_monitors_list_fields_and_jq(kn):
-    res = kn("monitors-v1", "list", "--limit", "5", "--fields", "id,object")
+    res = kn("monitors", "list", "--limit", "5", "--fields", "id,status")
     assert res.code == 0, res.err
     data = res.json()  # --fields implies --json
     assert "has_more" in data  # top-level keys stay
     for m in data["data"]:
-        assert list(m) == ["id", "object"], m
-    res = kn("monitors-v1", "list", "--limit", "5", "--jq", ".data[].id")
+        assert list(m) == ["id", "status"], m
+    res = kn("monitors", "list", "--limit", "5", "--jq", ".data[].id")
     assert res.code == 0, res.err
     for line in res.out.splitlines():
         assert line.startswith("mon_"), line  # raw strings, no quotes
 
 
-def test_monitors_stats_fields(kn):
-    # stats is one object: --fields keeps its own keys.
-    res = kn("monitors-v1", "stats", "--fields", "total")
-    assert res.code == 0, res.err
-    assert list(res.json()) == ["total"]
-
-
-def test_monitors_stats(kn):
-    res = kn("monitors-v1", "stats")
-    assert res.code == 0, res.err
-    data = res.yaml()
-    assert isinstance(data["total"], int)
-    assert set(data["by_status"]) >= {"active", "paused"}
-    assert isinstance(data["by_schedule"], dict)
-
-
-def test_monitors_stats_json_and_pretty(kn):
-    res = kn("monitors-v1", "stats", "--json")
-    assert res.code == 0, res.err
-    assert isinstance(res.json()["total"], int)
-    assert res.err == ""
-
-    pretty = kn("monitors-v1", "stats", "-p")
+def test_monitors_list_pretty(kn):
+    pretty = kn("monitors", "list", "--limit", "5", "-p")
     assert_pretty_on_stdout(pretty)
-    assert "total" in pretty.out
 
 
 def test_monitors_get_unknown_id(kn):
-    res = kn("monitors-v1", "get", "mon_000000000000000000000000")
+    res = kn("monitors", "get", "mon_000000000000000000000000")
     assert res.code == 8, (res.out, res.err)  # invalid request
     data = res.yaml()
     assert data["code"] == "not_found"
     assert data["request_id"]
 
 
-def _delete_leftovers(kn):
-    """Delete monitors an interrupted earlier run left behind."""
-    res = kn("monitors-v1", "list", "--name", E2E_PREFIX, "--limit", "100")
-    assert res.code == 0, res.err
-    for m in res.yaml()["data"]:
-        if (m.get("name") or "").startswith(E2E_PREFIX):
-            gone = kn("monitors-v1", "delete", m["id"], "--yes")
-            assert gone.code == 0, (m["id"], gone.out, gone.err)
+# The only query the v1 lifecycle of CLI 0.10.0 to 0.13.0 created monitors with.
+V1_SUITE_QUERY = "new Rust compiler releases"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib copies X-API-Key onto a redirect to any host; never follow one."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise AssertionError(f"v1 cleanup: the API redirected ({code}); not following it with the key")
+
+
+_V1_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _v1_base():
+    """The API base by the CLI's rule (blank is production; https, or http to
+    localhost or a loopback IP; no user, password, query or fragment): the key goes there."""
+    base = (os.environ.get("KEENABLE_API_URL") or "").strip().rstrip("/") or "https://api.keenable.ai"
+    url = urllib.parse.urlsplit(base)
+    host = url.hostname or ""
+    try:
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    ok = (url.username is None and url.password is None and not url.query and not url.fragment
+          and ((url.scheme == "https" and host) or (url.scheme == "http" and loopback)))
+    assert ok, "KEENABLE_API_URL must be https, or http to localhost or a loopback IP, without a user or password"
+    return base
+
+
+def _v1(method, path):
+    """A direct call to the v1 Monitors API, which the CLI no longer has a command for."""
+    req = urllib.request.Request(_v1_base() + path, method=method,
+                                 headers={"X-API-Key": os.environ["KEENABLE_API_KEY"]})
+    with _V1_OPENER.open(req, timeout=30) as resp:
+        body = resp.read()
+    return json.loads(body) if body else None
+
+
+def _v1_suite_leftovers(monitors):
+    """Ids of v1 monitors the suite made: an e2e_name() name and the suite's query.
+
+    Anything else, a suite name with another query included, is left alone:
+    v1 has no restore."""
+    ids = []
+    for m in monitors:
+        name = m.get("name") or ""
+        query = ((m.get("search") or {}).get("query")) or m.get("query") or ""
+        if (name.startswith(E2E_PREFIX)
+                and re.fullmatch(r"[0-9a-f]{12}", name[len(E2E_PREFIX):])
+                and query == V1_SUITE_QUERY):
+            ids.append(m["id"])
+    return ids
+
+
+class _V1Retired(Exception):
+    """The first v1 list was a 404 or 410: the endpoint is gone."""
+
+
+def _v1_pages(get):
+    """Every page of the name-filtered v1 list, following next_cursor.
+
+    Only the first request's 404/410 means v1 is retired (_V1Retired); a
+    later one, or has_more without a new cursor, fails."""
+    path = "/v1/monitors?limit=100&name=" + urllib.parse.quote(E2E_PREFIX)
+    cursor, seen = None, set()
+    while True:
+        try:
+            page = get(path + ("&cursor=" + urllib.parse.quote(cursor) if cursor else ""))
+        except urllib.error.HTTPError as e:
+            if cursor is None and e.code in (404, 410):
+                raise _V1Retired() from None
+            raise
+        yield page.get("data") or []
+        if not page.get("has_more"):
+            return
+        cursor = page.get("next_cursor")
+        assert cursor and cursor not in seen, "v1 list: has_more without a new next_cursor"
+        seen.add(cursor)
+
+
+def _delete_v1_leftovers():
+    """Delete v1 monitors that an interrupted release leg (CLI 0.13.0 and
+    earlier still runs the v1 lifecycle) left with this key: v1 and v2
+    monitors count toward the same active-monitor limit. All pages are read
+    before anything is deleted, so deleting can't shift the cursor. Once
+    /v1/monitors is retired (404 or 410 on the first list), there is nothing
+    left to clean; any other error fails the test."""
+    if not os.environ.get("KEENABLE_API_KEY"):
+        return
+    try:
+        ids = [i for page in _v1_pages(lambda p: _v1("GET", p)) for i in _v1_suite_leftovers(page)]
+    except _V1Retired:
+        return
+    for mid in ids:
+        _v1("DELETE", "/v1/monitors/" + urllib.parse.quote(mid, safe=""))
+
+
+@pytest.mark.offline
+def test_v1_cleanup_takes_only_suite_monitors_across_pages():
+    name = E2E_PREFIX + "0123456789ab"
+    pages = {
+        None: {"data": [{"id": "mon_a", "name": name, "search": {"query": V1_SUITE_QUERY}},
+                        {"id": "mon_b", "name": name, "search": {"query": "a real topic"}}],
+               "has_more": True, "next_cursor": "c2"},
+        "c2": {"data": [{"id": "mon_c", "name": name, "query": V1_SUITE_QUERY},
+                        {"id": "mon_d", "name": E2E_PREFIX + "mine", "search": {"query": V1_SUITE_QUERY}}],
+               "has_more": False, "next_cursor": None},
+    }
+
+    def get(path):
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        return pages[q.get("cursor", [None])[0]]
+
+    ids = [i for page in _v1_pages(get) for i in _v1_suite_leftovers(page)]
+    assert ids == ["mon_a", "mon_c"]
+
+
+def _http_error(code):
+    return urllib.error.HTTPError("https://api.keenable.ai/v1/monitors", code, "x", {}, None)
+
+
+@pytest.mark.offline
+def test_v1_cleanup_stops_only_on_a_retired_first_page():
+    def gone(path):
+        raise _http_error(410)
+    with pytest.raises(_V1Retired):
+        list(_v1_pages(gone))
+
+    calls = []
+
+    def later_404(path):
+        calls.append(path)
+        if len(calls) == 1:
+            return {"data": [], "has_more": True, "next_cursor": "c2"}
+        raise _http_error(404)
+    with pytest.raises(urllib.error.HTTPError):
+        list(_v1_pages(later_404))
+
+    def stuck(path):
+        return {"data": [], "has_more": True, "next_cursor": None}
+    with pytest.raises(AssertionError):
+        list(_v1_pages(stuck))
+
+
+@pytest.mark.offline
+def test_v1_cleanup_base_follows_the_cli_rule(monkeypatch):
+    for ok, base in [("https://api.keenable.ai", ""), ("https://api.keenable.ai", "  "),
+                     ("http://127.0.0.1:8080", "http://127.0.0.1:8080/"), ("http://[::1]:9", "http://[::1]:9")]:
+        monkeypatch.setenv("KEENABLE_API_URL", base)
+        assert _v1_base() == ok
+    for bad in ["http://127.evil.example", "http://api.keenable.ai", "https://u:p@api.keenable.ai", "https://api.keenable.ai/?x=1"]:
+        monkeypatch.setenv("KEENABLE_API_URL", bad)
+        with pytest.raises(AssertionError):
+            _v1_base()
 
 
 @pytest.fixture(scope="module")
 def no_leftovers(kn):
-    """Free the slots of v1 and v2 monitors an interrupted run left, before either lifecycle creates one."""
-    _delete_leftovers(kn)
+    """Free the slots of monitors an interrupted run left, before a lifecycle creates one."""
+    _delete_v1_leftovers()
     _delete_live_leftovers(kn)
-
-
-def test_monitor_lifecycle(kn, no_leftovers):
-
-    name = e2e_name()
-    res = kn("monitors-v1", "create", "new Rust compiler releases", "--name", name,
-             "--max-results", "3")
-    # A full organization fails loudly instead of skipping: a silent skip would
-    # hide that the lifecycle stopped being tested. Free some monitors (pause or
-    # delete leftovers) in the organization that owns KEENABLE_API_KEY.
-    assert "monitor_limit_reached" not in res.out, (
-        "the organization behind KEENABLE_API_KEY is at its active-monitor limit "
-        "(v1 and v2 monitors count together); pause or delete unused monitors there")
-    assert res.code == 0, (res.out, res.err)
-    created = res.yaml()
-    mon_id = created["id"]
-    try:
-        assert mon_id.startswith("mon_")
-        assert created["name"] == name
-        assert created["status"] == "active"
-        assert created["search"]["query"] == "new Rust compiler releases"
-        assert created["search"]["max_results"] == 3
-        assert created["schedule"] is None
-
-        got = kn("monitors-v1", "get", mon_id)
-        assert got.code == 0, got.err
-        assert got.yaml()["id"] == mon_id
-        for gone_field in ("agent_run_id", "backfill", "memory_scope",
-                           "estimated_cost_usd", "cost_this_month_usd"):
-            assert gone_field not in got.yaml(), gone_field
-
-        got_json = kn("monitors-v1", "get", mon_id, "--json")
-        assert got_json.code == 0, got_json.err
-        # Same fields, in the same order (YAML parses the timestamps, so
-        # compare the keys and the id rather than whole values).
-        assert list(got_json.json()) == list(got.yaml())
-        assert got_json.json()["id"] == mon_id
-        assert got_json.err == ""
-        got_pretty = kn("monitors-v1", "get", mon_id, "-p")
-        assert_pretty_on_stdout(got_pretty)
-        assert name in got_pretty.out and mon_id in got_pretty.out
-
-        # A new monitor has no results yet; the list shape is still there.
-        results = kn("monitors-v1", "results", mon_id)
-        assert results.code == 0, (results.out, results.err)
-        assert results.yaml()["data"] == []
-        assert results.yaml()["has_more"] is False
-
-        paused = kn("monitors-v1", "pause", mon_id)
-        assert paused.code == 0, paused.err
-        assert paused.yaml()["status"] == "paused"
-
-        resumed = kn("monitors-v1", "resume", mon_id)
-        assert resumed.code == 0, resumed.err
-        assert resumed.yaml()["status"] == "active"
-    finally:
-        deleted = kn("monitors-v1", "delete", mon_id, "--yes")
-        assert deleted.code == 0, (deleted.out, deleted.err)
-
-    gone = kn("monitors-v1", "get", mon_id)
-    assert gone.code == 8, (gone.out, gone.err)
-    assert gone.yaml()["code"] == "not_found"
 
 
 E2E_OWNER = ("owner", "keenable-cli-e2e")

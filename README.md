@@ -303,28 +303,9 @@ keenable monitors restore mon_123
 
 Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule`, and `--live` sends `"schedule": "live"` (`--no-schedule` still works on `update` as a deprecated name for `--live`); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10); `--snippet-max-length` (180 to 10000) caps each result's snippet, and `default` sends `null` for the server's own length; `--min-importance` is `regular`, `notable` or `major`. Delivery ids are strings such as `dlv_42`: pass the last one you read as `--after`. A deleted monitor shows `status: deleted`, `deleted_at` and `restorable_until`; `list --status deleted` lists them. `update` sends only the flags given. Omitted search settings keep their values. Use `--webhook` with `--event`, `--webhook-header` or `--webhook-header-env`.
 
-Use `keenable monitors-v1` for existing v1 monitors and page watches.
+`create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. `delete` asks first, naming the monitor. Without a terminal it refuses with exit code 1 and `code: confirmation_required` unless `--yes` is on the command line; `KEENABLE_YES` does not apply to it. Agents should confirm with the user before passing `--yes`.
 
-### Legacy v1 commands
-
-A monitor watches the web for news about a topic: every newly crawled page that is news about it is kept as a result of that monitor, and sent to your webhook or returned in scheduled runs. Monitors need an API key (`keenable login`). v1 monitors are not billed: their requests, runs and webhook deliveries cost nothing. An organization can have 20 active monitors by default, v1 and v2 together. See [Monitors](https://docs.keenable.ai/products/monitors).
-
-```bash
-keenable monitors-v1 create "new open-weights LLM releases" --every 1d     # Daily runs
-keenable monitors-v1 create "Series A rounds in robotics" --cron "0 9 * * 1-5" --timezone Europe/Paris
-keenable monitors-v1 create "CVE in OpenSSL" --webhook https://example.com/hook   # Each result to a webhook as it is found
-keenable monitors-v1 list -p                                               # Your organization's monitors
-keenable monitors-v1 list --json                                           # The same as compact JSON
-keenable monitors-v1 list --fields id,name,status                          # Only these keys of each monitor
-keenable monitors-v1 results mon_123 --min-importance 4 -p                 # The important results it found
-keenable monitors-v1 update mon_123 --every 6h                             # Change only what you pass
-keenable monitors-v1 trigger mon_123                                       # Run now
-keenable monitors-v1 runs mon_123 --limit 1                                # The latest run
-keenable monitors-v1 pause mon_123                                         # Stop it for a while (resume to restart)
-keenable monitors-v1 delete mon_123 --yes                                  # Delete it and its results
-```
-
-`create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. By default a webhook gets the lifecycle and run events plus `monitor.result.found` and `monitor.result.changed`, and `monitor.page.changed` once a page is attached; `--event` sends only the events you list. `--idempotency-key` makes a retried create return the same monitor. Output is YAML by default, compact JSON with `--json` and readable with `-p`; errors and exit codes are the same as for search and fetch. `delete` asks first, naming the monitor. Without a terminal it refuses with exit code 1 and `code: confirmation_required` unless `--yes` is on the command line; `KEENABLE_YES` does not apply to it, since the delete can't be undone. Agents should confirm with the user before passing `--yes`.
+v1 monitors have no CLI command since 0.13.1. Existing ones stay reachable with direct HTTP calls to `https://api.keenable.ai/v1/monitors` (with your `X-API-Key`) until that API is retired; responses carry `Deprecation` and `Sunset` headers with the date.
 
 ### Errors and exit codes in scripts
 
