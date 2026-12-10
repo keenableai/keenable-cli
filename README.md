@@ -284,21 +284,42 @@ When content is cut at the character cap, it ends with the API's truncation note
 
 ### Monitors
 
+A monitor is a standing search: each newly crawled page that is news about its topic is a result. Results are delivered live (as soon as found) or on a schedule (`--interval 6h`, or `--cron` with `--timezone`), to your webhook or read with `deliveries`. Only a delivery with results is paid. Monitors need an API key (`keenable login`). See [Monitors](https://docs.keenable.ai/products/monitors).
+
+```sh
+keenable monitors create "Semiconductor plant openings" --min-importance notable --max-results 5 --idempotency-key plants
+keenable monitors create "Series A rounds in robotics" --objective 'Only rounds over $10M' --exclude-domain example.com
+keenable monitors create "CVE in OpenSSL" --webhook https://example.com/hook --webhook-header "Authorization: Bearer $TOKEN"
+keenable monitors list --status active
+keenable monitors deliveries mon_123 --after 42 --json
+keenable monitors update mon_123 --cron "0 9 * * 1-5" --timezone Europe/Paris
+keenable monitors update mon_123 --max-results unlimited --no-schedule
+keenable monitors trigger mon_123
+keenable monitors delete mon_123        # asks first; restorable for 30 days
+keenable monitors restore mon_123
+```
+
+Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule` (`--no-schedule` sends `null`: live); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10). `update` sends only the flags given, with the query required for any nested search update. Omitted search settings keep their values. Use `--webhook` with `--event`, `--webhook-header` or `--webhook-header-env`.
+
+Use `keenable monitors-v1` for existing v1 monitors and page watches.
+
+### Legacy v1 commands
+
 A monitor watches the web for news about a topic: every newly crawled page that is news about it is kept as a result of that monitor, and sent to your webhook or returned in scheduled runs. Monitors need an API key (`keenable login`); they are free for now, with up to 100 active monitors per organization. See [Monitors](https://docs.keenable.ai/products/monitors).
 
 ```bash
-keenable monitors create "new open-weights LLM releases" --every 1d     # Daily runs
-keenable monitors create "Series A rounds in robotics" --cron "0 9 * * 1-5" --timezone Europe/Paris
-keenable monitors create "CVE in OpenSSL" --webhook https://example.com/hook   # Each result to a webhook as it is found
-keenable monitors list -p                                               # Your organization's monitors
-keenable monitors list --json                                           # The same as compact JSON
-keenable monitors list --fields id,name,status                          # Only these keys of each monitor
-keenable monitors results mon_123 --min-importance 4 -p                 # The important results it found
-keenable monitors update mon_123 --every 6h                             # Change only what you pass
-keenable monitors trigger mon_123                                       # Run now
-keenable monitors runs mon_123 --limit 1                                # The latest run
-keenable monitors pause mon_123                                         # Stop it for a while (resume to restart)
-keenable monitors delete mon_123 --yes                                  # Delete it and its results
+keenable monitors-v1 create "new open-weights LLM releases" --every 1d     # Daily runs
+keenable monitors-v1 create "Series A rounds in robotics" --cron "0 9 * * 1-5" --timezone Europe/Paris
+keenable monitors-v1 create "CVE in OpenSSL" --webhook https://example.com/hook   # Each result to a webhook as it is found
+keenable monitors-v1 list -p                                               # Your organization's monitors
+keenable monitors-v1 list --json                                           # The same as compact JSON
+keenable monitors-v1 list --fields id,name,status                          # Only these keys of each monitor
+keenable monitors-v1 results mon_123 --min-importance 4 -p                 # The important results it found
+keenable monitors-v1 update mon_123 --every 6h                             # Change only what you pass
+keenable monitors-v1 trigger mon_123                                       # Run now
+keenable monitors-v1 runs mon_123 --limit 1                                # The latest run
+keenable monitors-v1 pause mon_123                                         # Stop it for a while (resume to restart)
+keenable monitors-v1 delete mon_123 --yes                                  # Delete it and its results
 ```
 
 `create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. By default a webhook gets the lifecycle and run events plus `monitor.result.found` and `monitor.result.changed`, and `monitor.page.changed` once a page is attached; `--event` sends only the events you list. `--idempotency-key` makes a retried create return the same monitor. Output is YAML by default, compact JSON with `--json` and readable with `-p`; errors and exit codes are the same as for search and fetch. `delete` asks first, naming the monitor. Without a terminal it refuses with exit code 1 and `code: confirmation_required` unless `--yes` is on the command line; `KEENABLE_YES` does not apply to it, since the delete can't be undone. Agents should confirm with the user before passing `--yes`.

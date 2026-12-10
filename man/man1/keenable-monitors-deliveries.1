@@ -2,21 +2,21 @@
 .el .ds Aq '
 .TH keenable-monitors-deliveries 1 "" keenable "Keenable CLI"
 .SH NAME
-keenable\-monitors\-deliveries \- List a monitor\*(Aqs webhook deliveries of the last 7 days
+keenable\-monitors\-deliveries \- Read deliveries of the last 10 days, oldest first
 .SH SYNOPSIS
-\fBkeenable monitors deliveries\fR [\fB\-\-limit\fR <\fILIMIT\fR>] [\fB\-\-cursor\fR <\fICURSOR\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
+\fBkeenable monitors deliveries\fR [\fB\-\-after\fR <\fIAFTER\fR>] [\fB\-\-limit\fR <\fILIMIT\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
 .SH DESCRIPTION
-List a monitor\*(Aqs webhook deliveries of the last 7 days
+Read deliveries of the last 10 days, oldest first
 .SH OPTIONS
 .TP
-\fB\-\-limit\fR \fI<LIMIT>\fR
-How many to return (1\-100, default 50)
+\fB\-\-after\fR \fI<AFTER>\fR
+Only deliveries with an id greater than this one
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
 .TP
-\fB\-\-cursor\fR \fI<CURSOR>\fR
-next_cursor of the previous page
+\fB\-\-limit\fR \fI<LIMIT>\fR
+Deliveries per page, 1 to 100 (default 50)
 .TP
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
@@ -37,11 +37,15 @@ API key (overrides stored key)
 Print help
 .TP
 <\fIID\fR>
-The monitor\*(Aqs id (mon_...)
+
 .SH EXTRA
 .nf
-The place to look when a webhook seems quiet.
+Each delivery has its results, most important first. Pass the last delivery\*(Aqs id as \-\-after to
+read on.
 
-Example:
-  keenable monitors deliveries mon_123 \-p
+Examples:
+  keenable monitors deliveries mon_123                         YAML (for agents)
+  keenable monitors deliveries mon_123 \-p                      Readable output
+  keenable monitors deliveries mon_123 \-\-after 42 \-\-json       The ones after delivery 42
+  keenable monitors deliveries mon_123 \-\-jq \*(Aq.data[].results[].url\*(Aq   One URL per line
 .fi

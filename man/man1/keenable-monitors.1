@@ -2,11 +2,11 @@
 .el .ds Aq '
 .TH keenable-monitors 1 "" keenable "Keenable CLI"
 .SH NAME
-keenable\-monitors \- Watch the web for news about a topic (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
+keenable\-monitors \- Watch the web for news about a topic and read its deliveries (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH SYNOPSIS
 \fBkeenable monitors\fR [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIcommand\fR>
 .SH DESCRIPTION
-Watch the web for news about a topic (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
+Watch the web for news about a topic and read its deliveries (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH OPTIONS
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
@@ -32,66 +32,59 @@ Print help
 .SH SUBCOMMANDS
 .TP
 keenable\-monitors\-create(1)
-Create a monitor
+Start watching a topic; the first delivery comes at once
 .TP
 keenable\-monitors\-list(1)
-List your organization\*(Aqs monitors, newest first
+List monitors, newest first; use \-\-status deleted to list restorable monitors
 .TP
 keenable\-monitors\-get(1)
 Show one monitor
 .TP
 keenable\-monitors\-update(1)
-Change a monitor\*(Aqs name, query, schedule, sites or webhook
+Change a monitor; only the flags given are sent
 .TP
 keenable\-monitors\-pause(1)
-Pause a monitor: it stops finding results until resumed
+Pause a monitor (status: paused)
 .TP
 keenable\-monitors\-resume(1)
-Resume a paused monitor
-.TP
-keenable\-monitors\-delete(1)
-Delete a monitor and every result it found (cannot be undone)
+Resume a paused monitor (status: active)
 .TP
 keenable\-monitors\-trigger(1)
-Start a run now, outside the schedule
-.TP
-keenable\-monitors\-runs(1)
-List a monitor\*(Aqs runs, newest first
-.TP
-keenable\-monitors\-run(1)
-Show one run and its results
-.TP
-keenable\-monitors\-results(1)
-List the results a monitor found, newest first (its last 500)
+Run a monitor now; the run always makes a delivery, an empty one free
 .TP
 keenable\-monitors\-deliveries(1)
-List a monitor\*(Aqs webhook deliveries of the last 7 days
+Read deliveries of the last 10 days, oldest first
 .TP
-keenable\-monitors\-stats(1)
-Count your organization\*(Aqs monitors by status and schedule
+keenable\-monitors\-delivery\-page(1)
+Read more results within one delivery using its next_cursor
+.TP
+keenable\-monitors\-delete(1)
+Delete a monitor. It can be restored within 30 days
+.TP
+keenable\-monitors\-restore(1)
+Restore a monitor deleted in the last 30 days
 .SH EXTRA
 .nf
-A monitor is a standing query: every newly crawled page that is news about its topic is kept as a
-result of that monitor, and sent to your webhook or returned in scheduled runs. Needs an API key
-(run `keenable login`). Monitors are free for now; an organization holds up to 100 active monitors.
+A monitor is a standing search: each newly crawled page that is news about its topic is a result,
+delivered live (as soon as found) or on a schedule (\-\-interval, \-\-cron), to your webhook or read with
+`deliveries`. Needs an API key (run `keenable login`). Only a delivery with results is paid.
 
 Examples:
-  keenable monitors create "new open\-weights LLM releases" \-\-every 1d     Daily runs
-  keenable monitors create "EU AI Act enforcement" \-\-webhook https://example.com/hook
+  keenable monitors create "new open\-weights LLM releases" \-\-interval 1d   A delivery a day
+  keenable monitors create "EU AI Act enforcement" \-\-min\-importance notable
+  keenable monitors create "CVE in OpenSSL" \-\-webhook https://example.com/hook
                                                                           Each result to a webhook as it is found
   keenable monitors list \-p                                               Your organization\*(Aqs monitors
-  keenable monitors list \-\-json                                           The same as compact JSON (for scripts)
   keenable monitors list \-\-fields id,name,status                          Only these keys of each monitor (JSON)
-  keenable monitors results mon_123 \-\-jq \*(Aq.data[].url\*(Aq                    jq filter: one URL per line
-  keenable monitors results mon_123 \-\-min\-importance 4 \-p                 The important results it found
+  keenable monitors deliveries mon_123 \-\-jq \*(Aq.data[].results[].url\*(Aq       jq filter: one URL per line
   keenable monitors pause mon_123                                         Stop it for a while
-  keenable monitors delete mon_123 \-\-yes                                  Delete it and its results
+  keenable monitors delete mon_123 \-\-yes                                  Delete it (restore within 30 days)
 
 Output: YAML on stdout by default; \-\-json prints compact one\-line JSON; \-p prints a readable
 view on stdout, with the header, hints and errors on stderr. \-\-fields a,b keeps only those keys in
-each item of a list (`data`: monitors, results, runs, deliveries) or of the one object (a monitor,
-a run); \-\-jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings
-without quotes. Both imply \-\-json; errors print the JSON error, unfiltered.
+each item of a list (`data`: monitors, deliveries) or of the one object (a monitor); \-\-jq EXPR
+runs a jq filter over the JSON and prints each value on its own line, strings without quotes.
+Both imply \-\-json; errors print the JSON error, unfiltered.
 
 Docs: https://docs.keenable.ai/products/monitors
 

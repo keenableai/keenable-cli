@@ -10,6 +10,17 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Breaking:** `keenable monitors` now calls Live Monitors v2 (`/v2/monitors`).
+  Commands: `create`, `list`, `get`, `update`, `pause`, `resume`, `trigger`,
+  `deliveries` (the deliveries and their `results`, `--after` to read on),
+  `delete` (restorable for 30 days) and the new `restore`; `results`, `runs`,
+  `run` and `stats` are gone (the v1 commands stay under the hidden
+  `keenable monitors-v1`). Flags: `--query` (or the topic), `--objective`,
+  `--exclude-domain`, `--moderation`, `--max-results N|unlimited`,
+  `--min-importance regular|notable|major`, `--interval` (one unit, from `5m`)
+  or `--cron` with `--timezone`, `--webhook` with `--event` and
+  `--webhook-header "Name: value"`, `--metadata`, `--idempotency-key`;
+  `--every`, `--once`, `--include-domain` and `--text` are gone.
 - `keenable fetch` without an API key takes up to 20 URLs, like a keyed fetch, with
   `--max-chars`, `--prompt` and `--max-age-hours` (before: one URL). The free endpoint
   takes 10 URLs a call, so more go out as two calls, one after the other. Each URL
