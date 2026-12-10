@@ -13,6 +13,7 @@ flag) and --yes (skip the interactive confirmation).
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -219,6 +220,59 @@ def test_codex_reset_stops_when_the_record_cant_be_read(mcp):
     assert codex_cfg(home).read_text() == before  # entry and key untouched
 
     keenable_cfg.write_text(saved)  # fixed: the retry restores the value
+    assert mcp("reset", "--codex", "--yes", key=False).code == 0
+    assert 'web_search = "live"' in codex_cfg(home).read_text()
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("content", ["", " \n\t"])
+def test_codex_reset_stops_when_the_keenable_config_is_empty(mcp, content):
+    home = Path(mcp.home)
+    (home / ".codex").mkdir()
+    codex_cfg(home).write_text('web_search = "live"\n')
+    assert mcp("configure-mcp", "--codex", "--yes", key=False).code == 0
+    before = codex_cfg(home).read_text()
+    (home / ".keenable" / "config.json").write_text(content)
+
+    res = mcp("reset", "--codex", "--yes", key=False)
+    assert res.code == 1
+    assert "web_search" in res.err
+    assert codex_cfg(home).read_text() == before
+
+
+@pytest.mark.offline
+def test_codex_reset_drops_the_record_when_codex_is_gone(mcp):
+    home = Path(mcp.home)
+    (home / ".codex").mkdir()
+    codex_cfg(home).write_text('web_search = "live"\n')
+    assert mcp("configure-mcp", "--codex", "--yes", key=False).code == 0
+    shutil.rmtree(home / ".codex")
+
+    res = mcp("reset", "--codex", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert not (home / ".codex").exists()
+    assert "codex_web_search" not in read_json(home / ".keenable" / "config.json")
+
+
+@pytest.mark.offline
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="needs a directory the test user can't search",
+)
+def test_codex_reset_keeps_the_record_when_the_config_cant_be_reached(mcp):
+    home = Path(mcp.home)
+    codex_dir = home / ".codex"
+    codex_dir.mkdir()
+    codex_cfg(home).write_text('web_search = "live"\n')
+    assert mcp("configure-mcp", "--codex", "--yes", key=False).code == 0
+
+    codex_dir.chmod(0o600)
+    try:
+        assert mcp("reset", "--codex", "--yes", key=False).code == 1
+    finally:
+        codex_dir.chmod(0o700)
+    assert "codex_web_search" in read_json(home / ".keenable" / "config.json")
+
     assert mcp("reset", "--codex", "--yes", key=False).code == 0
     assert 'web_search = "live"' in codex_cfg(home).read_text()
 

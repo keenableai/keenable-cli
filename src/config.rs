@@ -323,15 +323,28 @@ fn try_update_config(
 /// the config. Best effort: when the lock file can't be created or locked,
 /// the update goes ahead unlocked, as it did before locking existed.
 fn lock_config() -> Option<fs::File> {
+    lock_file("config.json.lock")
+}
+
+/// An exclusive lock on `~/.keenable/<name>`, released when the file drops.
+/// Best effort, like `lock_config`.
+fn lock_file(name: &str) -> Option<fs::File> {
     ensure_private_config_dir().ok()?;
     let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(config_dir().join("config.json.lock"))
+        .open(config_dir().join(name))
         .ok()?;
     file.lock().ok()?;
     Some(file)
+}
+
+/// Held by configure-mcp and reset for Codex from reading Codex's config
+/// until the `codex_web_search` record matches what they wrote, so the two
+/// can't interleave and leave a record that no longer fits the file.
+pub fn lock_codex() -> Option<fs::File> {
+    lock_file("codex.lock")
 }
 
 pub fn set_config_value(key: &str, value: Value) {
@@ -636,8 +649,23 @@ pub fn record_codex_web_search(previous: Option<Value>) {
 /// config can't be read or parsed, or the record is malformed, so reset
 /// never mistakes an unreadable record for none.
 pub fn codex_web_search_record() -> Result<Option<Option<Value>>, String> {
-    let config =
-        read_config_checked().map_err(|(path, why)| format!("{} {why}", path.display()))?;
+    let path = config_file();
+    let content = match fs::read_to_string(&path) {
+        Ok(c) => Some(c),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{} could not be read ({e})", path.display())),
+    };
+    codex_web_search_in(content.as_deref()).map_err(|why| format!("{} {why}", path.display()))
+}
+
+/// The record in config.json's text (None: no file). An empty file is an
+/// error here, not an empty config: it may be a truncated one that held a
+/// record, and reset must not take that for "nothing to put back".
+fn codex_web_search_in(content: Option<&str>) -> Result<Option<Option<Value>>, String> {
+    if content.is_some_and(|c| c.trim().is_empty()) {
+        return Err("is empty".to_string());
+    }
+    let config = parse_config_for_write(content)?;
     codex_web_search_of(config.get(CODEX_WEB_SEARCH_RECORD))
 }
 
@@ -867,6 +895,19 @@ mod tests {
         );
         assert!(codex_web_search_of(Some(&serde_json::json!("live"))).is_err());
         assert!(codex_web_search_of(Some(&serde_json::json!({}))).is_err());
+    }
+
+    #[test]
+    fn codex_web_search_record_refuses_an_empty_config_file() {
+        assert_eq!(codex_web_search_in(None), Ok(None));
+        assert_eq!(codex_web_search_in(Some("{}")), Ok(None));
+        assert!(codex_web_search_in(Some("")).is_err());
+        assert!(codex_web_search_in(Some(" \n\t")).is_err());
+        assert!(codex_web_search_in(Some("[]")).is_err());
+        assert_eq!(
+            codex_web_search_in(Some(r#"{"codex_web_search": {"previous": "live"}}"#)),
+            Ok(Some(Some(Value::from("live"))))
+        );
     }
     use crate::constants::DEFAULT_API_BASE_URL;
     use serde_json::json;

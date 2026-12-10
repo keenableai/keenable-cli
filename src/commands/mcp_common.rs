@@ -512,6 +512,7 @@ async fn exit_unless_verified(
 }
 
 fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> bool {
+    let _codex_lock = (ide.flag == "codex").then(config::lock_codex);
     let Some(mut config) = read_config_for_write(&ide.config_path, "Fix the file and re-run.")
     else {
         return false;
@@ -968,20 +969,23 @@ pub fn reset(selected_flags: Vec<String>, yes: bool) {
     let all = all_ides();
     let detected: Vec<&IDEDef> = all.iter().filter(|ide| is_detected(ide)).collect();
 
-    let configured: Vec<&IDEDef> = detected
+    let configured: Vec<&IDEDef> = all
         .iter()
         .filter(|ide| {
-            has_product_entry(ide)
-                || (ide.flag == "codex" && has_codex_apps_cache())
-                // A web_search value still to put back, even when the entry
-                // is gone. A record that can't be read counts too: reset
-                // then reports it instead of passing over it.
-                || (ide.flag == "codex" && !matches!(config::codex_web_search_record(), Ok(None)))
-                // Permission changes still to undo, even when the entry is
-                // gone (removed by hand, or a reset that failed halfway).
-                || (ide.flag == "claude-code" && has_pending_claude_records())
+            // A web_search value still to put back, even when the entry is
+            // gone, and even when Codex itself is (reset then drops the
+            // record, so it can't be applied to a later install). A record
+            // that can't be read counts too: reset then reports it instead
+            // of passing over it.
+            (ide.flag == "codex" && !matches!(config::codex_web_search_record(), Ok(None)))
+                || is_detected(ide)
+                    && (has_product_entry(ide)
+                        || (ide.flag == "codex" && has_codex_apps_cache())
+                        // Permission changes still to undo, even when the
+                        // entry is gone (removed by hand, or a reset that
+                        // failed halfway).
+                        || (ide.flag == "claude-code" && has_pending_claude_records()))
         })
-        .copied()
         .collect();
 
     if selected_flags.is_empty() {
@@ -1081,6 +1085,7 @@ pub fn reset(selected_flags: Vec<String>, yes: bool) {
 /// (and approved) before the prompt: reset makes no permission change
 /// outside it, even if a file changed since.
 fn reset_ide(ide: &IDEDef, claude_plan: Option<&ClaudeResetPlan>) -> bool {
+    let _codex_lock = (ide.flag == "codex").then(config::lock_codex);
     let Some(mut config) = read_config_for_write(&ide.config_path, "Fix the file and re-run.")
     else {
         return false;
@@ -1187,7 +1192,12 @@ fn reset_ide(ide: &IDEDef, claude_plan: Option<&ClaudeResetPlan>) -> bool {
     // Step 4: Codex: restore web_search, clean the Codex Apps cache
     if ide.flag == "codex" {
         if let Some(previous) = codex_record {
-            if restore_codex_web_search_quiet(&mut config, previous) {
+            if is_missing(&ide.config_path) {
+                ui::sub_done(&format!(
+                    "{} is gone — dropping the saved {CODEX_WEB_SEARCH_KEY} value",
+                    display_path(&ide.config_path)
+                ));
+            } else if restore_codex_web_search_quiet(&mut config, previous) {
                 config_changed = true;
                 ui::sub_success(&format!(
                     "Restored Codex's built-in web search setting ({CODEX_WEB_SEARCH_KEY})"
@@ -1462,6 +1472,12 @@ fn show_reset_status(configured: &[&IDEDef]) {
 /// Strict read for paths that write the config back. On a read/parse error
 /// reports it and returns None — proceeding would replace the user's file
 /// with just our entries (see `read_config`).
+/// True only when the file is confirmed not to be there; a path that can't
+/// be checked (a permission error) is not missing.
+fn is_missing(path: &std::path::Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn read_config_for_write(path: &std::path::Path, consequence: &str) -> Option<Value> {
     match read_config(&path.to_path_buf()) {
         Ok(c) => Some(c),

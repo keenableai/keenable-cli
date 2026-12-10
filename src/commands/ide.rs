@@ -155,10 +155,14 @@ fn is_toml(path: &Path) -> bool {
 /// the config back MUST NOT proceed on `Err`, or they would replace the
 /// user's entire file with just the keenable entry.
 pub fn read_config(path: &PathBuf) -> Result<Value, String> {
-    if !path.exists() {
-        return Ok(json!({}));
-    }
-    let content = fs::read_to_string(path).map_err(|e| format!("cannot read: {}", e))?;
+    // Only a file that is really not there reads as empty: `Path::exists`
+    // is false on a permission error too, which would pass an unreadable
+    // config off as an empty one.
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(e) => return Err(format!("cannot read: {}", e)),
+    };
     let value: Value = if is_toml(path) {
         // Not the parser's Display: it quotes the offending line, which
         // can be the one holding the API key.
@@ -223,10 +227,10 @@ pub fn write_config(path: &PathBuf, config: &Value) -> Result<(), std::io::Error
 /// ~/.codex/config.toml); instead, subtrees whose JSON form is unchanged
 /// keep their original text and only changed/removed keys are rewritten.
 fn toml_patch(path: &PathBuf, desired: &Value) -> Result<String, std::io::Error> {
-    let original_text = if path.exists() {
-        fs::read_to_string(path)?
-    } else {
-        String::new()
+    let original_text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
     };
     let mut doc: toml_edit::DocumentMut = original_text
         .parse()
