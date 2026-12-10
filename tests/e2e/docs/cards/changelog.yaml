@@ -1,0 +1,61 @@
+# The changelog has no code blocks. Claims check that each entry still matches what shipped.
+page: changelog
+family: index
+surfaces: [rest, sdk-py, sdk-ts, cli, mcp]
+auth: both
+run: []
+claims:
+  - text: "December 2026: Time Machine searches and fetches each have their own limit of 20 per second by default; version lists count toward the fetch limit"
+    source: "backend:src/shared/helpers/orgRpsLimits.ts"
+  - text: "SDKs 0.5.0 (1 December) for Python, TypeScript, Go and Rust; 0.4.0 was never published"
+    source: "live: npm view keenable versions; pip index versions keenable"
+  - text: "SDK 0.5.0 adds identity(), billing(), search moderation, warnings and usage, session IDs, and max_age_hours=-1"
+    source: "sdk-py:keenable/client.py"
+  - text: "From SDK 0.5.0 a search without mode uses the organization's default mode instead of sending pro"
+    source: "sdk-py:keenable/client.py#search"
+  - text: "The Rust SDK 0.5.0 needs Rust 1.85 or newer"
+    source: "live: crates.io keenable 0.5.0 rust-version"
+  - text: "CLI 0.12.0 (30 November) adds keenable setup skills with five skills: keenable, keenable-search, keenable-fetch, keenable-research, keenable-docs-lookup"
+    source: "cli:setup skills"
+  - text: "CLI 0.12.0: configure-mcp lists changes and asks 'Make the changes above?'; logs to ~/.keenable/changes.jsonl; --keep-builtin-tools; KEENABLE_YES no longer approves monitors delete"
+    source: "cli:configure-mcp"
+  - text: "26 November: usage.cost, usage.balance and GET /v1/billing amounts add amount_decimal"
+    source: "openapi:/v1/billing#Money.amount_decimal"
+  - text: "26 November: retrieval.max_age_hours -1 reads only the indexed copy; a page with none fails with 404 not_stored"
+    source: "errors:not_stored"
+  - text: "25 November: POST /v1/time-machine/versions takes one url and lists acquired_at, newest first, with collapse, limit and cursor"
+    source: "openapi:/v1/time-machine/versions"
+  - text: "24 November: keyless POST /v1/fetch/public and keyless MCP fetch_page_content take up to 10 URLs"
+    source: "openapi:/v1/fetch/public#urls"
+  - text: "Old /v1/time_machine/ paths keep working until 1 March 2027"
+    source: "live: POST /v1/time_machine/search, read the Sunset header"
+  - text: "23 November: moderation (moderate or strict) replaces safety_mode; safety_mode stops working on 1 March 2027; sending both returns 400 invalid_parameter"
+    source: "openapi:/v1/search#moderation"
+  - text: "23 November: GET /v1/fetch and GET /v1/fetch/public stop working on 1 March 2027 and send Deprecation, Sunset and Link headers"
+    source: "live: GET /v1/fetch/public?url=https://example.com with X-Keenable-Title, read headers"
+  - text: "20 November: GET /v1/monitors/{id}/results replaces /pages; events monitor.result.found and monitor.result.changed replace monitor.hit and monitor.update"
+    source: "openapi:/v1/monitors/{id}/results"
+  - text: "18 November: MCP lists create_monitor, list_monitors, get_monitor_results and delete_monitor; get_monitor_results pages hold up to 50 results"
+    source: "mcp:tools/list"
+  - text: "17 November: Monitors free for now, up to 100 active monitors per organization"
+    source: "backend:src/services/monitors.service.ts"
+  - text: "exclude_domains takes up to 1,000 entries and a public suffix with a leading dot such as .gov"
+    source: "openapi:/v1/search#exclude_domains"
+  - text: "MCP fetch_page_content returns at most 20,000 characters when max_chars isn't set"
+    source: "mcp:tools/list"
+  - text: "CLI 0.5.1 exit codes: 3 auth, 4 rate limited, 5 out of credits, 6 page or site failed, 7 network, 8 invalid request, 9 server error"
+    source: "cli:search"
+  - text: "October 2026: /v1/x402/search and /v1/x402/fetch answer 402 with an x402 offer of $0.01 in USDC on Base"
+    source: "live: POST /v1/x402/search with no payment"
+  - text: "Versioning policy: at least 90 days' notice before anything you rely on stops working"
+    source: "live: consistency with https://docs.keenable.ai/versioning.md"
+  - text: "June 2026 'Published rate limits' entry: 10 requests/second per organization with a key, and a keyless hourly quota"
+    source: "live: read https://docs.keenable.ai/changelog.md and check that no keyless limit size appears"
+    # suspect: the June 2026 entry states the keyless hourly quota as a number. Keyless limit sizes must not be published; the rest of the docs say only 'limits apply and may change'.
+  - text: "November entry 'MCP: shorter fetches by default, and the rate limit in the instructions' says the server instructions state the rate limit"
+    source: "live: MCP initialize on https://api.keenable.ai/mcp, read instructions"
+    # suspect: those instructions currently state the keyless per-IP limit as numbers, which conflicts with the no-public-keyless-numbers rule.
+agent:
+  task: "Using only this page, list the API and SDK changes since 20 November that could break an existing integration, with the date of each and what to change."
+  expect: "The list includes at least: Monitors names (20 November, /pages to /results and the webhook event renames), GET /v1/fetch deprecation (sunset 1 March 2027), safety_mode to moderation (1 March 2027), SDK 0.5.0 default mode change, and CLI 0.12.0 KEENABLE_YES no longer approving monitors delete."
+findings: []

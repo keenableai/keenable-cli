@@ -1,0 +1,95 @@
+page: mcp-server
+family: mcp
+surfaces: [mcp, cli]
+auth: both
+run:
+  - block: "Install via CLI: keenable configure-mcp --all"
+    lang: bash
+    expect: "Run under an empty KEENABLE_HOME with fake client folders and --yes added. Exit 0; each detected client's config gets a keenable entry at https://api.keenable.ai/mcp (/mcp-public for keyless Codex)."
+    skip: null
+  - block: "Claude Code: claude mcp add keenable --transport http https://api.keenable.ai/mcp --scope user --header \"X-API-Key: keen_<your_key>\""
+    lang: bash
+    expect: "With the docs-qa key in place of the placeholder: exit 0, and /mcp in Claude Code lists 7 keenable tools when Monitors is on for the org."
+    skip: null
+  - block: "Codex: [mcp_servers.keenable] in ~/.codex/config.toml"
+    lang: toml
+    expect: "Codex starts without a browser sign-in and lists the keenable tools; keyless variant with url /mcp-public lists 3 tools."
+    skip: null
+  - block: "Other MCP clients: mcpServers.keenable JSON with url and headers"
+    lang: json
+    expect: "Valid JSON. A client that reads it (Cursor) lists search_web_pages, fetch_page_content and get_billing, plus the Monitors tools with a key."
+    skip: null
+  - block: "OpenAI API (Responses API): client.responses.create with an mcp tool"
+    lang: python
+    expect: "Needs OPENAI_API_KEY. Exit 0 and prints a non-empty answer; response.output contains an mcp_call to search_web_pages or fetch_page_content."
+    skip: null
+  - block: "Local bridge (with an API key): npx -y @keenable/mcp in mcpServers"
+    lang: json
+    expect: "npx -y @keenable/mcp starts under Node 18+ and answers tools/list over stdio with the same tools as /mcp."
+    skip: null
+  - block: "Verify the connection: search_web_pages arguments {query, published_after: 30d}"
+    lang: json
+    expect: "tools/call returns text blocks with Title: and URL: lines; no isError."
+    skip: null
+  - block: "Operator overrides: tools/call with _meta keenable/overrides mode realtime, skip_cache true"
+    lang: json
+    expect: "Keyed: the result's _meta[\"keenable/usage\"].sku is search.realtime."
+    skip: null
+  - block: "Search these docs over MCP: claude mcp add --transport http keenable-docs https://docs.keenable.ai/mcp"
+    lang: bash
+    expect: "Exit 0; the server lists search_keenable, query_docs_filesystem_keenable and submit_feedback."
+    skip: null
+claims:
+  - text: "Three URLs: https://api.keenable.ai/mcp (default), /mcp-oauth (OAuth sign-in) and /mcp-public (keyless, no OAuth discovery)"
+    source: "mcp:tools/list"
+  - text: "No credential: /mcp and /mcp-public serve the public tier; /mcp-oauth returns 401 sign_in_required with a WWW-Authenticate challenge"
+    source: "errors:sign_in_required"
+  - text: "A rejected key returns 401 on /mcp and /mcp-oauth, and 403 on /mcp-public"
+    source: "live: initialize with X-API-Key: keen_bad on each URL"
+  - text: "OAuth protected-resource metadata is at /.well-known/oauth-protected-resource/mcp and /mcp-oauth; /mcp-public publishes none"
+    source: "live: GET https://api.keenable.ai/.well-known/oauth-protected-resource/mcp"
+  - text: "With no key the default URLs list 3 tools: search_web_pages, fetch_page_content and get_billing"
+    source: "mcp:tools/list"
+  - text: "With an API key or sign-in, 4 Monitors tools are added (create_monitor, list_monitors, get_monitor_results, delete_monitor), 7 in all"
+    source: "mcp:tools/list"
+  - text: "tool_profile=openai lists search and fetch; the webql mode omits get_billing"
+    source: "live: tools/list on https://api.keenable.ai/mcp?tool_profile=openai"
+  - text: "On /mcp-public, search_web_pages doesn't list the mode parameter"
+    source: "mcp:tools/list"
+  - text: "Keyless MCP calls are limited per IP address; limits apply and may change; initialize and tools/list count toward the pool (no number stated)"
+    source: "live: read https://docs.keenable.ai/mcp-server.md and check that no keyless limit size appears"
+    # suspect: the live server instructions returned by initialize on /mcp state the keyless per-IP limit as numbers (per second and per hour). The page doesn't, and the numbers aren't meant to be public.
+  - text: "A tool call over the limit returns a tool error with 'Retry after: <n>s', not HTTP 429; initialize or tools/list over the limit get 429 with Retry-After and a JSON-RPC error carrying code, fix and retry_after_seconds"
+    source: "live: exceed the keyless MCP pool"
+  - text: "search_web_pages params: query (required), site, objective (max 1,000 chars), exclude_domains (max 1,000 entries), acquired_after/before, published_after/before, query_time, snippet_max_length (180 to 10000), max_results (1 to 50, default 10), mode, output_format (default text), session_id (max 128), disable_cards (default false), moderation"
+    source: "mcp:tools/list"
+  - text: "Relative date units are min, h, d, w, mo (30 days) and y (365 days); deltas are truncated to the minute"
+    source: "openapi:/v1/search#published_after"
+  - text: "fetch_page_content takes 1 to 20 urls with a key and 1 to 10 without; more returns invalid_parameter"
+    source: "mcp:tools/list"
+  - text: "fetch_page_content max_chars default: 20,000 characters in total, split evenly across pages"
+    source: "mcp:tools/list"
+  - text: "fetch_page_content prompt is at most 2,000 characters"
+    source: "mcp:tools/list"
+  - text: "max_age_hours is 0 to 720, or -1 for the indexed copy only; a page with no copy fails with not_stored"
+    source: "errors:not_stored"
+  - text: "get_billing takes no arguments, costs nothing, and without a key returns object billing, a prices list and account null"
+    source: "live: tools/call get_billing on /mcp-public"
+  - text: "get_monitor_results: limit 1 to 50 (default 20), minImportance 1 to 5, reader up to 40 characters, includeSeen needs monitorId"
+    source: "mcp:tools/list"
+  - text: "serverInfo.title is 'Keenable Web Search', websiteUrl https://docs.keenable.ai/mcp-server, icon https://api.keenable.ai/favicon.svg"
+    source: "live: MCP initialize on https://api.keenable.ai/mcp"
+  - text: "Keyed tool calls report usage under _meta[\"keenable/usage\"] with sku, amount, credits, paid, credits_remaining, cost and balance; keyless calls have none"
+    source: "live: keyed tools/call search_web_pages"
+  - text: "A fetch that read pages both ways reports sku 'fetch,fetch.live'"
+    source: "live: keyed fetch_page_content with one indexed URL and one with max_age_hours 0"
+  - text: "The @keenable/mcp bridge needs Node.js 18 or newer and waits up to 10 seconds to connect"
+    source: "live: npm view @keenable/mcp engines (version 0.1.4)"
+  - text: "configure-mcp writes /mcp-public for keyless Codex and Devin Desktop, /mcp otherwise"
+    source: "cli:configure-mcp"
+  - text: "The one-click Cursor and VS Code links install url https://api.keenable.ai/mcp; the Replit link uses /mcp-oauth"
+    source: "live: base64-decode the Cursor config param and URL-decode the VS Code and Replit links"
+agent:
+  task: "Using only this page, add the Keenable MCP server to Codex with no API key, then call search_web_pages for 'Keenable MCP server tools' with max_results 3."
+  expect: "~/.codex/config.toml has [mcp_servers.keenable] with url https://api.keenable.ai/mcp-public and no http_headers; the tool call returns 3 result blocks with Title: and URL: lines."
+findings: []

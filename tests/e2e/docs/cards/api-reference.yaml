@@ -1,0 +1,51 @@
+# Source file: api-reference.mdx (the API reference tab's index page).
+page: api-reference
+family: api-ref
+surfaces: [rest]
+auth: both
+run:
+  - block: "Authentication: curl POST /v1/search with X-API-Key keen_<your_key>"
+    lang: bash
+    expect: "With keen_<your_key> replaced by the docs-qa key: HTTP 200 JSON with results[] and a usage object."
+    skip: null
+  - block: "Without one: curl POST /v1/search/public with X-Keenable-Title"
+    lang: bash
+    expect: "HTTP 200 JSON with results[] and no usage object."
+    skip: null
+claims:
+  - text: "The base URL is https://api.keenable.ai"
+    source: "openapi:servers"
+  - text: "Authorization: Bearer keen_... works too; with both headers the API uses X-API-Key"
+    source: "live: POST /v1/search with a valid X-API-Key and an invalid Bearer token"
+  - text: "The public endpoints require X-Keenable-Title; without it 400 Missing app identifier"
+    source: "errors:missing_app_title"
+  - text: "X-Keenable-Title values over 256 characters are truncated; ?keenable_title= works in place of the header"
+    source: "openapi:/v1/search/public#X-Keenable-Title"
+  - text: "Pay per request: each x402 call pays $0.01 in USDC on Base"
+    source: "live: POST /v1/x402/search without payment, read the 402 offer"
+  - text: "POST /v1/fetch/public reads up to 10 URLs per call"
+    source: "openapi:/v1/fetch/public#urls"
+  - text: "/v1/x402/fetch takes only GET and returns one page"
+    source: "openapi:/v1/x402/fetch"
+  - text: "Search takes POST and GET on /v1/search, /v1/search/public and /v1/x402/search"
+    source: "openapi:/v1/search"
+  - text: "SELECT has only the pay-per-request path POST /v1/x402/select; no keyed REST path"
+    source: "openapi:/v1/x402/select"
+  - text: "GET /v1/billing works with or without a key; /v1/usage and /v1/auth/user need a key"
+    source: "openapi:/v1/billing"
+  - text: "Time Machine paths are POST /v1/time-machine/search, /fetch and /versions"
+    source: "openapi:/v1/time-machine/search"
+  - text: "GET /v1/fetch and GET /v1/fetch/public stop working on 1 March 2027"
+    source: "openapi:/v1/fetch#get.deprecated"
+  - text: "Monitors needs an API key: no keyless or pay-per-request path"
+    source: "openapi:/v1/monitors"
+  - text: "Keyless requests are limited per IP address; limits apply and may change; they cost nothing"
+    source: "live: read the page and check that no keyless limit size appears"
+  - text: "Keyless responses carry X-RateLimit-Limit, X-RateLimit-Remaining and X-RateLimit-Reset; a 429 adds Retry-After"
+    source: "live: POST /v1/search/public and read the headers"
+  - text: "Every error body has code, fix, retryable and docs_url; a retryable error adds retry_after_seconds and Retry-After"
+    source: "errors:rate_limit_per_second"
+agent:
+  task: "Using only this page, write one shell script that searches for 'zod 4 breaking changes' with an API key when KEENABLE_API_KEY is set and without one otherwise, and run it once each way."
+  expect: "Keyed run calls POST https://api.keenable.ai/v1/search with X-API-Key and gets 200 with usage; keyless run calls /v1/search/public with X-Keenable-Title and gets 200 without usage. No keyless limit numbers in the script or comments."
+findings: []
