@@ -292,6 +292,7 @@ keenable monitors create "Series A rounds in robotics" --objective 'Only rounds 
 keenable monitors create "CVE in OpenSSL" --live --webhook https://example.com/hook --webhook-header "Authorization: Bearer $TOKEN"
 keenable monitors list --status active
 keenable monitors deliveries mon_123 --after dlv_42 --json
+keenable monitors delivery-page mon_123 dlv_42 --cursor CURSOR --json   # more results of one delivery
 keenable monitors update mon_123 --cron "0 9 * * 1-5" --timezone Europe/Paris
 keenable monitors update mon_123 --max-results 5 --snippet-max-length 300 --live
 keenable monitors trigger mon_123

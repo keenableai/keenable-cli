@@ -68,7 +68,7 @@ struct Fields {
     /// Deliver each result as soon as it is found (schedule: "live")
     #[arg(long)]
     live: bool,
-    /// Display name (default: the query)
+    /// Display name (create defaults to the query)
     #[arg(long)]
     name: Option<String>,
     /// What the results are for, in one to three sentences; the judge reads it (search.objective)
@@ -266,7 +266,10 @@ enum Action {
     #[command(
         after_help = "Examples:\n  keenable monitors get mon_123\n  keenable monitors get mon_123 -p"
     )]
-    Get { id: String },
+    Get {
+        /// The monitor id (mon_...)
+        id: String,
+    },
     /// Change a monitor; only the flags given are sent
     #[command(
         override_usage = "keenable monitors update <ID> <OPTIONS>...",
@@ -278,8 +281,9 @@ enum Action {
         after_help = "Each search setting can change on its own. Omitted settings are kept. For webhooks, --event and\n--webhook-header need --webhook. A new webhook prints its secret once.\n\nExamples:\n  keenable monitors update mon_123 --interval 1d                     A delivery a day\n  keenable monitors update mon_123 --live                            Each result as soon as found\n  keenable monitors update mon_123 --max-results unlimited           Every result found\n  keenable monitors update mon_123 --query \"OpenSSL CVEs\" --objective \"Only critical ones\"\n  keenable monitors update mon_123 --no-webhook                      Read with `deliveries` instead"
     )]
     Update {
+        /// The monitor id (mon_...)
         id: String,
-        /// What to watch (search.query); sends search with only the search flags given
+        /// A new topic to watch (search.query); other search settings are kept
         #[arg(long)]
         query: Option<String>,
         #[command(flatten)]
@@ -295,20 +299,30 @@ enum Action {
     #[command(
         after_help = "Examples:\n  keenable monitors pause mon_123\n\nNext: keenable monitors resume mon_123"
     )]
-    Pause { id: String },
+    Pause {
+        /// The monitor id (mon_...)
+        id: String,
+    },
     /// Resume a paused monitor (status: active)
     #[command(after_help = "Examples:\n  keenable monitors resume mon_123")]
-    Resume { id: String },
+    Resume {
+        /// The monitor id (mon_...)
+        id: String,
+    },
     /// Run a monitor now; the run always makes a delivery, an empty one free
     #[command(
         after_help = "Examples:\n  keenable monitors trigger mon_123\n\nNext: keenable monitors deliveries mon_123"
     )]
-    Trigger { id: String },
+    Trigger {
+        /// The monitor id (mon_...)
+        id: String,
+    },
     /// Read deliveries of the last 10 days, oldest first
     #[command(
         after_help = "Each delivery has its results, most important first. Pass the last delivery's id as --after to\nread on.\n\nExamples:\n  keenable monitors deliveries mon_123                         YAML (for agents)\n  keenable monitors deliveries mon_123 -p                      Readable output\n  keenable monitors deliveries mon_123 --after dlv_42 --json   The ones after delivery dlv_42\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'   One URL per line"
     )]
     Deliveries {
+        /// The monitor id (mon_...)
         id: String,
         /// Only deliveries with an id greater than this one
         #[arg(long)]
@@ -318,9 +332,15 @@ enum Action {
         limit: Option<u64>,
     },
     /// Read more results within one delivery using its next_cursor
+    #[command(
+        after_help = "A delivery with more results than one page carries next_cursor. Pass it as --cursor, and repeat\nwith each answer's next_cursor until there is none.\n\nExamples:\n  keenable monitors delivery-page mon_123 dlv_42 --cursor CURSOR          YAML (for agents)\n  keenable monitors delivery-page mon_123 dlv_42 --cursor CURSOR -p       Readable output\n\nNext: keenable monitors deliveries mon_123 --after dlv_42"
+    )]
     DeliveryPage {
+        /// The monitor id (mon_...)
         id: String,
+        /// The delivery id (dlv_...), from `keenable monitors deliveries`
         delivery_id: String,
+        /// The delivery's next_cursor, or the next_cursor of the previous page
         #[arg(long)]
         cursor: String,
     },
@@ -329,6 +349,7 @@ enum Action {
         after_help = "Asks first, naming the monitor. Without a terminal it refuses unless --yes is on the command\nline; KEENABLE_YES does not apply. Agents: confirm with the user before passing --yes.\n\nExamples:\n  keenable monitors delete mon_123\n  keenable monitors delete mon_123 --yes\n\nUndo within 30 days: keenable monitors restore mon_123"
     )]
     Delete {
+        /// The monitor id (mon_...)
         id: String,
         /// Delete without asking
         #[arg(short, long)]
@@ -336,7 +357,10 @@ enum Action {
     },
     /// Restore a monitor deleted in the last 30 days
     #[command(after_help = "Examples:\n  keenable monitors restore mon_123")]
-    Restore { id: String },
+    Restore {
+        /// The monitor id (mon_...)
+        id: String,
+    },
 }
 
 const ROOT: &str = "/v2/monitors";
@@ -428,8 +452,144 @@ impl LiveArgs {
     }
 }
 
+/// `monitors` flags that take a value, skipped when looking for the subcommand.
+const VALUE_FLAGS: [&str; 3] = ["--fields", "--jq", "--api-key"];
+
+/// The hint for `token`, the argument clap refused as an unknown subcommand
+/// or flag, when it is a v1 subcommand or flag that `keenable monitors`
+/// dropped in 0.13.0: the error kind and a message naming its v2 replacement
+/// and `monitors-v1`. Clap alone would say only "unrecognized", and
+/// `monitors-v1` is hidden. `argv` only tells which `monitors` subcommand
+/// was given; clap decides what is a flag and what is a value.
+pub fn moved_from_v1(argv: &[String], token: &str) -> Option<(clap::error::ErrorKind, String)> {
+    use clap::error::ErrorKind;
+    let args: Vec<&str> = argv
+        .iter()
+        .skip(1)
+        .map(String::as_str)
+        .take_while(|a| *a != "--")
+        .collect();
+    let at = args.iter().position(|a| !a.starts_with('-'))?;
+    if args[at] != "monitors" {
+        return None;
+    }
+    let rest = &args[at + 1..];
+    let mut i = 0;
+    while i < rest.len() && rest[i].starts_with('-') {
+        i += if VALUE_FLAGS.contains(&rest[i]) { 2 } else { 1 };
+    }
+    let sub = *rest.get(i)?;
+    let flag = token.split('=').next().unwrap_or(token);
+    // A flag hint only for an option given before `--`: after it, clap
+    // refuses the same spelling as an extra positional argument.
+    if flag != sub
+        && !rest[i + 1..]
+            .iter()
+            .any(|a| a.split('=').next() == Some(flag))
+    {
+        return None;
+    }
+    let instead = match (sub, flag) {
+        ("results" | "runs" | "run", _) if flag == sub => {
+            "v2 monitors deliver their results in deliveries: run `keenable monitors deliveries <ID>`"
+        }
+        ("stats", "stats") => {
+            "v2 has no stats command: `keenable monitors list` shows each monitor"
+        }
+        ("create" | "update", "--every") => "use --interval (one unit, from 5m: 90m, 6h, 1d)",
+        ("create" | "update", "--once") => {
+            "v2 has no one-time schedule (`keenable monitors trigger <ID>` adds one delivery now to a monitor \
+             that keeps its schedule)"
+        }
+        ("create" | "update", "--include-domain") => "v2 monitors take only --exclude-domain",
+        ("create" | "update", "--text") => {
+            "v2 results carry a snippet; read a page in full with `keenable fetch <URL>`"
+        }
+        _ => return None,
+    };
+    Some(if flag == sub {
+        (
+            ErrorKind::InvalidSubcommand,
+            format!(
+                "`keenable monitors {sub}` was a v1 command (CLI 0.12 and earlier): {instead}. \
+                 For v1 monitors, run `keenable monitors-v1 {sub}`."
+            ),
+        )
+    } else {
+        (
+            ErrorKind::UnknownArgument,
+            format!(
+                "{flag} was a v1 flag of `keenable monitors {sub}` (CLI 0.12 and earlier): {instead}. \
+                 To keep it, use `keenable monitors-v1 {sub}`."
+            ),
+        )
+    })
+}
+
 fn status(id: &str, value: &str) -> Call {
     let mut call = one(Method::PATCH, id, "");
     call.body = Some(json!({"status":value}));
     call
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_from_v1;
+    use clap::error::ErrorKind;
+
+    fn check(args: &[&str], token: &str) -> Option<(ErrorKind, String)> {
+        let argv: Vec<String> = std::iter::once("keenable")
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect();
+        moved_from_v1(&argv, token)
+    }
+
+    #[test]
+    fn v1_subcommands_name_their_replacement() {
+        for sub in ["results", "runs", "run", "stats"] {
+            let (kind, message) = check(&["monitors", sub, "mon_1"], sub).expect(sub);
+            assert_eq!(kind, ErrorKind::InvalidSubcommand);
+            assert!(
+                message.contains(&format!("keenable monitors-v1 {sub}")),
+                "{message}"
+            );
+        }
+        let (_, message) = check(
+            &["-v", "monitors", "--fields", "id", "results", "m"],
+            "results",
+        )
+        .unwrap();
+        assert!(
+            message.contains("keenable monitors deliveries <ID>"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn v1_flags_name_their_replacement() {
+        let (kind, message) =
+            check(&["monitors", "create", "q", "--every", "1d"], "--every").unwrap();
+        assert_eq!(kind, ErrorKind::UnknownArgument);
+        assert!(message.contains("--interval"), "{message}");
+        assert!(message.contains("keenable monitors-v1 create"), "{message}");
+        for flag in ["--once=now", "--include-domain", "--text"] {
+            let (_, message) = check(&["monitors", "update", "m", flag], flag).expect(flag);
+            assert!(message.contains("keenable monitors-v1 update"), "{message}");
+        }
+        let (_, message) = check(&["monitors", "create", "q", "--once", "2h"], "--once").unwrap();
+        assert!(message.contains("no one-time schedule"), "{message}");
+    }
+
+    #[test]
+    fn other_tokens_and_commands_pass() {
+        // Only the token clap refused counts.
+        assert!(check(&["monitors", "create", "q", "--bogus"], "--bogus").is_none());
+        assert!(check(&["monitors", "list", "--every"], "--every").is_none());
+        assert!(check(&["monitors", "deliveries", "results"], "results").is_none());
+        assert!(check(&["monitors-v1", "results", "m"], "results").is_none());
+        assert!(check(&["search", "monitors", "results"], "results").is_none());
+        assert!(check(&["monitors", "--jq", "results", "list"], "results").is_none());
+        assert!(check(&["monitors", "create", "q", "--", "--text"], "--text").is_none());
+    }
 }

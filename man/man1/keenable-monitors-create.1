@@ -19,7 +19,7 @@ Show network details: proxy in use, trusted CA sources, and the full error chain
 Deliver each result as soon as it is found (schedule: "live")
 .TP
 \fB\-\-name\fR \fI<NAME>\fR
-Display name (default: the query)
+Display name (create defaults to the query)
 .TP
 \fB\-\-objective\fR \fI<OBJECTIVE>\fR
 What the results are for, in one to three sentences; the judge reads it (search.objective)
@@ -90,7 +90,7 @@ Deliveries on a 5\-field cron schedule ("0 8 * * *"), at least 5 minutes apart
 Print compact JSON on stdout instead of YAML
 .TP
 \fB\-\-fields\fR \fI<FIELDS>\fR
-Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+Print only these keys of each result (search result, fetched page, monitor, delivery...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
 .TP
 \fB\-\-timezone\fR \fI<TIMEZONE>\fR
 IANA time zone for \-\-cron (default UTC)

@@ -10,7 +10,7 @@ Change a monitor; only the flags given are sent
 .SH OPTIONS
 .TP
 \fB\-\-query\fR \fI<QUERY>\fR
-What to watch (search.query); sends search with only the search flags given
+A new topic to watch (search.query); other search settings are kept
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
@@ -19,7 +19,7 @@ Show network details: proxy in use, trusted CA sources, and the full error chain
 Deliver each result as soon as it is found (schedule: "live")
 .TP
 \fB\-\-name\fR \fI<NAME>\fR
-Display name (default: the query)
+Display name (create defaults to the query)
 .TP
 \fB\-\-objective\fR \fI<OBJECTIVE>\fR
 What the results are for, in one to three sentences; the judge reads it (search.objective)
@@ -90,7 +90,7 @@ Deliveries on a 5\-field cron schedule ("0 8 * * *"), at least 5 minutes apart
 Print compact JSON on stdout instead of YAML
 .TP
 \fB\-\-fields\fR \fI<FIELDS>\fR
-Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+Print only these keys of each result (search result, fetched page, monitor, delivery...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
 .TP
 \fB\-\-timezone\fR \fI<TIMEZONE>\fR
 IANA time zone for \-\-cron (default UTC)
@@ -140,7 +140,7 @@ Remove the webhook and its secret (webhook: null)
 Print help
 .TP
 <\fIID\fR>
-
+The monitor id (mon_...)
 .SH EXTRA
 .nf
 Each search setting can change on its own. Omitted settings are kept. For webhooks, \-\-event and

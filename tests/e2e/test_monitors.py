@@ -50,6 +50,42 @@ def test_monitors_json_conflicts_with_pretty(kn_fresh):
         assert res.out == ""
 
 
+@pytest.mark.offline
+def test_monitors_v1_commands_and_flags_name_their_replacement(kn_fresh):
+    cases = [
+        (["results", "mon_1"], ["keenable monitors deliveries <ID>", "keenable monitors-v1 results"]),
+        (["stats"], ["keenable monitors list", "keenable monitors-v1 stats"]),
+        (["create", "q", "--every", "1d"], ["use --interval", "keenable monitors-v1 create"]),
+        (["create", "q", "--once", "2h"], ["no one-time schedule", "keenable monitors-v1 create"]),
+        (["update", "mon_1", "--include-domain", "x.com"], ["--exclude-domain", "keenable monitors-v1 update"]),
+    ]
+    for args, expected in cases:
+        res = kn_fresh("monitors", *args, key=False)
+        assert res.code == 2, (args, res.err)
+        assert res.out == "", args
+        for text in expected:
+            assert text in res.err, (args, res.err)
+
+
+@pytest.mark.offline
+def test_monitors_v1_hint_leaves_help_and_values_to_clap(kn_fresh):
+    # Help wins over a v1 flag after it, as clap decides.
+    res = kn_fresh("monitors", "create", "--help", "--every", "1d", key=False)
+    assert res.code == 0, res.err
+    assert "--interval" in res.out
+    # `--text` here is the value of --jq, not the v1 flag.
+    res = kn_fresh("monitors", "create", "q", "--jq", "--text", key=False)
+    assert "v1 flag" not in res.err, res.err
+    # After `--`, a v1 flag's spelling is an extra argument, not a flag.
+    res = kn_fresh("monitors", "create", "q", "--", "--text", key=False)
+    assert res.code == 2
+    assert "v1 flag" not in res.err, res.err
+    # An unknown flag that never existed keeps clap's own error.
+    res = kn_fresh("monitors", "create", "q", "--bogus", key=False)
+    assert res.code == 2
+    assert "v1" not in res.err, res.err
+
+
 def test_monitors_list(kn):
     res = kn("monitors-v1", "list", "--limit", "5")
     assert res.code == 0, res.err
