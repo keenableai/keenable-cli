@@ -16,6 +16,7 @@ import json
 import os
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -137,28 +138,108 @@ def test_monitors_get_unknown_id(kn):
     assert data["request_id"]
 
 
+# The only query the v1 lifecycle of CLI 0.10.0 to 0.13.0 created monitors with.
+V1_SUITE_QUERY = "new Rust compiler releases"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib copies X-API-Key onto a redirect to any host; never follow one."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise AssertionError(f"v1 cleanup: the API redirected ({code}); not following it with the key")
+
+
+_V1_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _v1_base():
+    """The API base, only https or http to loopback (the CLI's rule): the key goes there."""
+    base = os.environ.get("KEENABLE_API_URL", "https://api.keenable.ai").rstrip("/")
+    url = urllib.parse.urlsplit(base)
+    host = url.hostname or ""
+    ok = url.username is None and url.password is None and (
+        (url.scheme == "https" and host)
+        or (url.scheme == "http" and (host == "localhost" or host == "::1" or host.startswith("127.")))
+    )
+    assert ok, "KEENABLE_API_URL must be https, or http to loopback, without a user or password"
+    return base
+
+
 def _v1(method, path):
     """A direct call to the v1 Monitors API, which the CLI no longer has a command for."""
-    base = os.environ.get("KEENABLE_API_URL", "https://api.keenable.ai").rstrip("/")
-    req = urllib.request.Request(base + path, method=method,
+    req = urllib.request.Request(_v1_base() + path, method=method,
                                  headers={"X-API-Key": os.environ["KEENABLE_API_KEY"]})
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with _V1_OPENER.open(req, timeout=30) as resp:
         body = resp.read()
     return json.loads(body) if body else None
+
+
+def _v1_suite_leftovers(monitors):
+    """Ids of v1 monitors the suite made: an e2e_name() name and the suite's query.
+
+    Anything else, a suite name with another query included, is left alone:
+    v1 has no restore."""
+    ids = []
+    for m in monitors:
+        name = m.get("name") or ""
+        query = ((m.get("search") or {}).get("query")) or m.get("query") or ""
+        if (name.startswith(E2E_PREFIX)
+                and re.fullmatch(r"[0-9a-f]{12}", name[len(E2E_PREFIX):])
+                and query == V1_SUITE_QUERY):
+            ids.append(m["id"])
+    return ids
+
+
+def _v1_pages(get):
+    """Every page of the name-filtered v1 list, following next_cursor."""
+    path = "/v1/monitors?limit=100&name=" + urllib.parse.quote(E2E_PREFIX)
+    cursor, seen = None, set()
+    while True:
+        page = get(path + ("&cursor=" + urllib.parse.quote(cursor) if cursor else ""))
+        yield page.get("data") or []
+        cursor = page.get("next_cursor")
+        if not (page.get("has_more") and cursor) or cursor in seen:
+            return
+        seen.add(cursor)
 
 
 def _delete_v1_leftovers():
     """Delete v1 monitors that an interrupted release leg (CLI 0.13.0 and
     earlier still runs the v1 lifecycle) left with this key: v1 and v2
-    monitors count toward the same active-monitor limit. Only the exact
-    names e2e_name() makes are touched."""
+    monitors count toward the same active-monitor limit. All pages are read
+    before anything is deleted, so deleting can't shift the cursor. Once
+    /v1/monitors is retired (404 or 410 on the first list), there is nothing
+    left to clean; any other error fails the test."""
     if not os.environ.get("KEENABLE_API_KEY"):
         return
-    page = _v1("GET", "/v1/monitors?limit=100&name=" + urllib.parse.quote(E2E_PREFIX))
-    for m in page.get("data", []):
-        name = m.get("name") or ""
-        if name.startswith(E2E_PREFIX) and re.fullmatch(r"[0-9a-f]{12}", name[len(E2E_PREFIX):]):
-            _v1("DELETE", "/v1/monitors/" + urllib.parse.quote(m["id"], safe=""))
+    try:
+        ids = [i for page in _v1_pages(lambda p: _v1("GET", p)) for i in _v1_suite_leftovers(page)]
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 410):
+            return
+        raise
+    for mid in ids:
+        _v1("DELETE", "/v1/monitors/" + urllib.parse.quote(mid, safe=""))
+
+
+@pytest.mark.offline
+def test_v1_cleanup_takes_only_suite_monitors_across_pages():
+    name = E2E_PREFIX + "0123456789ab"
+    pages = {
+        None: {"data": [{"id": "mon_a", "name": name, "search": {"query": V1_SUITE_QUERY}},
+                        {"id": "mon_b", "name": name, "search": {"query": "a real topic"}}],
+               "has_more": True, "next_cursor": "c2"},
+        "c2": {"data": [{"id": "mon_c", "name": name, "query": V1_SUITE_QUERY},
+                        {"id": "mon_d", "name": E2E_PREFIX + "mine", "search": {"query": V1_SUITE_QUERY}}],
+               "has_more": False, "next_cursor": None},
+    }
+
+    def get(path):
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        return pages[q.get("cursor", [None])[0]]
+
+    ids = [i for page in _v1_pages(get) for i in _v1_suite_leftovers(page)]
+    assert ids == ["mon_a", "mon_c"]
 
 
 @pytest.fixture(scope="module")
