@@ -12,6 +12,8 @@ that heading into the version number.
 
 ## 0.13.0 - 2026-12-09
 
+- `keenable setup skills` includes a skill for watching topics and reading Live Monitors deliveries.
+
 - **Breaking:** `keenable monitors` now calls Live Monitors v2 (`/v2/monitors`).
   Commands: `create`, `list`, `get`, `update`, `pause`, `resume`, `trigger`,
   `deliveries` (the deliveries and their `results`, `--after` to read on),

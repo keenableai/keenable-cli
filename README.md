@@ -485,6 +485,7 @@ The [`skills/`](skills/) folder holds [Agent Skills](https://agentskills.io) tha
 | `keenable-fetch` | Page reading (`keenable fetch`): a URL the user gives or a search result, as markdown, with `--prompt`, live reads and several URLs per call |
 | `keenable-research` | Multi-source research with a cited report: splits the question, searches in parallel, reads and cross-checks sources |
 | `keenable-docs-lookup` | Reads current official docs, changelogs and release notes before writing code against a library or API |
+| `keenable-monitors` | Creates standing searches, reads each delivery and manages schedules |
 
 Install them with the CLI. The skills are built into the binary, so the installed skills always match the installed CLI:
 

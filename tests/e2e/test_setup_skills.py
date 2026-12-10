@@ -12,7 +12,7 @@ import pytest
 
 pytestmark = pytest.mark.offline
 
-SKILLS = ["keenable", "keenable-search", "keenable-fetch", "keenable-research", "keenable-docs-lookup"]
+SKILLS = ["keenable", "keenable-search", "keenable-fetch", "keenable-research", "keenable-docs-lookup", "keenable-monitors"]
 REPO_SKILLS = Path(__file__).resolve().parents[2] / "skills"
 
 
