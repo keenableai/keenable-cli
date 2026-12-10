@@ -21,6 +21,14 @@ that heading into the version number.
   or `--cron` with `--timezone`, `--webhook` with `--event` and
   `--webhook-header "Name: value"`, `--metadata`, `--idempotency-key`;
   `--every`, `--once`, `--include-domain` and `--text` are gone.
+- Error objects (YAML and `--json`) of `search`, `fetch`, `monitors` and the agent
+  login steps end with `status`, the HTTP status code of the failed request. A network
+  error has no `status`. New keys go after the existing ones, so scripts that read the
+  other keys are unaffected.
+- **Breaking:** an error response whose body names no error, such as a proxy's or
+  gateway's HTML page, now reads `Request failed (HTTP 502 Bad Gateway)` instead of
+  `Request failed` in `error`. A script that matched the exact text should check the
+  exit code (9 for a server error) or the new `status` instead.
 - `keenable fetch` without an API key takes up to 20 URLs, like a keyed fetch, with
   `--max-chars`, `--prompt` and `--max-age-hours` (before: one URL). The free endpoint
   takes 10 URLs a call, so more go out as two calls, one after the other. Each URL
