@@ -1,0 +1,80 @@
+# Assumes #417 merged.
+# Every create sends a run-scoped Idempotency-Key (eu-ai-act-enforcement-<run id>-<tab>), never the literal one on the page: a replay inside 24 hours returns the first create, even after it was deleted. Repeat a key only for the replay check.
+page: guides/create-a-monitor
+family: guide
+surfaces: [rest, sdk-py, sdk-ts, sdk-go, sdk-rust]
+auth: keyed
+run:
+  - block: "Create a scheduled monitor, TypeScript tab (EU AI Act enforcement, cron 0 9 * * 1-5 Europe/Paris)"
+    lang: typescript
+    expect: "Exits 0 with KEENABLE_API_KEY set. Prints mon_<id> active, then 3 ISO timestamps in UTC at 08:00 (winter) or 07:00 (summer) on weekdays."
+    skip: null
+    cleanup: "delete the monitor"
+  - block: "Create a scheduled monitor, Python tab"
+    lang: python
+    expect: "Same as the TypeScript tab."
+    skip: null
+    cleanup: "delete the monitor"
+  - block: "Create a scheduled monitor, Go tab"
+    lang: go
+    expect: "Same as the TypeScript tab."
+    skip: "CI only"
+    cleanup: "delete the monitor"
+  - block: "Create a scheduled monitor, Rust tab"
+    lang: rust
+    expect: "Same as the TypeScript tab."
+    skip: "CI only"
+    cleanup: "delete the monitor"
+  - block: "Create a scheduled monitor, curl tab (Idempotency-Key eu-ai-act-enforcement-v1)"
+    lang: bash
+    expect: "HTTP 201 with id mon_..., status active, upcoming_runs of 3. A second send with the same key and body returns 201 with the same id and Idempotent-Replayed: true."
+    skip: null
+    cleanup: "keep it for the PATCH below; delete it when the card is done"
+  - block: "Reuse a monitor: curl -G /v1/monitors with name=AI Act and status=active"
+    lang: bash
+    expect: "HTTP 200 JSON {data: [...], has_more, next_cursor}."
+    skip: null
+  - block: "Change a monitor: curl -X PATCH with schedule cron 0 7 * * 1-5"
+    lang: bash
+    expect: "With the id of the monitor created above: HTTP 200; the schedule is cron 0 7 * * 1-5 in Europe/Paris upcoming_runs has exactly 3 entries, and each is a weekday at 07:00 Europe/Paris."
+    skip: null
+    cleanup: "delete the monitor"
+claims:
+  - text: "Monitors has no keyless tier"
+    source: "errors:missing_api_key"
+  - text: "An agent with an AgentMail inbox and a browser it controls signs in with AgentID and creates its own key"
+    source: "live: open https://app.keenable.ai/auth/agentid and check it goes on to https://auth.agentid.com"
+  - text: "keenable login --non-interactive needs CLI 0.10.0 or later and prints a next_step command"
+    source: "cli:login"
+  - text: "Only search.query is required; it is 1 to 2,000 characters"
+    source: "openapi:/v1/monitors#MonitorSearch.query"
+  - text: "search.max_results is 1 to 100, default 10"
+    source: "openapi:/v1/monitors#MonitorSearch.max_results"
+  - text: "search.content.text adds the first 6,000 characters of each result's page text"
+    source: "live: create a monitor with search.content.text true and read a result"
+  - text: "name is up to 200 characters"
+    source: "openapi:/v1/monitors#name"
+  - text: "metadata is at most 50 keys"
+    source: "openapi:/v1/monitors#metadata"
+  - text: "Idempotency-Key is kept for 24 hours; same key and body returns 201 with Idempotent-Replayed: true; a different body returns 409 idempotency_conflict"
+    source: "errors:idempotency_conflict"
+  - text: "SDK key names: idempotency_key (Python), idempotencyKey (TypeScript), IdempotencyKey (Go)"
+    source: "sdk-ts: keenable 0.5.0 MonitorCreateParams.idempotencyKey"
+  - text: "The SDK tabs need SDK 0.2.0 or later"
+    source: "sdk-py: keenable 0.2.0 release has keenable.monitors"
+  - text: "List monitors filters by name, status and metadata[key]"
+    source: "openapi:/v1/monitors#get.parameters"
+  - text: "PATCH merges search and webhook; {\"schedule\": null} removes the schedule"
+    source: "live: PATCH a monitor with {\"schedule\": null} and read schedule"
+  - text: "cron */5 * * * * returns 400 a cron schedule may run at most once every 10 minutes"
+    source: "live: POST /v1/monitors with that schedule"
+  - text: "A timezone on an interval schedule returns 400 schedule.timezone applies only to a cron schedule"
+    source: "live: POST /v1/monitors with {\"type\": \"interval\", \"value\": \"6h\", \"timezone\": \"Europe/Paris\"}"
+  - text: "A webhook URL of http://localhost:3000/hook returns 400 webhook.url must be a public HTTPS address"
+    source: "live: POST /v1/monitors with that webhook url"
+  - text: "A search field other than query, max_results, include_domains, exclude_domains and content.text returns 400 monitor_option_not_supported"
+    source: "errors:monitor_option_not_supported"
+agent:
+  task: "Using only this page, create a monitor for 'EU battery regulation enforcement' limited to euractiv.com, running at 8:00 Berlin time on weekdays, with metadata team=policy, safe to retry; print its id and next run times; then delete it."
+  expect: "A POST /v1/monitors (or SDK create) with search.include_domains [\"euractiv.com\"], schedule cron 0 8 * * 1-5 with timezone Europe/Berlin, metadata {team: policy} and an Idempotency-Key returns 201 with status active and 3 upcoming_runs on weekdays; the monitor is then deleted."
+findings: []

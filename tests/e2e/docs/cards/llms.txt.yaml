@@ -1,0 +1,90 @@
+# Published at https://docs.keenable.ai/llms.txt (plain text, no .md suffix).
+page: llms.txt
+family: index
+surfaces: [rest, sdk-py, sdk-ts, mcp, cli]
+auth: both
+run:
+  - block: "Search, then read a page: the Python program (from keenable import Keenable ... client.fetch(..., prompt=...))"
+    lang: python
+    expect: "Exit 0 with no key. Prints up to 5 lines of title, url and snippet, then one line '<url>: <content>' with a short summary, or 'No page could be read: <code>'."
+    skip: null
+  - block: "Search, then read a page: the two curl calls (url=$(curl ... /v1/search/public ...) then curl ... /v1/fetch/public)"
+    lang: bash
+    expect: "Exit 0. The search returns 200 JSON with query, mode and results[] (at most 5, each with title and url). The fetch returns 200 JSON with results[] of length 1; the entry has url and content, or error with status and code."
+    skip: null
+  - block: "Agent instructions: TypeScript one-liner (npm install keenable, then console.log(... .toContext()))"
+    lang: typescript
+    expect: "Exit 0 with no key. Prints a block with [1], [2] and [3] headers, each with a title and an https URL."
+    skip: null
+  - block: "Agent instructions: Python one-liner (pip install keenable, then print(Keenable().search(...).to_context()))"
+    lang: python
+    expect: "Exit 0 with no key. Prints a block with [1], [2] and [3] headers, each with a title and an https URL."
+    skip: null
+  - block: "Agent instructions: Go snippet (keenable.New(nil), client.Search, results.ToContext(nil))"
+    lang: go
+    expect: "Prints a numbered [n] Title (url) block with 3 results."
+    skip: "CI only"
+  - block: "Agent instructions: Rust snippet (keenable::Client::new()?, client.search, results.to_context())"
+    lang: rust
+    expect: "Prints a numbered [n] Title (url) block."
+    skip: "CI only"
+  - block: "Agent instructions: claude mcp add --transport http keenable-docs https://docs.keenable.ai/mcp"
+    lang: bash
+    expect: "Exit 0. `claude mcp list` then shows keenable-docs at https://docs.keenable.ai/mcp."
+    skip: null
+claims:
+  - text: "Keyless search and fetch go to POST /v1/search/public and POST /v1/fetch/public"
+    source: "openapi:/v1/search/public"
+  - text: "A keyless call without X-Keenable-Title returns 400 with error 'Missing app identifier' (code missing_app_title)"
+    source: "errors:missing_app_title"
+  - text: "A keyless fetch reads up to 10 URLs per call, and each URL counts toward the keyless limit"
+    source: "openapi:/v1/fetch/public#urls"
+  - text: "A keyed fetch reads up to 20 URLs per call"
+    source: "openapi:/v1/fetch#urls"
+  - text: "With a key, call /v1/search and /v1/fetch with the X-API-Key header and the same bodies"
+    source: "openapi:/v1/search"
+  - text: "Keyless is limited per IP address, shared with other traffic from that address; limits apply and may change (no number is stated)"
+    source: "live: read https://docs.keenable.ai/llms.txt and check that no keyless limit size appears"
+  - text: "The search response has query, mode and results; each result has title and url, snippet is left out when there is no excerpt, and description is deprecated and always empty"
+    source: "openapi:/v1/search#SearchResult"
+  - text: "published_at is an ISO 8601 UTC string on search results and fetch pages, and is left out when unknown"
+    source: "openapi:/v1/search#SearchResult.published_at"
+  - text: "A page that can't be read comes back in results with error instead of content, such as status 422 code target_paywalled"
+    source: "errors:target_paywalled"
+  - text: "A single URL that a site blocks returns 403"
+    source: "errors:target_blocked"
+  - text: "GET /v1/fetch/public is deprecated and is removed on 2027-03-01"
+    source: "live: GET /v1/fetch/public?url=https://example.com with X-Keenable-Title; read the Sunset header"
+  - text: "Install commands: npm install keenable, pip install keenable, go get github.com/keenableai/keenable-sdk/go@latest, cargo add keenable"
+    source: "live: npm view keenable version; pip index versions keenable; pkg.go.dev; crates.io"
+  - text: "The SDKs read KEENABLE_API_KEY and call the keyless endpoints when it isn't set"
+    source: "sdk-py:keenable/client.py"
+  - text: "to_context() / toContext() returns a numbered [1] Title (url) block"
+    source: "sdk-py:keenable/models.py#SearchResponse.to_context"
+  - text: "Search mode is pro (the default) or realtime, billed as search.pro or search.realtime"
+    source: "openapi:/v1/search#mode"
+  - text: "402 means out of credits: do not retry"
+    source: "errors:insufficient_credits"
+  - text: "429 means a rate limit was hit: wait Retry-After seconds, then retry"
+    source: "errors:rate_limit_per_second"
+  - text: "retrieval.max_age_hours 0 reads live; -1 reads only the stored copy and a page with no copy fails with not_stored"
+    source: "openapi:/v1/fetch#retrieval.max_age_hours"
+  - text: "A fetch prompt is at most 2,000 characters"
+    source: "openapi:/v1/fetch#content.prompt"
+  - text: "max_results is 1 to 50 and snippet_max_length is 180 to 10,000"
+    source: "openapi:/v1/search#max_results"
+  - text: "Monitors live at /v1/monitors, need an API key, take an Idempotency-Key on create, list with cursor paging, and have /results and /versions sub-resources"
+    source: "openapi:/v1/monitors"
+  - text: "The keyed rate limit is 10 requests per second per organization, 25 after $1,000 of top-ups, no hourly cap"
+    source: "backend:src/shared/helpers/spendRpsUnlock.ts"
+  # Pricing changes with backend #956/#962 (KEE-1972); update this claim when those ship.
+  - text: "With a key: 100,000 free requests a month, then $4 per 1,000"
+    source: "live: GET /v1/billing"
+  - text: "The docs MCP server at https://docs.keenable.ai/mcp has a submit_feedback tool"
+    source: "live: tools/list on https://docs.keenable.ai/mcp"
+  - text: "The quoted setup prompt equals the one on the quickstart (index) and snippets/agent-prompt.jsx"
+    source: "live: compare with https://docs.keenable.ai/index.md"
+agent:
+  task: "Using only this file, write and run a Python script with no API key that searches for 'grid-scale battery storage', fetches the top result with a prompt asking for a two-sentence summary, and prints the URL and the summary."
+  expect: "The script uses the keenable SDK without a key, exits 0 and prints one https URL from the search and a summary of at most a few sentences, or a page error code if no page could be read."
+findings: []

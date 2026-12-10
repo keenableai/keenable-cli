@@ -1,0 +1,74 @@
+page: products/fetch
+family: product
+surfaces: [rest, sdk-py, sdk-ts, sdk-go, sdk-rust]
+auth: both
+run:
+  - block: "Fetch a page, TypeScript tab (client.fetch([\"https://keenable.ai\"]))"
+    lang: typescript
+    expect: "Exits 0 with and without KEENABLE_API_KEY. Prints a title line, then up to 300 characters of markdown; or a failed: line with a code and message."
+    skip: null
+  - block: "Fetch a page, Python tab"
+    lang: python
+    expect: "Exits 0 with and without a key. A title, then up to 300 characters; or failed: <code> <message>."
+    skip: null
+  - block: "Fetch a page, Go tab"
+    lang: go
+    expect: "Same as the Python tab."
+    skip: "CI only"
+  - block: "Fetch a page, Rust tab"
+    lang: rust
+    expect: "Same as the Python tab."
+    skip: "CI only"
+  - block: "Fetch a page, curl tab (POST /v1/fetch with X-API-Key)"
+    lang: bash
+    expect: "HTTP 200 JSON with results[0] holding url, content, image, favicon; a usage object with sku fetch or fetch.live."
+    skip: null
+  - block: "Cap the content: curl POST /v1/fetch/public with content.max_chars 2000 piped to jq"
+    lang: bash
+    expect: "Exit 0; prints markdown of at most 2,000 characters for the Wikipedia Web scraping page."
+    skip: null
+  - block: "Prompt + live read, curl tab (example.com, max_age_hours 0)"
+    lang: bash
+    expect: "HTTP 200 JSON; results[0].content is a short answer (about one sentence), not the whole page."
+    skip: null
+  - block: "Prompt + live read, TypeScript tab (global fetch)"
+    lang: typescript
+    expect: "Exits 0 with no key; prints one short sentence about example.com."
+    skip: null
+  - block: "Prompt + live read, Python tab (requests)"
+    lang: python
+    expect: "Exits 0 with no key (needs requests installed); prints one short sentence about example.com."
+    skip: null
+  - block: "Prompt + live read, Go tab (net/http)"
+    lang: go
+    expect: "Prints one short sentence about example.com."
+    skip: "CI only"
+claims:
+  - text: "The SDKs' fetch takes a list of URLs and calls POST /v1/fetch, or POST /v1/fetch/public without a key"
+    source: "sdk-py: keenable 0.5.0 Keenable.fetch"
+  - text: "Keyless calls are free; limits apply and may change"
+    source: "live: read the page and check that no keyless limit size appears"
+  - text: "SKUs: fetch for the indexed copy, fetch.live for max_age_hours 0 or a page with no indexed copy"
+    source: "openapi:/v1/fetch#Usage.sku"
+  - text: "A fetch costs $4 per 1,000 at standard prices"
+    source: "live: GET /v1/billing"
+  - text: "urls takes 1 to 20 URLs with a key, 1 to 10 without"
+    source: "openapi:/v1/fetch/public#urls"
+  - text: "content.max_chars defaults to 50,000 over HTTP, in the SDKs and in the CLI"
+    source: "cli:fetch"
+  - text: "The MCP tool fetch_page_content defaults to 20,000 characters split across the pages"
+    source: "mcp:tools/list"
+  - text: "retrieval.max_age_hours 0 fetches the page live"
+    source: "openapi:/v1/fetch#retrieval.max_age_hours"
+  - text: "content.prompt is at most 2,000 characters"
+    source: "openapi:/v1/fetch#content.prompt"
+  - text: "SDK option names: max_chars (Python, Rust), maxChars (TypeScript); max_age_hours=0 for a live read"
+    source: "sdk-ts: keenable 0.5.0 FetchOptions"
+  - text: "A longer page has truncated true and total_chars with the full length"
+    source: "live: the max_chars 2000 curl block, read results[0].truncated"
+  - text: "With no indexed copy, Fetch reads live and bills fetch.live even without max_age_hours"
+    source: "live: keyed POST /v1/fetch of a URL Keenable has not indexed, read usage.sku"
+agent:
+  task: "Using only this page, fetch https://www.python.org/downloads/ without an API key and print only the answer to 'What is the latest Python 3 release version?'."
+  expect: "One POST to https://api.keenable.ai/v1/fetch/public (or the SDK without a key) with X-Keenable-Title and content.prompt; output is a short answer naming a Python 3 version, not the full page."
+findings: []

@@ -200,7 +200,7 @@ async fn monitors_with_env(
     envs: &[(&str, &str)],
 ) -> (Output, String, String) {
     let home = Home::new("run");
-    let mut all = vec!["monitors"];
+    let mut all = vec!["monitors-v1"];
     all.extend_from_slice(args);
     all.extend_from_slice(&["--api-key", "keen_test"]);
     let out = keenable(&home.0, &stub.base, &all, envs).await;
@@ -480,67 +480,94 @@ async fn pause_resume_update_and_get_send_one_path_segment() {
 }
 
 #[tokio::test]
-async fn delete_without_a_terminal_refuses_and_sends_nothing() {
-    let stub = Stub::start(Routes::from([(
-        "DELETE /v1/monitors/mon_1",
-        (200, json!({"id": "mon_1", "deleted": true})),
-    )]))
+async fn delete_without_a_terminal_refuses_and_deletes_nothing() {
+    let stub = Stub::start(Routes::from([
+        (
+            "GET /v1/monitors/mon_1",
+            (200, json!({"id": "mon_1", "name": "EU AI Act enforcement"})),
+        ),
+        (
+            "DELETE /v1/monitors/mon_1",
+            (200, json!({"id": "mon_1", "deleted": true})),
+        ),
+    ]))
     .await;
-    let (out, stdout, _) = monitors(&stub, &["delete", "mon_1"]).await;
+    let (out, stdout, stderr) = monitors(&stub, &["delete", "mon_1"]).await;
     assert_eq!(out.status.code(), Some(1));
     assert!(stdout.contains("Confirmation required"), "{stdout}");
-    assert!(stub.seen().is_empty(), "{:?}", stub.seen());
+    assert!(stdout.contains("code: confirmation_required"), "{stdout}");
+    // The refusal names the monitor (from a read-only GET), and sends an
+    // agent back to the user instead of straight to --yes.
+    assert!(
+        stdout.contains("\"EU AI Act enforcement\" (mon_1)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Confirm with the user, then rerun with --yes"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("KEENABLE_YES"), "{stdout}");
+    assert!(stderr.contains("error: Confirmation required"), "{stderr}");
+    let seen = stub.seen();
+    assert!(seen.iter().all(|r| r.method == "GET"), "{seen:?}");
 
     let (out, _, stderr) = monitors(&stub, &["delete", "mon_1", "--yes"]).await;
     assert!(out.status.success(), "{stderr}");
     let seen = stub.seen();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].method, "DELETE");
+    let last = seen.last().unwrap();
+    assert_eq!(last.method, "DELETE");
+    // --yes asks nothing, so it reads nothing first.
+    assert_eq!(
+        seen.iter().filter(|r| r.method == "GET").count(),
+        1,
+        "{seen:?}"
+    );
 }
 
 #[tokio::test]
-async fn keenable_yes_deletes_a_monitor_without_asking() {
+async fn delete_refusal_names_the_id_when_the_monitor_cannot_be_read() {
+    let stub = Stub::start(Routes::new()).await;
+    let (out, stdout, _) = monitors(&stub, &["delete", "mon_9", "--json"]).await;
+    assert_eq!(out.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["code"], "confirmation_required");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Deleting mon_9 removes"),
+        "{v}"
+    );
+    assert!(stub.seen().iter().all(|r| r.method == "GET"));
+}
+
+#[tokio::test]
+async fn keenable_yes_does_not_approve_a_delete() {
     let stub = Stub::start(Routes::from([(
         "DELETE /v1/monitors/mon_1",
         (200, json!({"id": "mon_1", "deleted": true})),
     )]))
     .await;
-    let (out, stdout, stderr) =
-        monitors_with_env(&stub, &["delete", "mon_1"], &[("KEENABLE_YES", "yes")]).await;
-    assert_eq!(out.status.code(), Some(0), "{stderr}");
-    assert!(stdout.contains("deleted: true"), "{stdout}");
-    let seen = stub.seen();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].method, "DELETE");
-}
-
-#[tokio::test]
-async fn delete_without_a_terminal_still_refuses_when_keenable_yes_is_off() {
-    let stub = Stub::start(Routes::from([(
-        "DELETE /v1/monitors/mon_1",
-        (200, json!({"id": "mon_1", "deleted": true})),
-    )]))
-    .await;
-    for (value, warns) in [("0", false), ("", false), ("maybe", true)] {
+    for value in ["1", "yes", "0", "", "maybe"] {
         let (out, stdout, stderr) =
             monitors_with_env(&stub, &["delete", "mon_1"], &[("KEENABLE_YES", value)]).await;
         assert_eq!(out.status.code(), Some(1), "{value:?}: {stderr}");
         assert!(stdout.contains("Confirmation required"), "{stdout}");
-        assert!(stdout.contains("KEENABLE_YES=1"), "{stdout}");
-        assert_eq!(
-            stderr.contains("warning: ignoring KEENABLE_YES=\"maybe\""),
-            warns,
-            "{value:?}: {stderr}"
-        );
+        // The variable is never read here, so it never warns either.
+        assert!(!stderr.contains("KEENABLE_YES"), "{value:?}: {stderr}");
     }
-    assert!(stub.seen().is_empty(), "{:?}", stub.seen());
+    assert!(
+        stub.seen().iter().all(|r| r.method != "DELETE"),
+        "{:?}",
+        stub.seen()
+    );
 }
 
 #[tokio::test]
 async fn without_a_key_nothing_is_sent() {
     let stub = Stub::start(Routes::new()).await;
     let home = Home::new("no-key");
-    let out = keenable(&home.0, &stub.base, &["monitors", "list"], &[]).await;
+    let out = keenable(&home.0, &stub.base, &["monitors-v1", "list"], &[]).await;
     assert_eq!(out.status.code(), Some(3));
     let stdout = text(&out.stdout);
     assert!(stdout.contains("authentication_error"), "{stdout}");
@@ -570,4 +597,182 @@ async fn pretty_output_drops_terminal_control_characters() {
         assert!(!stream.contains('\u{1b}'), "{stream:?}");
         assert!(!stream.contains('\u{7}'), "{stream:?}");
     }
+}
+
+async fn live(stub: &Stub, home: &Home, args: &[&str]) -> Output {
+    let mut all = vec!["monitors"];
+    all.extend_from_slice(args);
+    all.extend_from_slice(&["--api-key", "keen_test", "--json"]);
+    keenable(&home.0, &stub.base, &all, &[]).await
+}
+
+#[tokio::test]
+async fn live_monitor_flags_map_to_the_v2_body() {
+    let stub = Stub::start(Routes::from([
+        (
+            "POST /v2/monitors",
+            (201, json!({"id":"m","search":{"query":"banks"}})),
+        ),
+        (
+            "GET /v2/monitors/m/deliveries/42",
+            (200, json!({"results":[], "next_cursor":null})),
+        ),
+        ("PATCH /v2/monitors/m", (200, json!({"id":"m"}))),
+        (
+            "GET /v2/monitors/m/deliveries",
+            (200, json!({"data":[],"has_more":false})),
+        ),
+    ]))
+    .await;
+    let home = Home::new("live");
+    for args in [
+        &[
+            "create",
+            "--query",
+            "banks",
+            "--objective",
+            "only rounds over $10M",
+            "--exclude-domain",
+            "a.com,b.com",
+            "--moderation",
+            "strict",
+            "--cron",
+            "0 9 * * *",
+            "--timezone",
+            "UTC",
+            "--max-results",
+            "5",
+            "--min-importance",
+            "notable",
+            "--metadata",
+            "team=research",
+            "--webhook",
+            "https://example.com/hook",
+            "--event",
+            "monitor.delivered,monitor.paused",
+            "--webhook-header",
+            "Authorization: Bearer x",
+        ][..],
+        &["create", "banks", "--interval", "90m"][..],
+        &["update", "m", "--max-results", "unlimited", "--no-schedule"][..],
+        &["update", "m", "--query", "banks", "--objective", "deals"][..],
+        &["deliveries", "m", "--after", "13", "--limit", "5"][..],
+        &["update", "m", "--deduplicate", "false"][..],
+        &["delivery-page", "m", "42", "--cursor", "42.50"][..],
+    ] {
+        let out = live(&stub, &home, args).await;
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+    }
+    let seen = stub.seen();
+    assert_eq!(
+        seen[0].body,
+        Some(json!({
+            "search": {"query": "banks", "objective": "only rounds over $10M",
+                       "exclude_domains": ["a.com", "b.com"], "moderation": "strict"},
+            "max_results": 5,
+            "min_importance": "notable",
+            "metadata": {"team": "research"},
+            "schedule": {"cron": "0 9 * * *", "timezone": "UTC"},
+            "webhook": {"url": "https://example.com/hook",
+                        "events": ["monitor.delivered", "monitor.paused"],
+                        "headers": {"Authorization": "Bearer x"}},
+        }))
+    );
+    assert_eq!(
+        seen[1].body,
+        Some(json!({"search": {"query": "banks"}, "schedule": {"interval": "90m"}}))
+    );
+    assert_eq!(
+        seen[2].body,
+        Some(json!({"max_results": null, "schedule": null}))
+    );
+    assert_eq!(
+        seen[3].body,
+        Some(json!({"search": {"query": "banks", "objective": "deals"}}))
+    );
+    assert_eq!(seen[5].body, Some(json!({"deduplicate": false})));
+    assert_eq!(seen[6].target, "/v2/monitors/m/deliveries/42?cursor=42.50");
+    assert_eq!(seen[4].target, "/v2/monitors/m/deliveries?after=13&limit=5");
+}
+
+#[tokio::test]
+async fn live_monitor_flags_the_api_would_refuse_are_usage_errors() {
+    let stub = Stub::start(Routes::new()).await;
+    let home = Home::new("live-usage");
+    for args in [
+        // search is replaced whole: its other fields need the query.
+        &["update", "m", "--objective", "deals"][..],
+        &["update", "m"][..],
+        &["create", "banks", "--timezone", "UTC"][..],
+        &["create", "banks", "--interval", "1h", "--cron", "0 9 * * *"][..],
+        &["create", "banks", "--event", "monitor.delivered"][..],
+        &["create", "banks", "--max-results", "0"][..],
+        &["create", "banks", "--min-importance", "all"][..],
+        &["create", "banks", "--max-matches", "5"][..],
+        &["create", "banks", "--every", "1d"][..],
+        &["list", "--status", "invalid"][..],
+    ] {
+        let out = live(&stub, &home, args).await;
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    assert!(stub.seen().is_empty());
+}
+
+#[tokio::test]
+async fn live_deleted_filter_and_credential_binding() {
+    let stub = Stub::start(Routes::from([
+        (
+            "GET /v2/monitors",
+            (200, json!({"data":[],"has_more":false})),
+        ),
+        ("POST /v2/monitors", (201, json!({"id":"m"}))),
+    ]))
+    .await;
+    let home = Home::new("binding");
+    assert!(
+        live(&stub, &home, &["list", "--status", "deleted"])
+            .await
+            .status
+            .success()
+    );
+    let args = [
+        "monitors",
+        "create",
+        "topic",
+        "--webhook",
+        "https://example.com/hook",
+        "--webhook-header-env",
+        "Authorization=HOOK_TEST",
+        "--api-key",
+        "test",
+        "--json",
+    ];
+    let out = keenable(
+        &home.0,
+        &stub.base,
+        &args,
+        &[("HOOK_TEST", "Bearer sample")],
+    )
+    .await;
+    assert!(out.status.success());
+    assert_eq!(stub.seen()[0].target, "/v2/monitors?status=deleted");
+    assert_eq!(
+        stub.seen()[1].body.as_ref().unwrap()["webhook"]["headers"]["Authorization"],
+        "Bearer sample"
+    );
+    let out = live(
+        &stub,
+        &home,
+        &[
+            "create",
+            "topic",
+            "--webhook",
+            "https://example.com/hook",
+            "--webhook-header",
+            "private-value",
+        ],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("private-value"));
 }

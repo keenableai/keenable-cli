@@ -1,5 +1,6 @@
 //! Environment switches for headless use (CI, agents): `KEENABLE_YES` acts
-//! as `--yes` for `configure-mcp`, `reset` and `monitors delete`, and
+//! as `--yes` for `configure-mcp` and `reset` (never for `monitors delete`,
+//! which deletes for good: only its explicit `--yes` skips the prompt), and
 //! `KEENABLE_NON_INTERACTIVE` makes a plain `keenable login` behave as
 //! `keenable login --non-interactive`. Neither changes anything when unset.
 

@@ -10,6 +10,106 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Breaking:** `keenable monitors` now calls Live Monitors v2 (`/v2/monitors`).
+  Commands: `create`, `list`, `get`, `update`, `pause`, `resume`, `trigger`,
+  `deliveries` (the deliveries and their `results`, `--after` to read on),
+  `delete` (restorable for 30 days) and the new `restore`; `results`, `runs`,
+  `run` and `stats` are gone (the v1 commands stay under the hidden
+  `keenable monitors-v1`). Flags: `--query` (or the topic), `--objective`,
+  `--exclude-domain`, `--moderation`, `--max-results N|unlimited`,
+  `--min-importance regular|notable|major`, `--interval` (one unit, from `5m`)
+  or `--cron` with `--timezone`, `--webhook` with `--event` and
+  `--webhook-header "Name: value"`, `--metadata`, `--idempotency-key`;
+  `--every`, `--once`, `--include-domain` and `--text` are gone.
+
+## 0.12.0 - 2026-11-30
+
+- **Agent skills**, built on the skills @elliottwaves-20 proposed in #147
+  (thank you!). The new `skills/` folder holds five skills that teach coding
+  agents to use the CLI: `keenable` (a router for any live-web task),
+  `keenable-search` (`keenable search`), `keenable-fetch` (`keenable fetch`),
+  `keenable-research` (multi-source research with citations) and
+  `keenable-docs-lookup` (current docs before writing code). They pre-approve
+  only read-only commands (`keenable search` / `fetch`, and `status`,
+  `doctor` in the router), never `configure-mcp`, `reset` or `monitors`.
+  Install them with `npx skills add keenableai/keenable-cli`, or with the new
+  `keenable setup skills`, which installs the skills built into the binary,
+  so they always match the installed CLI: for every detected agent (Claude
+  Code, Codex, Cursor, Gemini CLI, OpenCode, Windsurf, Devin, GitHub
+  Copilot) or the ones named with `--agent`, at user level or with
+  `--project`. An absolute `CLAUDE_CONFIG_DIR` (Claude Code) or
+  `XDG_CONFIG_HOME` (OpenCode, Devin) moves the user-level folder when
+  `KEENABLE_HOME` is not set; project folders stay in the project. It lists
+  what it writes and asks first (`--yes` or `KEENABLE_YES=1` skips the
+  question, except that installing into Claude Code from inside Claude Code
+  needs `--yes`; `--dry-run` changes nothing), leaves folders it did not
+  install alone unless `--force`, never writes or deletes through a link at
+  or inside a skill folder (a linked skills folder, such as
+  `~/.claude/skills`, is followed, and the plan shows where it leads),
+  records each skill file it owns (writes, or takes over with `--force`) in
+  `~/.keenable/config.json`, logs each file it changes in `changes.jsonl`,
+  and
+  `--remove` deletes exactly those files. After `keenable update`, run the
+  same install command again (same `--agent` / `--project`) to update the
+  skills. `keenable setup` shows whether each agent
+  (and each project it installed into) has the skills and whether they are
+  up to date. `keenable setup mcp` is `keenable configure-mcp`. `keenable
+  docs skills` opens the docs.
+- `configure-mcp` lists what it will change before changing it: each client
+  with the files it writes, and each project `.claude/settings.local.json`
+  whose allow list loses `WebSearch` / `WebFetch` (the first 10, then "and N
+  more"). The list is printed under `--yes` too, and the prompt asks "Make
+  the changes above?".
+- Every client config file `configure-mcp` or `reset` changes gets a line in
+  `~/.keenable/changes.jsonl`: `unix_time`, `command`, `client`, `file` and
+  `changes` (`{"op": "add" | "remove" | "set", "key", "value", "previous"}`).
+  MCP server entries are logged by name only, never with their key.
+- `reset --claude-code` (or `--all`) puts back the `WebSearch` / `WebFetch`
+  allow entries `configure-mcp` removed from `~/.claude.json`,
+  `~/.claude/settings.json` and other projects' `.claude/settings.local.json`.
+  A file that is gone is skipped with a warning. One that can't be read or
+  parsed makes `reset` exit 1 and is retried by the next `reset`, which also
+  runs when the Keenable entry is already gone.
+- New `configure-mcp --keep-builtin-tools`: adds Keenable without turning off
+  the built-in search tools (Claude Code's `WebSearch` / `WebFetch`,
+  OpenCode's `websearch`) and without touching any allow list. Status mode and
+  `doctor` then report the tools as kept by choice, not as an issue
+  (`doctor --json` adds `"builtin_tools_kept": true` to that client), and
+  `reset` leaves any deny you set yourself.
+- **Breaking:** run inside Claude Code (`CLAUDECODE=1`), a `configure-mcp` or
+  `reset` run that changes Claude Code's own tool permissions needs `--yes` on
+  the command line or an answer at the prompt: `KEENABLE_YES` and "Proceed and
+  don't ask again" don't count for it, so a script there that relied on them
+  now exits 1 instead of 0. A run that changes no permission (Claude Code
+  already set up, or a `reset` after `--keep-builtin-tools`) is not affected.
+- `reset --claude-code` lists the permission changes it will make (denies it
+  removes, allow entries it puts back, by file) before it asks, and under
+  `--yes` too. Without
+  a terminal, the refusal's hint says to confirm the changes with the user
+  first.
+- **Breaking:** `configure-mcp` exits 1 ("Some clients could not be
+  configured") when it can't read or write `~/.claude/settings.json` or a project
+  `.claude/settings.local.json` it listed. A project file that can't be read
+  or parsed is named in the list, left alone, and also makes it exit 1, since
+  it may still allow a built-in tool. Before, it printed "Configuration complete"
+  and exited 0 while the built-in tools stayed on, so a script that ignored
+  that now sees exit 1.
+
+- **Breaking:** `KEENABLE_YES` no longer approves `keenable monitors delete`;
+  only `--yes` on the command line does. A variable set once for CI or for
+  `configure-mcp` could otherwise delete monitors and their results for
+  good, without the delete command showing it. The refusal without a
+  terminal now has `code: confirmation_required` (exit 1 as before), names
+  the monitor (`"EU AI Act enforcement" (mon_123)`), and its hint says to
+  confirm with the user before rerunning with `--yes`. The prompt names the
+  monitor too.
+
+- `keenable config` shows `skip_setup_confirmation`, the setting "Proceed and
+  don't ask again" saves at the `configure-mcp` prompt, and
+  `keenable config unset skip_setup_confirmation` turns the question back on
+  (`config set skip_setup_confirmation true|false` works too). Before, it was
+  an unknown key. Picking "don't ask again" now prints how to undo it.
+
 ## 0.11.0 - 2026-11-30
 
 - `keenable completion <bash|zsh|fish|powershell|elvish>` prints a shell

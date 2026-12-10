@@ -11,7 +11,80 @@ Web search, page fetch and monitors for AI agents, from your terminal or over MC
 - add Keenable search to Claude Code, Cursor, Codex and other clients with one command (`configure-mcp`),
 - run **monitors** that watch the web for news about a topic.
 
-Output is YAML by default, so agents and scripts can read it, and readable with `-p`. *(next release)* `--json` prints the same data as compact one-line JSON, and `-p` prints its results on stdout (so `-p > file` keeps them), with the header, warnings, hints and errors on stderr. Full reference: **[docs.keenable.ai/cli](https://docs.keenable.ai/cli)**.
+## Quick start
+
+```bash
+brew install keenableai/tap/keenable-cli          # or another way below
+keenable search "rust async patterns" -p          # search the web, no login needed
+keenable fetch https://docs.keenable.ai/cli -p    # read a page as clean markdown
+keenable configure-mcp --all                      # add Keenable to Claude Code, Cursor, Codex...
+```
+
+`configure-mcp --all` also turns off the built-in search tools in Claude Code
+(`WebSearch` / `WebFetch`) and OpenCode, so agents use Keenable. Add
+`--keep-builtin-tools` to leave them on. It lists every change and asks before
+making it, unless `--yes`, `KEENABLE_YES` or an earlier "don't ask again" skips
+the question (see [MCP setup](#mcp-setup)).
+
+**CLI or MCP?** Use the CLI when you or a script start the work: research from
+a terminal, a cron job, a pipeline. Use the [MCP server](https://github.com/keenableai/keenable-mcp)
+when an agent needs web tools during a conversation or coding task;
+`keenable configure-mcp --all` sets it up for every client it finds, and
+`keenable configure-mcp` on its own shows which clients have it. To have a coding
+agent call the CLI itself, install the agent skills with `keenable setup skills`
+(or `npx skills add keenableai/keenable-cli`).
+
+Output is YAML by default, so agents and scripts can read it, and readable with `-p`. `--json` prints the same data as compact one-line JSON, and `-p` prints its results on stdout (so `-p > file` keeps them), with the header, warnings, hints and errors on stderr. Full reference: **[docs.keenable.ai/cli](https://docs.keenable.ai/cli)**.
+
+**Keenable** is web search for AI agents: Search returns ranked web pages with
+excerpts and URLs to cite, and Fetch returns any page as clean markdown. Both
+work without an account or API key. Use the
+[SDKs](https://github.com/keenableai/keenable-sdk) in application code, the
+[MCP server](https://github.com/keenableai/keenable-mcp) to give an agent tools,
+and this CLI from a terminal or to set up MCP in your coding agents. **For
+agents:** every docs page is listed in
+[docs.keenable.ai/llms.txt](https://docs.keenable.ai/llms.txt).
+
+### More commands
+
+```bash
+# Search the web (works without login)
+keenable search "rust async patterns" -p
+
+# Login for higher rate limits
+keenable login
+
+# Check which account, key and balance the CLI uses
+keenable status
+
+# Check the whole setup: network, key, daemon, MCP clients
+keenable doctor
+
+# Configure MCP for your AI clients (Claude Code, Cursor, etc.)
+keenable configure-mcp --all
+
+# Or teach your coding agents to use the CLI: install the agent skills
+keenable setup skills
+```
+
+What a search returns (YAML, the default):
+
+```console
+$ keenable search "rust async patterns" --max-results 2
+query: rust async patterns
+mode: pro
+results:
+- title: Applying Concurrency with Async - The Rust Programming Language
+  url: https://doc.rust-lang.org/book/ch17-02-concurrency-with-async.html
+  acquired_at: 2026-11-25T00:07:20Z
+  snippet: |-
+    The first operation we tackled in the "Creating a New Thread with spawn" section in Chapter 16 was counting up …
+- title: async/await - Asynchronous Programming in Rust
+  url: https://rust-lang.github.io/async-book/03_async_await/01_chapter.html
+  …
+```
+
+> This README follows `main`. `keenable <command> --help` always shows what your installed version takes; `keenable update --check` shows the newest version and the update command for how you installed it (see [Updating](#updating)).
 
 **Contributions welcome.** Found a bug or missing a flag? [Open an issue](https://github.com/keenableai/keenable-cli/issues/new/choose). Want to fix it yourself? Pull requests are welcome; [good first issues](https://github.com/keenableai/keenable-cli/issues?q=is%3Aopen+label%3A%22good+first+issue%22) are a place to start, and [CONTRIBUTING.md](CONTRIBUTING.md) has the setup. Follow [@KeenableAI on X](https://x.com/KeenableAI) for releases and news.
 
@@ -43,7 +116,7 @@ cargo install --git https://github.com/keenableai/keenable-cli
 
 ### Shell completions
 
-*(next release)* `keenable completion <shell>` prints a completion script for bash, zsh, fish, PowerShell or elvish, so Tab completes subcommands and flags. Load it from your shell's startup file, or save it once:
+`keenable completion <shell>` prints a completion script for bash, zsh, fish, PowerShell or elvish, so Tab completes subcommands and flags. Load it from your shell's startup file, or save it once:
 
 ```bash
 eval "$(keenable completion bash)"      # bash: add to ~/.bashrc
@@ -67,7 +140,7 @@ A saved script lists the commands and flags of the version that wrote it: save i
 
 ### Man pages
 
-*(next release)* Every archive on the [releases page](https://github.com/keenableai/keenable-cli/releases/latest) includes man pages in `man/man1`: `keenable.1` and one page per subcommand (`keenable-search.1`, `keenable-monitors-create.1`, ...), generated from the same definitions as `--help`. After unpacking an archive:
+Every archive on the [releases page](https://github.com/keenableai/keenable-cli/releases/latest) includes man pages in `man/man1`: `keenable.1` and one page per subcommand (`keenable-search.1`, `keenable-monitors-create.1`, ...), generated from the same definitions as `--help`. After unpacking an archive:
 
 ```bash
 man -M "$PWD/man" keenable                    # read them from the unpacked archive
@@ -77,44 +150,6 @@ sudo cp man/man1/*.1 /usr/local/share/man/man1/   # or install them system-wide
 
 Homebrew keeps the archive's man pages in `$(brew --prefix)/share/keenable-cli/man` (read them with `man -M "$(brew --prefix)/share/keenable-cli/man" keenable`). The installer scripts install only the binary.
 
-## Quick start
-
-```bash
-# Search the web (works without login)
-keenable search "rust async patterns" -p
-
-# Login for higher rate limits
-keenable login
-
-# Check which account, key and balance the CLI uses (next release)
-keenable status
-
-# Check the whole setup: network, key, daemon, MCP clients (next release)
-keenable doctor
-
-# Configure MCP for your AI clients (Claude Code, Cursor, etc.)
-keenable configure-mcp --all
-```
-
-What a search returns (YAML, the default):
-
-```console
-$ keenable search "rust async patterns" --max-results 2
-query: rust async patterns
-mode: pro
-results:
-- title: Applying Concurrency with Async - The Rust Programming Language
-  url: https://doc.rust-lang.org/book/ch17-02-concurrency-with-async.html
-  acquired_at: 2026-11-25T00:07:20Z
-  snippet: |-
-    The first operation we tackled in the "Creating a New Thread with spawn" section in Chapter 16 was counting up …
-- title: async/await - Asynchronous Programming in Rust
-  url: https://rust-lang.github.io/async-book/03_async_await/01_chapter.html
-  …
-```
-
-> This README follows `main`. Flags marked *(next release)* are merged but not released yet; `keenable <command> --help` always shows what your installed version takes.
-
 ## Usage
 
 ### Search
@@ -122,10 +157,10 @@ results:
 ```bash
 keenable search "query"                                    # YAML output (for agents)
 keenable search "query" -p                                 # Pretty output (for humans)
-keenable search "query" --json                             # Compact one-line JSON (for scripts, e.g. | jq; next release)
-keenable search "query" --fields title,url                 # Only these keys of each result, as JSON (next release)
-keenable search "query" --jq '.results[].url'              # Built-in jq filter: one URL per line (next release)
-echo "rust async" | keenable search -                      # Read the query from stdin (next release)
+keenable search "query" --json                             # Compact one-line JSON (for scripts, e.g. | jq)
+keenable search "query" --fields title,url                 # Only these keys of each result, as JSON
+keenable search "query" --jq '.results[].url'              # Built-in jq filter: one URL per line
+echo "rust async" | keenable search -                      # Read the query from stdin
 keenable search "query" --mode realtime                    # Fastest response (pro or realtime; default: pro, deeper retrieval)
 keenable search "query" --max-results 25                   # More results (1-50, default 10)
 keenable search "AI news" --site techcrunch.com            # Restrict to site
@@ -136,19 +171,19 @@ keenable search "query" --snippet-max-length 2000          # Longer snippets (18
 keenable search "query" --query-time 2026-01-01T00:00:00Z  # Point-in-time search
 keenable search "query" --session-id agent-run-42          # Group related calls in a session
 keenable search "query" --objective "Find the tokio docs page on spawn_blocking"   # Say what the search is for (used in ranking)
-keenable search "query" --moderation strict                # Remove unsafe results, moderate or strict (next release)
+keenable search "query" --moderation strict                # Remove unsafe results, moderate or strict
 KEENABLE_API_KEY="$KEY" keenable search "query"            # Use a specific API key (or --api-key)
 ```
 
 Works without login (free tier). Log in for higher rate limits.
 
-*(next release)* A query of `-` reads the query from stdin: all of it, trimmed,
+A query of `-` reads the query from stdin: all of it, trimmed,
 with its lines joined by single spaces (to search for `-` itself, pipe it in:
 `echo - | keenable search -`).
 Empty stdin is a usage error (exit 2), and so is `-` when stdin is a terminal,
 so the command never waits for typing.
 
-*(next release)* `--moderation moderate` or `--moderation strict` removes results a safety model
+`--moderation moderate` or `--moderation strict` removes results a safety model
 judges unsafe at that level; results are removed, never replaced, so a search
 can return fewer results or none. An empty value (`--moderation ""`) is the same
 as leaving the flag out. It works in the `pro` and `realtime` modes; the API
@@ -158,7 +193,7 @@ carries its `warnings` list and each warning also goes to stderr as a
 
 #### Picking fields and filtering with jq
 
-*(next release)* `--fields` and `--jq` work on `search`, `fetch` and `monitors`, and both print JSON:
+`--fields` and `--jq` work on `search`, `fetch` and `monitors`, and both print JSON:
 
 ```bash
 keenable search "rust async" --fields title,url                      # {"query":…,"results":[{"title":…,"url":…},…],…}
@@ -222,14 +257,14 @@ keenable search "security council vote" --exclude-domain blogs.un.org --exclude-
 ```bash
 keenable fetch https://example.com      # Fetch page content
 keenable fetch https://example.com -p   # Pretty output
-keenable fetch https://example.com --json   # Compact one-line JSON (next release)
-keenable fetch https://example.com --jq .content   # Just the page text, as plain text (next release)
+keenable fetch https://example.com --json   # Compact one-line JSON
+keenable fetch https://example.com --jq .content   # Just the page text, as plain text
 keenable fetch https://a.com https://b.com   # Several pages in one call (1 to 20 URLs, each once)
-printf "https://a.com\nhttps://b.com\n" | keenable fetch -   # URLs from stdin, one per line (next release)
-cat urls.txt | keenable fetch - -p                         # Same, pretty output (next release)
+printf "https://a.com\nhttps://b.com\n" | keenable fetch -   # URLs from stdin, one per line
+cat urls.txt | keenable fetch - -p                         # Same, pretty output
 keenable fetch https://example.com --max-age-hours 0    # Read the live page
 keenable fetch https://example.com --max-age-hours 24   # Re-read the page if the stored copy is older (0 to 720, fractions allowed)
-keenable fetch https://example.com --max-age-hours -1   # Stored copy only, of any age, never the live page (next release)
+keenable fetch https://example.com --max-age-hours -1   # Stored copy only, of any age, never the live page
 keenable fetch https://example.com --prompt "List all pricing tiers"   # LLM extraction instead of the full page
 keenable fetch https://example.com --schema @plans.json   # Typed answer in `structured` (JSON Schema inline or @file, root type object)
 keenable fetch https://example.com --links 50 --images 5  # Links (1 to 1000) and images (0 to 25) found on the page
@@ -239,9 +274,9 @@ keenable fetch https://example.com --session-id agent-run-42   # Group with rela
 
 With a key (`keenable login`, `--api-key` or `KEENABLE_API_KEY`), fetch sends one `POST /v1/fetch` for all URLs. The call counts as one request toward the rate limit, and each page is billed at the fetch price. Without a key, fetch sends one `POST /v1/fetch/public` for one URL through the free tier and takes only `--max-chars`, `--prompt` and `--max-age-hours` (0.6.1 and older: only `--max-age-hours 0`); several URLs, `--schema`, `--links` or `--images` stop before any request with `API key required` and exit code 2.
 
-*(next release)* A `-` among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed, with blank lines and lines starting with `#` skipped (`keenable fetch https://a.com -` works). Each URL must be an absolute `http://` or `https://` URL (anything else, from argv or stdin, is a usage error, exit 2, before any request). `-` can appear once, and the total after reading stdin must still be 1 to 20 URLs; anything else, or `-` when stdin is a terminal, is a usage error (exit 2) before any request. Without a key, the one-URL rule applies to the total.
+A `-` among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed, with blank lines and lines starting with `#` skipped (`keenable fetch https://a.com -` works). Each URL must be an absolute `http://` or `https://` URL (anything else, from argv or stdin, is a usage error, exit 2, before any request). `-` can appear once, and the total after reading stdin must still be 1 to 20 URLs; anything else, or `-` when stdin is a terminal, is a usage error (exit 2) before any request. Without a key, the one-URL rule applies to the total.
 
-*(next release)* `--live` (removed in 0.6.1) is back as a deprecated alias of `--max-age-hours 0`, so scripts written for 0.6.0 keep working: it prints `warning: --live is deprecated; use --max-age-hours 0` on stderr and is left out of `--help`. Passing both `--live` and `--max-age-hours` is a usage error (exit code 2).
+`--live` (removed in 0.6.1) is back as a deprecated alias of `--max-age-hours 0`, so scripts written for 0.6.0 keep working: it prints `warning: --live is deprecated; use --max-age-hours 0` on stderr and is left out of `--help`. Passing both `--live` and `--max-age-hours` is a usage error (exit code 2).
 
 One URL prints the page as before. Several URLs print `results`: one page or `{url, error}` per URL, in the order given; `-p` shows each in turn. A page can also carry `image`, `favicon`, `images`, `links`, `structured`, `answer_error` (why `structured` is missing) and `stale` (an older stored copy, because a fresh read failed). The command fails only when the call fails as a whole or every URL failed; then it exits with the code of the most common page error.
 
@@ -249,35 +284,55 @@ When content is cut at the character cap, it ends with the API's truncation note
 
 ### Monitors
 
+A monitor is a standing search: each newly crawled page that is news about its topic is a result. Results are delivered live (as soon as found) or on a schedule (`--interval 6h`, or `--cron` with `--timezone`), to your webhook or read with `deliveries`. Only a delivery with results is paid. Monitors need an API key (`keenable login`). See [Monitors](https://docs.keenable.ai/products/monitors).
+
+```sh
+keenable monitors create "Semiconductor plant openings" --min-importance notable --max-results 5 --idempotency-key plants
+keenable monitors create "Series A rounds in robotics" --objective 'Only rounds over $10M' --exclude-domain example.com
+keenable monitors create "CVE in OpenSSL" --webhook https://example.com/hook --webhook-header "Authorization: Bearer $TOKEN"
+keenable monitors list --status active
+keenable monitors deliveries mon_123 --after 42 --json
+keenable monitors update mon_123 --cron "0 9 * * 1-5" --timezone Europe/Paris
+keenable monitors update mon_123 --max-results unlimited --no-schedule
+keenable monitors trigger mon_123
+keenable monitors delete mon_123        # asks first; restorable for 30 days
+keenable monitors restore mon_123
+```
+
+Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule` (`--no-schedule` sends `null`: live); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10). `update` sends only the flags given, with the query required for any nested search update. Omitted search settings keep their values. Use `--webhook` with `--event`, `--webhook-header` or `--webhook-header-env`.
+
+Use `keenable monitors-v1` for existing v1 monitors and page watches.
+
+### Legacy v1 commands
+
 A monitor watches the web for news about a topic: every newly crawled page that is news about it is kept as a result of that monitor, and sent to your webhook or returned in scheduled runs. Monitors need an API key (`keenable login`); they are free for now, with up to 100 active monitors per organization. See [Monitors](https://docs.keenable.ai/products/monitors).
 
 ```bash
-keenable monitors create "new open-weights LLM releases" --every 1d     # Daily runs
-keenable monitors create "Series A rounds in robotics" --cron "0 9 * * 1-5" --timezone Europe/Paris
-keenable monitors create "CVE in OpenSSL" --webhook https://example.com/hook   # Each result to a webhook as it is found
-keenable monitors list -p                                               # Your organization's monitors
-keenable monitors list --json                                           # The same as compact JSON (next release)
-keenable monitors list --fields id,name,status                          # Only these keys of each monitor (next release)
-keenable monitors results mon_123 --min-importance 4 -p                 # The important results it found
-keenable monitors update mon_123 --every 6h                             # Change only what you pass
-keenable monitors trigger mon_123                                       # Run now
-keenable monitors runs mon_123 --limit 1                                # The latest run
-keenable monitors pause mon_123                                         # Stop it for a while (resume to restart)
-keenable monitors delete mon_123 --yes                                  # Delete it and its results
+keenable monitors-v1 create "new open-weights LLM releases" --every 1d     # Daily runs
+keenable monitors-v1 create "Series A rounds in robotics" --cron "0 9 * * 1-5" --timezone Europe/Paris
+keenable monitors-v1 create "CVE in OpenSSL" --webhook https://example.com/hook   # Each result to a webhook as it is found
+keenable monitors-v1 list -p                                               # Your organization's monitors
+keenable monitors-v1 list --json                                           # The same as compact JSON
+keenable monitors-v1 list --fields id,name,status                          # Only these keys of each monitor
+keenable monitors-v1 results mon_123 --min-importance 4 -p                 # The important results it found
+keenable monitors-v1 update mon_123 --every 6h                             # Change only what you pass
+keenable monitors-v1 trigger mon_123                                       # Run now
+keenable monitors-v1 runs mon_123 --limit 1                                # The latest run
+keenable monitors-v1 pause mon_123                                         # Stop it for a while (resume to restart)
+keenable monitors-v1 delete mon_123 --yes                                  # Delete it and its results
 ```
 
-`create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. By default a webhook gets the lifecycle and run events plus `monitor.result.found` and `monitor.result.changed`, and `monitor.page.changed` once a page is attached; `--event` sends only the events you list. `--idempotency-key` makes a retried create return the same monitor. Output is YAML by default, compact JSON with `--json` *(next release)* and readable with `-p`; errors and exit codes are the same as for search and fetch. `delete` asks first, and without a terminal it needs `--yes` (or `KEENABLE_YES=1` in the environment, next release).
+`create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. By default a webhook gets the lifecycle and run events plus `monitor.result.found` and `monitor.result.changed`, and `monitor.page.changed` once a page is attached; `--event` sends only the events you list. `--idempotency-key` makes a retried create return the same monitor. Output is YAML by default, compact JSON with `--json` and readable with `-p`; errors and exit codes are the same as for search and fetch. `delete` asks first, naming the monitor. Without a terminal it refuses with exit code 1 and `code: confirmation_required` unless `--yes` is on the command line; `KEENABLE_YES` does not apply to it, since the delete can't be undone. Agents should confirm with the user before passing `--yes`.
 
 ### Errors and exit codes in scripts
 
 On a failed `search`, `fetch` or `monitors` call, YAML mode prints the structured
 error on stdout (`error`, `type`, `code`, `message`, `fix`, `retry_after`, `hint`, ...)
 and a one-line summary on stderr; `--json` prints the same error object as one
-line of JSON *(next release)*. With `-p`, errors go only to stderr; from the next
-release the results of a successful call go to stdout (the header, warnings and
-hints stay on stderr).
+line of JSON. With `-p`, errors go only to stderr, and the results of a
+successful call go to stdout (the header, warnings and hints stay on stderr).
 
-*(next release)* A wait of a minute or more also reads as minutes and hours
+A wait of a minute or more also reads as minutes and hours
 (`Retry after 10m 22s (622s)`), in the hint and in the stderr summary of a
 `429` (`error: Rate limit exceeded: … Retry after 10m 22s (622s)`). Out of
 credits (exit 5) and a keyless rate limit add `billing_url`
@@ -337,23 +392,23 @@ keenable login --api-key <KEY>          # Save API key directly
 keenable login --non-interactive        # Agents, step 1: print the link and code as JSON, exit
 keenable login --complete <DEVICE_CODE> # Agents, step 2: run next_step; waits for approval, saves the key
 keenable logout                         # Remove the key for the current API address
-keenable status                         # Account, key and balance at a glance (next release)
-keenable status --json                  # The same as compact JSON (scripts, agents; next release)
+keenable status                         # Account, key and balance at a glance
+keenable status --json                  # The same as compact JSON (scripts, agents)
 ```
 
-Agents that can't keep one command running while a person approves can log in in two steps (next release). `keenable login --non-interactive` requests a device code, prints one line of JSON on stdout and exits without opening a browser:
+Agents that can't keep one command running while a person approves can log in in two steps. `keenable login --non-interactive` requests a device code, prints one line of JSON on stdout and exits without opening a browser:
 
 ```json
 {"browser_url":"https://app.keenable.ai/link?code=ABCD-EFGH","verification_code":"ABCD-EFGH","expires_in":600,"interval":5,"next_step":["keenable","login","--complete","<DEVICE_CODE>","--interval","5","--expires-at","<UNIX_TIME>"]}
 ```
 
-Show the person `browser_url` and `verification_code`, then run `next_step` as argv (not through a shell). The device code redeems the key once approved, so it is only in `next_step`, never on stderr. To keep it out of the process list, replace it in `next_step` with `-` and pipe it in: `printf '%s\n' "$DEVICE_CODE" | keenable login --complete - --interval 5 --expires-at <UNIX_TIME>`. `keenable login --complete <DEVICE_CODE>` polls every `--interval` seconds until `--expires-at` (without them: every 5 seconds, at most 10 minutes), saves the key like `keenable login` and prints `{"ok":true}`, plus the `org_id`, `key_id` and `label` of the new key when the API sends them (never the key itself). The device code is short-lived (`expires_in` seconds) and single-use. On failure, both steps print a JSON error with `error`, `message` and `hint` (plus `type`, `code`, `fix` and `docs_url` when the API sent them) on stdout and an `error: …` line on stderr, and exit 1 for an expired, denied or invalid code or a local error, 7 for a network error. `--complete` exits 9 when Keenable's login service keeps failing: the code is still valid, so run the same `--complete` again later. When the API refuses the code request, `--non-interactive` exits with the same codes as search and fetch: 3 authentication, 4 rate limited, 5 out of credits, 6 not found (for example a `KEENABLE_API_URL` with a wrong path), 8 invalid request, 9 server error. Plain `keenable login` still waits for the approval in one command; when stdin isn't a terminal, it points at the two-step flow on stderr. Set `KEENABLE_NON_INTERACTIVE=1` in an agent's environment to make a plain `keenable login` run as `keenable login --non-interactive` (next release); `--api-key` and `--complete` work as before.
+Show the person `browser_url` and `verification_code`, then run `next_step` as argv (not through a shell). The device code redeems the key once approved, so it is only in `next_step`, never on stderr. To keep it out of the process list, replace it in `next_step` with `-` and pipe it in: `printf '%s\n' "$DEVICE_CODE" | keenable login --complete - --interval 5 --expires-at <UNIX_TIME>`. `keenable login --complete <DEVICE_CODE>` polls every `--interval` seconds until `--expires-at` (without them: every 5 seconds, at most 10 minutes), saves the key like `keenable login` and prints `{"ok":true}`, plus the `org_id`, `key_id` and `label` of the new key when the API sends them (never the key itself). The device code is short-lived (`expires_in` seconds) and single-use. On failure, both steps print a JSON error with `error`, `message` and `hint` (plus `type`, `code`, `fix` and `docs_url` when the API sent them) on stdout and an `error: …` line on stderr, and exit 1 for an expired, denied or invalid code or a local error, 7 for a network error. `--complete` exits 9 when Keenable's login service keeps failing: the code is still valid, so run the same `--complete` again later. When the API refuses the code request, `--non-interactive` exits with the same codes as search and fetch: 3 authentication, 4 rate limited, 5 out of credits, 6 not found (for example a `KEENABLE_API_URL` with a wrong path), 8 invalid request, 9 server error. Plain `keenable login` still waits for the approval in one command; when stdin isn't a terminal, it points at the two-step flow on stderr. Set `KEENABLE_NON_INTERACTIVE=1` in an agent's environment to make a plain `keenable login` run as `keenable login --non-interactive`; `--api-key` and `--complete` work as before.
 
 Prefer `--api-key -`: a key passed as an argument is visible to other processes on the machine and lands in shell history. The key is stored in `~/.keenable/config.json` (mode 0600, in a 0700 directory). `configure-mcp` also writes it into each configured client's MCP config; `logout` lists those clients, and `keenable reset --all` removes it from them.
 
 #### Checking the login: `keenable status`
 
-*(next release)* `keenable status` shows the key the CLI would use and where it comes from (`--api-key`, `KEENABLE_API_KEY`, or the saved key), the user and organization it belongs to, the organization's balance, the API address and the search mode set with `keenable config` (`default_search_mode`, or `forced_search_mode`, which wins over `--mode`). It calls `GET /v1/auth/user` and `GET /v1/billing`, both free. Keys are shown masked (`keen_…wxyz`): the `keen_` prefix and the last 4 characters.
+`keenable status` shows the key the CLI would use and where it comes from (`--api-key`, `KEENABLE_API_KEY`, or the saved key), the user and organization it belongs to, the organization's balance, the API address and the search mode set with `keenable config` (`default_search_mode`, or `forced_search_mode`, which wins over `--mode`). It calls `GET /v1/auth/user` and `GET /v1/billing`, both free. Keys are shown masked (`keen_…wxyz`): the `keen_` prefix and the last 4 characters.
 
 ```console
 $ keenable status
@@ -377,7 +432,7 @@ The report goes to stdout (so `keenable status > file` keeps it); the header, wa
 
 ### Checking the setup: `keenable doctor`
 
-*(next release)* `keenable doctor` runs local and remote health checks and reports each as ok (✓), warn (⚠) or fail (✗), with the fix:
+`keenable doctor` runs local and remote health checks and reports each as ok (✓), warn (⚠) or fail (✗), with the fix:
 
 | Check | What it looks at |
 |---|---|
@@ -411,21 +466,58 @@ $ keenable doctor
 
 The text goes to stderr. `--json` prints one line on stdout instead: `{"ok": bool, "checks": [{"name", "status", "message", "fix"?}, ...]}`, where `status` is `ok`, `warn` or `fail`, `fix` appears only on a warning or failure, and `mcp_clients` also has `clients: [{"name", "flag", "configured", "issues"}]`. The exit code is 1 when any check failed, else 0 (warnings don't count). `doctor` changes nothing: it writes no config (not even the update-check cache), and neither starts nor stops the daemon. It takes `--api-key` and `KEENABLE_API_KEY` like `status`, and never sends the saved key to another API address. An invalid `KEENABLE_API_URL` is a failed `api_url` check, and the checks that need the API are skipped.
 
+### Use with coding agents: agent skills
+
+The [`skills/`](skills/) folder holds [Agent Skills](https://agentskills.io) that teach coding agents to search and read the web with `keenable search` and `keenable fetch`:
+
+| Skill | What it does |
+|---|---|
+| `keenable` | Router for any live-web task: picks the skill below, and holds install, login, cost and error rules |
+| `keenable-search` | Web search (`keenable search`): current facts, news, versions, prices, error messages, sources, narrowed by site and date |
+| `keenable-fetch` | Page reading (`keenable fetch`): a URL the user gives or a search result, as markdown, with `--prompt`, live reads and several URLs per call |
+| `keenable-research` | Multi-source research with a cited report: splits the question, searches in parallel, reads and cross-checks sources |
+| `keenable-docs-lookup` | Reads current official docs, changelogs and release notes before writing code against a library or API |
+
+Install them with the CLI. The skills are built into the binary, so the installed skills always match the installed CLI:
+
+```bash
+keenable setup                                # Which agents have the skills, and whether they are up to date
+keenable setup skills                         # Every detected agent, user level (asks first)
+keenable setup skills --agent claude-code,codex   # Only these agents
+keenable setup skills --project               # Into this project (.claude/skills, .agents/skills, ...)
+keenable setup skills --dry-run               # Show what would change
+keenable setup skills --remove                # Remove what it installed
+keenable setup mcp --all                      # Same as keenable configure-mcp --all
+```
+
+Supported agents and where the skills go (`--agent`, user level, `--project`): Claude Code (`claude-code`, `~/.claude/skills`, `.claude/skills`), Codex (`codex`, `~/.agents/skills`, `.agents/skills`), Cursor (`cursor`, `~/.cursor/skills`, `.agents/skills`), Gemini CLI (`gemini`, `~/.gemini/skills`, `.agents/skills`), OpenCode (`opencode`, `~/.config/opencode/skills`, `.agents/skills`), Windsurf (`windsurf`, `~/.codeium/windsurf/skills`, `.windsurf/skills`), Devin (`devin`, `~/.config/devin/skills`, `.devin/skills`) and GitHub Copilot (`copilot`, `~/.copilot/skills`, `.agents/skills`). An absolute `CLAUDE_CONFIG_DIR` moves Claude Code's user folder, and an absolute `XDG_CONFIG_HOME` moves OpenCode's and Devin's, as in those agents, unless `KEENABLE_HOME` is set; `--project` folders stay in the project. Without `--agent` it installs for every agent whose folder exists.
+
+`setup skills` lists every folder before it writes, and asks first. `--yes` or `KEENABLE_YES=1` skips the question; without a terminal and without either, it exits 1. The skills pre-approve only the read-only `keenable search` and `keenable fetch` in Claude Code (`allowed-tools`; the router also `status` and `doctor`), so run inside Claude Code (`CLAUDECODE=1`) only `--yes` on the command line installs them there. A skill folder that `setup skills` did not install (for example from `npx skills add`) is left alone unless you pass `--force`. It never writes or deletes through a link at or inside a skill folder: such a link, or a folder that now resolves elsewhere than where it was installed, is left alone (with `--force`, in a folder it takes over, a link at a skill file path is replaced by the file, never changing its target; a link in a folder it installed must be removed first). A linked skills folder, such as `~/.claude/skills`, is followed, and the plan shows where it leads. Each skill file it owns (writes, or takes over with `--force`) is recorded in `~/.keenable/config.json`, each file it changes is logged in `~/.keenable/changes.jsonl`, and `--remove` deletes exactly those files, edited or not. After `keenable update`, run the same install command again (same `--agent` and `--project`, from the same project folder) to update the skills.
+
+Without the CLI's installer, `npx skills add keenableai/keenable-cli` installs the same skills from this repository.
+
 ### MCP setup
 
 ```bash
 keenable configure-mcp                  # Show client status
 keenable configure-mcp --all            # Configure all detected clients
 keenable configure-mcp --cursor         # Configure a specific client
-keenable configure-mcp --all --yes --verify   # Configure, then check that a search works (next release)
+keenable configure-mcp --all --yes --verify   # Configure, then check that a search works
+keenable configure-mcp --claude-code --keep-builtin-tools   # Add Keenable, keep WebSearch/WebFetch on
 keenable reset --all                    # Remove Keenable from all clients
 ```
 
-`configure-mcp` and `reset` ask before they change a client's config. `--yes` skips the question; so does `KEENABLE_YES=1` in the environment (next release), which also covers `keenable monitors delete`. `KEENABLE_YES` applies in a terminal too, so set it only where nobody should be asked. Without a terminal on stdin and without either, `configure-mcp` and `reset` stop with exit code 1 instead of changing your clients' configs; the one exception is `configure-mcp` after you chose "Proceed and don't ask again" at its prompt, which it remembers (`reset` always asks).
+`configure-mcp` and `reset` ask before they change a client's config. `--yes` skips the question; so does `KEENABLE_YES=1` in the environment. It does not cover `keenable monitors delete`, which only an explicit `--yes` skips. `KEENABLE_YES` applies in a terminal too, so set it only where nobody should be asked. Without a terminal on stdin and without either, `configure-mcp` and `reset` stop with exit code 1 instead of changing your clients' configs; the one exception is `configure-mcp` after you chose "Proceed and don't ask again" at its prompt, which it remembers (`reset` always asks).
+
+Before it changes anything, `configure-mcp` lists each client with the files it writes, and each project `.claude/settings.local.json` (under `~/dev`, `~/projects`, `~/src`, `~/repos`, `~/work`, `~/code` and `~`) whose allow list loses `WebSearch` / `WebFetch`. It prints that list under `--yes` too. Every file it or `reset` changes gets a line in `~/.keenable/changes.jsonl`: the time, command, client, file, and each key added or removed with its previous value (MCP entries by name only, since they can hold your key). `reset` puts back the allow entries `configure-mcp` removed. A file that is gone is skipped with a warning; one that can't be read or parsed makes `reset` exit 1, and the next `reset` retries it. A file `configure-mcp` fails to write (such as `~/.claude/settings.json`) makes it exit 1.
+
+By default, for Claude Code and OpenCode, `configure-mcp` also turns off the built-in search tools (`WebSearch` / `WebFetch`, OpenCode's `websearch`). `--keep-builtin-tools` adds Keenable and leaves them, and every allow list, alone; status mode then shows "Built-in search tools kept on" instead of an issue.
+
+Run inside Claude Code (`CLAUDECODE=1`), a `configure-mcp` or `reset` run that would change Claude Code's own tool permissions needs `--yes` on the command line, or an answer at the prompt. `reset` lists those permission changes before it asks. `KEENABLE_YES` and "don't ask again" don't count for that run, so an agent can't approve changes to its own tools: it has to ask you first.
 
 Supported clients: Claude Code, Cursor, Devin Desktop (`--devin`, writes `~/.config/devin/mcp_config.json`), Windsurf (`--windsurf`, writes the legacy `~/.codeium/windsurf/mcp_config.json`), Codex, OpenCode.
 
-*(next release)* `--verify` runs one search (`"keenable"`, 1 result) against `https://api.keenable.ai`, the API client configs point at, with the key they get (keyless without one), and prints `Verify: search ok (87 ms)`. A failed search prints the error and its fix, and `configure-mcp` exits 1. `keenable configure-mcp --verify` without client flags checks without configuring anything, with the keys the configured clients hold: one search per distinct key, labeled with the clients that send it (`Verify (Cursor): search ok (87 ms)`; keys are never shown), so a revoked key in any client fails the check with the `keenable login` fix. A client whose entry points at another server, or whose config can't be read, fails the check without its key being sent anywhere. With no client configured, it uses the stored key, the one `configure-mcp` would give them.
+`--verify` runs one search (`"keenable"`, 1 result) against `https://api.keenable.ai`, the API client configs point at, with the key they get (keyless without one), and prints `Verify: search ok (87 ms)`. A failed search prints the error and its fix, and `configure-mcp` exits 1. `keenable configure-mcp --verify` without client flags checks without configuring anything, with the keys the configured clients hold: one search per distinct key, labeled with the clients that send it (`Verify (Cursor): search ok (87 ms)`; keys are never shown), so a revoked key in any client fails the check with the `keenable login` fix. A client whose entry points at another server, or whose config can't be read, fails the check without its key being sent anywhere. With no client configured, it uses the stored key, the one `configure-mcp` would give them.
 
 ### Settings
 
@@ -435,9 +527,12 @@ keenable config set default_search_mode realtime  # Mode when --mode isn't given
 keenable config set forced_search_mode pro        # Mode for every search, even with --mode (a different --mode warns on stderr)
 keenable config get default_search_mode
 keenable config unset default_search_mode
+keenable config unset skip_setup_confirmation    # Ask again before configure-mcp changes client configs
 ```
 
-Settings live in `~/.keenable/config.json`. An unknown key or a value that isn't allowed is a usage error, exit code 2 (next release; 0.6.1 and older exit 1).
+`skip_setup_confirmation` (`true` / `false`) is what "Proceed and don't ask again" at the `configure-mcp` prompt saves.
+
+Settings live in `~/.keenable/config.json`. An unknown key or a value that isn't allowed is a usage error, exit code 2 (0.6.1 and older exit 1).
 
 ### Behind a proxy
 
@@ -453,7 +548,7 @@ The background daemon (macOS/Linux) exits after 5 minutes idle. It restarts on i
 
 An empty `--api-key` value (for example `--api-key "$UNSET_VAR"`) is an error with exit code 1 on `search`, `fetch` and `login`, so a missing key never silently turns into an anonymous request or replaces your saved key. An empty `KEENABLE_API_KEY` is ignored with a warning on stderr.
 
-### Docs from the terminal *(next release)*
+### Docs from the terminal
 
 ```bash
 keenable docs                                     # Open the CLI reference in your browser

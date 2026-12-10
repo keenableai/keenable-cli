@@ -176,7 +176,7 @@ pub struct Call {
 }
 
 impl Call {
-    fn new(method: Method, path: String) -> Self {
+    pub(super) fn new(method: Method, path: String) -> Self {
         Call {
             method,
             path,
@@ -186,7 +186,7 @@ impl Call {
         }
     }
 
-    fn param(mut self, name: &str, value: Option<impl ToString>) -> Self {
+    pub(super) fn param(mut self, name: &str, value: Option<impl ToString>) -> Self {
         if let Some(v) = value {
             self.query.push((name.to_string(), v.to_string()));
         }
@@ -196,7 +196,7 @@ impl Call {
 
 /// Percent-encodes everything but the unreserved characters, so a value
 /// stays one path segment.
-fn segment(raw: &str) -> String {
+pub(super) fn segment(raw: &str) -> String {
     raw.trim()
         .bytes()
         .map(|b| match b {
@@ -269,6 +269,8 @@ async fn send(call: &Call, key: &str) -> Result<Value, Box<ApiError>> {
 pub enum View {
     Monitor,
     Monitors,
+    LiveList,
+    LiveDeliveryList,
     Results,
     Run,
     Runs,
@@ -281,7 +283,12 @@ impl View {
     /// answer, else the answer itself.
     pub fn shape(self) -> Shape {
         match self {
-            Self::Monitors | Self::Results | Self::Runs | Self::Deliveries => Shape::Items("data"),
+            Self::LiveList
+            | Self::LiveDeliveryList
+            | Self::Monitors
+            | Self::Results
+            | Self::Runs
+            | Self::Deliveries => Shape::Items("data"),
             Self::Monitor | Self::Run | Self::Plain => Shape::Object,
         }
     }
@@ -291,7 +298,12 @@ impl View {
 /// `--json`, or a readable view with `-p` (its header and hints on stderr).
 pub async fn run(call: Call, view: View, output: Output, api_key: Option<&str>) {
     let key = key_or_exit(key_override_or_exit(api_key, output), output);
-    match send(&call, &key).await {
+    run_with_key(call, view, output, &key).await;
+}
+
+/// `run` with the key already resolved.
+async fn run_with_key(call: Call, view: View, output: Output, key: &str) {
+    match send(&call, key).await {
         Ok(data) if output.is_human() => print_pretty(view, &data),
         Ok(data) => {
             // `--fields` / `--jq` can leave the one-time webhook secret out
@@ -400,36 +412,90 @@ pub fn stats_call() -> Call {
     Call::new(Method::GET, "/v1/monitors/stats".into())
 }
 
-/// The refusal for a delete that could not be confirmed.
-fn confirmation_required(id: &str) -> ApiError {
+/// A monitor's name, or for an unnamed one its search query.
+fn monitor_name(m: &Value) -> Option<&str> {
+    m["name"].as_str().or_else(|| m["search"]["query"].as_str())
+}
+
+/// How the confirmation names the monitor: `"<name>" (<id>)` when its name
+/// (or, unnamed, its search query) is known, else the id alone.
+fn monitor_label(id: &str, monitor: Option<&Value>) -> String {
+    let name = monitor
+        .and_then(monitor_name)
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    match name {
+        Some(name) => format!("\"{}\" ({})", ui::one_line(name), ui::one_line(id)),
+        None => ui::one_line(id),
+    }
+}
+
+/// The refusal for a delete that could not be confirmed. Its hint sends an
+/// agent back to the person, not past them: only an explicit `--yes`, after
+/// the user agreed, deletes without the prompt.
+fn confirmation_required(label: &str) -> ApiError {
     ApiError {
         error: "Confirmation required".into(),
+        code: Some("confirmation_required".into()),
         message: Some(format!(
-            "Deleting {} removes the monitor and every result it found.",
-            ui::one_line(id)
+            "Deleting {label} removes the monitor and every result it found. This cannot be undone."
         )),
         transport_hint: Some(
-            "Pass --yes (or set KEENABLE_YES=1) to delete without asking, or pause it instead: keenable monitors pause <id>."
+            "This permanently deletes the monitor and its results. Confirm with the user, then rerun with --yes; or pause it instead: keenable monitors pause <id>."
                 .into(),
         ),
         ..Default::default()
     }
 }
 
-/// Run `delete`, after a confirmation unless `yes`. Without a terminal to
-/// ask on (stdin and stderr), or when the prompt fails, it stops with exit 1
-/// instead of deleting; only an answered "no" exits 0.
+/// Run `delete`, after a confirmation unless `yes`. Only the explicit flag
+/// skips it: `KEENABLE_YES` does not, so a variable set once for CI or for
+/// `configure-mcp` never approves an irreversible delete. Without a
+/// terminal to ask on (stdin and stderr), or when the prompt fails, it stops
+/// with exit 1 (`code: confirmation_required`) instead of deleting; only an
+/// answered "no" exits 0. Before asking, a read-only GET names the monitor
+/// in the prompt and the refusal (best effort: the id alone when it fails).
 pub async fn delete(id: &str, yes: bool, output: Output, api_key: Option<&str>) {
-    if !crate::env::yes_or(yes) {
+    confirm_delete(id, yes, output, api_key, false).await;
+}
+
+pub(super) async fn delete_live(id: &str, yes: bool, output: Output, api_key: Option<&str>) {
+    confirm_delete(id, yes, output, api_key, true).await;
+}
+
+async fn confirm_delete(id: &str, yes: bool, output: Output, api_key: Option<&str>, live: bool) {
+    let key = key_or_exit(key_override_or_exit(api_key, output), output);
+    let call = |method: Method| {
+        if live {
+            Call::new(method, format!("/v2/monitors/{}", segment(id)))
+        } else {
+            Call::new(method, monitor_path(id, ""))
+        }
+    };
+    if !yes {
+        let monitor = send(&call(Method::GET), &key).await.ok();
+        let label = monitor_label(id, monitor.as_ref());
+        let refusal = || {
+            if live {
+                ApiError {
+                    message: Some(format!("Delete {label}? It can be restored for 30 days.")),
+                    transport_hint: Some("Confirm with the user before passing --yes.".into()),
+                    ..confirmation_required(&label)
+                }
+            } else {
+                confirmation_required(&label)
+            }
+        };
         use std::io::IsTerminal;
         if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-            handle_api_error((confirmation_required(id), true), output);
+            handle_api_error((refusal(), true), output);
         }
         let answer = dialoguer::Confirm::new()
-            .with_prompt(format!(
-                "Delete {} and every result it found? This cannot be undone",
-                ui::one_line(id)
-            ))
+            .with_prompt(if live {
+                format!("Delete {label}? It can be restored for 30 days")
+            } else {
+                format!("Delete {label} and every result it found? This cannot be undone")
+            })
             .default(false)
             .interact();
         match answer {
@@ -438,10 +504,20 @@ pub async fn delete(id: &str, yes: bool, output: Output, api_key: Option<&str>) 
                 ui::info("Nothing deleted.");
                 return;
             }
-            Err(_) => handle_api_error((confirmation_required(id), true), output),
+            Err(_) => handle_api_error((refusal(), true), output),
         }
     }
-    run(delete_call(id), View::Monitor, output, api_key).await;
+    run_with_key(
+        if live {
+            call(Method::DELETE)
+        } else {
+            delete_call(id)
+        },
+        if live { View::Plain } else { View::Monitor },
+        output,
+        &key,
+    )
+    .await;
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -461,9 +537,7 @@ fn schedule_line(schedule: &Value) -> String {
 }
 
 fn print_monitor(m: &Value) {
-    let name = m["name"]
-        .as_str()
-        .unwrap_or_else(|| text(&m["search"], "query"));
+    let name = monitor_name(m).unwrap_or("");
     outln!(
         "   {}  {}  {}",
         ui::one_line(name).bold(),
@@ -642,9 +716,17 @@ fn print_pretty(view: View, data: &Value) {
             }
             more_hint(data);
         }
-        View::Plain => {
+        View::Plain | View::LiveList | View::LiveDeliveryList => {
             let yaml = Output::Yaml.render(data);
             ui::out_indented(&ui::printable(&yaml), "   ");
+            if view == View::LiveList {
+                more_hint(data);
+            } else if view == View::LiveDeliveryList
+                && data["has_more"] == true
+                && let Some(id) = list_of(data).last().and_then(|item| item["id"].as_str())
+            {
+                ui::hint(&format!("More: add --after {}", ui::one_line(id)));
+            }
         }
     }
     eprintln!();

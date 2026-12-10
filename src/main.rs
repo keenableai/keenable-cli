@@ -51,7 +51,7 @@ use output::Output;
     name = "keenable",
     about = "Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP",
     version,
-    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  keenable status                          Show the account, key and balance in use\n  keenable doctor                          Check the setup: network, key, daemon, MCP clients\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n  keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish\n  keenable docs [topic]                    Open the docs (e.g. keenable docs errors invalid_api_key)\n\nEnvironment (headless agents, CI):\n  KEENABLE_API_KEY              API key for search, fetch and monitors (overrides the saved key)\n  KEENABLE_YES=1                Act as --yes for configure-mcp, reset and monitors delete\n  KEENABLE_NON_INTERACTIVE=1    Make `keenable login` run as `keenable login --non-interactive`\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli (or run `keenable docs`)\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
+    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  keenable status                          Show the account, key and balance in use\n  keenable doctor                          Check the setup: network, key, daemon, MCP clients\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable setup skills                    Install the agent skills in detected coding agents\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n  keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish\n  keenable docs [topic]                    Open the docs (e.g. keenable docs errors invalid_api_key)\n\nEnvironment (headless agents, CI):\n  KEENABLE_API_KEY              API key for search, fetch and monitors (overrides the saved key)\n  KEENABLE_YES=1                Act as --yes for configure-mcp, reset and setup skills (not monitors delete)\n  KEENABLE_NON_INTERACTIVE=1    Make `keenable login` run as `keenable login --non-interactive`\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli (or run `keenable docs`)\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
 )]
 struct Cli {
     /// Show network details: proxy in use, trusted CA sources, and the full
@@ -90,7 +90,7 @@ enum Commands {
     #[command(
         after_help = "Agent-friendly device flow: shows a code for the user to approve.\nWorks on local machines, remote servers, and agent environments.\n\nWith --api-key, saves the key directly (useful for CI and servers).\n\nAgents that can't wait on one command can log in in two steps:\n  1. keenable login --non-interactive prints one line of JSON and exits:\n     {\"browser_url\": ..., \"verification_code\": ..., \"expires_in\": 600, \"interval\": 5,\n      \"next_step\": [\"keenable\", \"login\", \"--complete\", \"<DEVICE_CODE>\",\n                   \"--interval\", \"5\", \"--expires-at\", \"<UNIX_TIME>\"]}\n     Show the person browser_url and verification_code. Run next_step as argv\n     (not through a shell). The device code appears only there, never on stderr.\n  2. Run next_step: it waits for the approval until the code expires, saves the\n     key and prints {\"ok\":true}, plus org_id, key_id and label when the API sends them.\n  To keep the code out of the process list, replace it with - and pipe it in:
     printf '%s\\n' \"$DEVICE_CODE\" | keenable login --complete - --interval 5 --expires-at ...
-  The device code is short-lived (expires_in seconds) and single-use: a code that\n  expired or was already used needs a new --non-interactive.\n  On failure, both steps print a JSON error ({\"error\", \"message\", \"hint\", ...}) on\n  stdout and a one-line summary on stderr. Exit codes: 1 expired, denied or invalid\n  code, or a local error; 7 network; 9 the login service keeps failing (the code\n  is still valid: run the same --complete again later). When the API refuses the\n  code request, --non-interactive exits like search and fetch: 3 auth, 4 rate\n  limited, 5 out of credits, 6 not found (e.g. a wrong KEENABLE_API_URL path),\n  8 invalid request, 9 server error.\n  With KEENABLE_NON_INTERACTIVE=1 in the environment, a plain `keenable login` runs as\n  `keenable login --non-interactive` (--api-key and --complete are unchanged).\n\nAfter login, run: keenable configure-mcp --all\n\nExamples:\n  keenable login                             Device flow (agent-friendly)\n  keenable login --non-interactive           Agent step 1: print the link and code as JSON\n  KEENABLE_NON_INTERACTIVE=1 keenable login  Same as --non-interactive\n  keenable login --complete <DEVICE_CODE>    Agent step 2 (run next_step): wait for approval, save the key\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                             Save a key from stdin (stays out of\n                                             the process list and shell history)\n  keenable login --api-key \"$KEY\"            Save API key directly (visible to other\n                                             processes; an empty key is refused, exit 1)\n  keenable login -v                          Show proxy, trusted CAs and full errors\n\nBehind a corporate proxy: set HTTPS_PROXY, and SSL_CERT_FILE to your company's CA bundle\nif it inspects TLS."
+  The device code is short-lived (expires_in seconds) and single-use: a code that\n  expired or was already used needs a new --non-interactive.\n  On failure, both steps print a JSON error ({\"error\", \"message\", \"hint\", ...}) on\n  stdout and a one-line summary on stderr. Exit codes: 1 expired, denied or invalid\n  code, or a local error; 7 network; 9 the login service keeps failing (the code\n  is still valid: run the same --complete again later). When the API refuses the\n  code request, --non-interactive exits like search and fetch: 3 auth, 4 rate\n  limited, 5 out of credits, 6 not found (e.g. a wrong KEENABLE_API_URL path),\n  8 invalid request, 9 server error.\n  With KEENABLE_NON_INTERACTIVE=1 in the environment, a plain `keenable login` runs as\n  `keenable login --non-interactive` (--api-key and --complete are unchanged).\n\nAfter login, run: keenable configure-mcp --all (or keenable setup skills)\n\nExamples:\n  keenable login                             Device flow (agent-friendly)\n  keenable login --non-interactive           Agent step 1: print the link and code as JSON\n  KEENABLE_NON_INTERACTIVE=1 keenable login  Same as --non-interactive\n  keenable login --complete <DEVICE_CODE>    Agent step 2 (run next_step): wait for approval, save the key\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                             Save a key from stdin (stays out of\n                                             the process list and shell history)\n  keenable login --api-key \"$KEY\"            Save API key directly (visible to other\n                                             processes; an empty key is refused, exit 1)\n  keenable login -v                          Show proxy, trusted CAs and full errors\n\nBehind a corporate proxy: set HTTPS_PROXY, and SSL_CERT_FILE to your company's CA bundle\nif it inspects TLS."
     )]
     Login {
         /// API key to save directly (skips browser login); `-` reads it from stdin
@@ -152,44 +152,17 @@ enum Commands {
     /// Configure Keenable MCP in your AI clients
     #[command(
         name = "configure-mcp",
-        after_help = "Without flags, shows which clients are detected and configured.\nWith client flags, configures the selected clients.\n\nSupported clients:\n  --claude-code, --cursor, --devin (Devin Desktop),\n  --windsurf (legacy Windsurf path), --codex, --opencode\n\nExamples:\n  keenable configure-mcp                  Show status of all detected clients\n  keenable configure-mcp --cursor         Configure Cursor only\n  keenable configure-mcp --all            Configure all detected clients\n  keenable configure-mcp --claude-code --cursor   Configure specific clients\n  keenable configure-mcp --all --yes      Configure without confirmation (CI, agents)\n  KEENABLE_YES=1 keenable configure-mcp --all   Same, set once in the environment\n  keenable configure-mcp --all --yes --verify   Configure, then check that a search works\n  keenable configure-mcp --verify         Check without configuring anything\n\nWithout a terminal on stdin it needs --yes or KEENABLE_YES=1 (it writes your clients' configs),\nunless you chose \"Proceed and don't ask again\" at an earlier prompt.\n\n--verify runs one search (\"keenable\", 1 result) against https://api.keenable.ai, the API\nclient configs point at, with the key they get (keyless without one), and prints\n`Verify: search ok (87 ms)`. Alone, it searches once with each key the configured clients\nhold (`Verify (Cursor): …`). If a search fails, or a client can't be checked (its entry points\nat another server, or its config can't be read), configure-mcp exits 1.\n\nTo check the whole setup (network, key, daemon, clients), run: keenable doctor"
+        after_help = "Without flags, shows which clients are detected and configured.\nWith client flags, configures the selected clients.\n\nSupported clients:\n  --claude-code, --cursor, --devin (Devin Desktop),\n  --windsurf (legacy Windsurf path), --codex, --opencode\n\nExamples:\n  keenable configure-mcp                  Show status of all detected clients\n  keenable configure-mcp --cursor         Configure Cursor only\n  keenable configure-mcp --all            Configure all detected clients\n  keenable configure-mcp --claude-code --cursor   Configure specific clients\n  keenable configure-mcp --all --yes      Configure without confirmation (CI; agents: ask the user first)\n  KEENABLE_YES=1 keenable configure-mcp --all   Same, set once in the environment\n  keenable configure-mcp --claude-code --keep-builtin-tools   Add Keenable, keep WebSearch/WebFetch on\n  keenable configure-mcp --all --yes --verify   Configure, then check that a search works\n  keenable configure-mcp --verify         Check without configuring anything\n\nBefore changing anything it lists each client, the files it writes, and the project\n.claude/settings.local.json files whose allow lists lose WebSearch/WebFetch (also with --yes).\nWithout a terminal on stdin it needs --yes or KEENABLE_YES=1 (it writes your clients' configs),\nunless you chose \"Proceed and don't ask again\" at an earlier prompt (undo it with\n`keenable config unset skip_setup_confirmation`). Run inside Claude Code (CLAUDECODE=1), a run\nthat changes Claude Code's own tool permissions needs --yes on the command line: KEENABLE_YES\nand \"don't ask again\" don't count for it.\n\nEvery file it changes is logged in ~/.keenable/changes.jsonl (keys added and removed, with the\nprevious value; MCP entries by name only). `keenable reset` undoes the changes, putting back the\nallow entries it removed.\n\n--verify runs one search (\"keenable\", 1 result) against https://api.keenable.ai, the API\nclient configs point at, with the key they get (keyless without one), and prints\n`Verify: search ok (87 ms)`. Alone, it searches once with each key the configured clients\nhold (`Verify (Cursor): …`). If a search fails, or a client can't be checked (its entry points\nat another server, or its config can't be read), configure-mcp exits 1.\n\nTo check the whole setup (network, key, daemon, clients), run: keenable doctor"
     )]
-    ConfigureMcp {
-        /// Configure all detected clients
-        #[arg(long)]
-        all: bool,
+    ConfigureMcp(ConfigureMcpArgs),
 
-        /// Skip the confirmation prompt (for CI and non-interactive use; KEENABLE_YES=1 does the same)
-        #[arg(short, long)]
-        yes: bool,
-
-        /// After configuring, run one search against the production API to check it works
-        #[arg(long)]
-        verify: bool,
-
-        /// Configure Claude Code
-        #[arg(long)]
-        claude_code: bool,
-
-        /// Configure Cursor
-        #[arg(long)]
-        cursor: bool,
-
-        /// Configure Devin Desktop (~/.config/devin/mcp_config.json)
-        #[arg(long)]
-        devin: bool,
-
-        /// Configure Windsurf (legacy ~/.codeium/windsurf/mcp_config.json)
-        #[arg(long)]
-        windsurf: bool,
-
-        /// Configure Codex
-        #[arg(long)]
-        codex: bool,
-
-        /// Configure OpenCode
-        #[arg(long)]
-        opencode: bool,
+    /// Install Keenable agent skills and MCP in your coding agents
+    #[command(
+        after_help = "Without a subcommand, shows which agents have the Keenable skills and whether they are\nup to date, and points at the next step.\n\nSkills teach coding agents (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Windsurf,\nDevin, GitHub Copilot) to search and read the web with `keenable search` and `keenable fetch`.\nThey are built into this binary, so the installed skills always match the installed CLI.\nMCP is the other way in: the agent calls Keenable's hosted MCP server instead of the CLI.\n\nExamples:\n  keenable setup                          Show skills status for detected agents\n  keenable setup skills                   Install the skills for every detected agent (asks first)\n  keenable setup skills --agent claude-code,codex   Only these agents\n  keenable setup skills --project         Into this project (.claude/skills, .agents/skills, ...)\n  keenable setup skills --dry-run         List what would change, change nothing\n  keenable setup skills --yes             Without confirmation (CI; agents: ask the user first)\n  keenable setup skills --remove          Remove the skills this command installed\n  keenable setup mcp --all                Same as keenable configure-mcp --all\n\nAlso available without the CLI: npx skills add keenableai/keenable-cli\nDocs: https://docs.keenable.ai/cli#agent-skills"
+    )]
+    Setup {
+        #[command(subcommand)]
+        action: Option<SetupAction>,
     },
 
     /// Remove Keenable MCP from your AI clients and restore defaults
@@ -232,7 +205,7 @@ enum Commands {
 
     /// View or modify CLI configuration
     #[command(
-        after_help = "View all settings:\n  keenable config\n\nSet a value:\n  keenable config set <key> <value>\n\nGet a single value:\n  keenable config get <key>\n\nRemove a value:\n  keenable config unset <key>\n\nRun `keenable config` to see the available keys and their allowed values."
+        after_help = "View all settings:\n  keenable config\n\nSet a value:\n  keenable config set <key> <value>\n\nGet a single value:\n  keenable config get <key>\n\nRemove a value:\n  keenable config unset <key>\n\nRun `keenable config` to see the available keys and their allowed values.\n\nskip_setup_confirmation (true/false) is set when you pick \"Proceed and don't ask again\" at the\nconfigure-mcp prompt; turn the question back on with:\n  keenable config unset skip_setup_confirmation"
     )]
     Config {
         #[command(subcommand)]
@@ -251,10 +224,15 @@ enum Commands {
     )]
     Fetch(Box<FetchArgs>),
 
-    /// Watch the web for news about a topic (outputs YAML by default, use -p for pretty output or --json for JSON)
+    /// Watch the web for news about a topic and read its deliveries (outputs YAML by default, use -p for pretty output or --json for JSON)
     #[command(
-        after_help = "A monitor is a standing query: every newly crawled page that is news about its topic is kept as a\nresult of that monitor, and sent to your webhook or returned in scheduled runs. Needs an API key\n(run `keenable login`). Monitors are free for now; an organization holds up to 100 active monitors.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --every 1d     Daily runs\n  keenable monitors create \"EU AI Act enforcement\" --webhook https://example.com/hook\n                                                                          Each result to a webhook as it is found\n  keenable monitors list -p                                               Your organization's monitors\n  keenable monitors list --json                                           The same as compact JSON (for scripts)\n  keenable monitors list --fields id,name,status                          Only these keys of each monitor (JSON)\n  keenable monitors results mon_123 --jq '.data[].url'                    jq filter: one URL per line\n  keenable monitors results mon_123 --min-importance 4 -p                 The important results it found\n  keenable monitors pause mon_123                                         Stop it for a while\n  keenable monitors delete mon_123 --yes                                  Delete it and its results\n\nOutput: YAML on stdout by default; --json prints compact one-line JSON; -p prints a readable\nview on stdout, with the header, hints and errors on stderr. --fields a,b keeps only those keys in\neach item of a list (`data`: monitors, results, runs, deliveries) or of the one object (a monitor,\na run); --jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings\nwithout quotes. Both imply --json; errors print the JSON error, unfiltered.\n\nDocs: https://docs.keenable.ai/products/monitors\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   7 network   8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
+        name = "monitors",
+        after_help = "A monitor is a standing search: each newly crawled page that is news about its topic is a result,\ndelivered live (as soon as found) or on a schedule (--interval, --cron), to your webhook or read with\n`deliveries`. Needs an API key (run `keenable login`). Only a delivery with results is paid.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --interval 1d   A delivery a day\n  keenable monitors create \"EU AI Act enforcement\" --min-importance notable\n  keenable monitors create \"CVE in OpenSSL\" --webhook https://example.com/hook\n                                                                          Each result to a webhook as it is found\n  keenable monitors list -p                                               Your organization's monitors\n  keenable monitors list --fields id,name,status                          Only these keys of each monitor (JSON)\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'       jq filter: one URL per line\n  keenable monitors pause mon_123                                         Stop it for a while\n  keenable monitors delete mon_123 --yes                                  Delete it (restore within 30 days)\n\nOutput: YAML on stdout by default; --json prints compact one-line JSON; -p prints a readable\nview on stdout, with the header, hints and errors on stderr. --fields a,b keeps only those keys in\neach item of a list (`data`: monitors, deliveries) or of the one object (a monitor); --jq EXPR\nruns a jq filter over the JSON and prints each value on its own line, strings without quotes.\nBoth imply --json; errors print the JSON error, unfiltered.\n\nDocs: https://docs.keenable.ai/products/monitors\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   7 network   8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
+    LiveMonitors(Box<commands::live_monitors::LiveArgs>),
+
+    /// Existing v1 page watches, runs and results.
+    #[command(name = "monitors-v1", hide = true)]
     Monitors(Box<MonitorsArgs>),
 
     /// Open the docs page for a topic, or print its URL
@@ -313,6 +291,114 @@ enum Commands {
     /// Run the background daemon (internal, auto-started)
     #[command(hide = true)]
     Daemon,
+}
+
+#[derive(Subcommand)]
+enum SetupAction {
+    /// Install the Keenable agent skills (keenable, keenable-search, keenable-fetch, research, docs lookup)
+    #[command(
+        after_help = "Writes each skill (a folder with SKILL.md) into the skills directory of the selected\nagents. Without --agent, every detected agent; without --project, the user-level directory:\n\n  Agent        --agent       User level (default)          --project\n  Claude Code  claude-code   ~/.claude/skills              .claude/skills\n  Codex        codex         ~/.agents/skills              .agents/skills\n  Cursor       cursor        ~/.cursor/skills              .agents/skills\n  Gemini CLI   gemini        ~/.gemini/skills              .agents/skills\n  OpenCode     opencode      ~/.config/opencode/skills     .agents/skills\n  Windsurf     windsurf      ~/.codeium/windsurf/skills    .windsurf/skills\n  Devin        devin         ~/.config/devin/skills        .devin/skills\n  Copilot      copilot       ~/.copilot/skills             .agents/skills\n\nAn absolute CLAUDE_CONFIG_DIR moves Claude Code's user-level folder, and XDG_CONFIG_HOME\nOpenCode's and Devin's (~/.config), unless KEENABLE_HOME is set; --project folders don't move.\n\nBefore changing anything it lists every folder it writes. A skill folder that exists but was\nnot installed by this command (for example by `npx skills add`) is left alone unless --force.\nAfter `keenable update`, run the same command again (same --agent / --project) to update the\nskills; up-to-date skills are not rewritten.\n\nWithout a terminal on stdin it needs --yes or KEENABLE_YES=1. Run inside Claude Code\n(CLAUDECODE=1), installing into Claude Code needs --yes on the command line: the skills\npre-approve `keenable search` and `keenable fetch` (allowed-tools), so KEENABLE_YES doesn't count.\n\nIt never writes or deletes through a link: a link inside a skill folder, or a folder that\nnow resolves elsewhere than where it was installed, is left alone (--force replaces links\nin a folder it replaces). Every skill file it owns (writes, or takes over with --force) is recorded in\n~/.keenable/config.json, and each file it changes is logged in ~/.keenable/changes.jsonl;\n--remove deletes the recorded files.\n\nExamples:\n  keenable setup skills                         Every detected agent, user level\n  keenable setup skills --agent claude-code     Claude Code only\n  keenable setup skills --project --agent codex This project's .agents/skills\n  keenable setup skills --dry-run               Show the plan only\n  keenable setup skills --yes                   No prompt (CI; agents: ask the user first)\n  keenable setup skills --remove --yes          Remove what it installed\n\nAfter installing, start a new agent session so it loads the skills."
+    )]
+    Skills(SetupSkillsArgs),
+
+    /// Configure Keenable MCP in your AI clients (same as `keenable configure-mcp`)
+    #[command(
+        after_help = "The same command as `keenable configure-mcp`, with the same flags; see\n`keenable configure-mcp --help`.\n\nExamples:\n  keenable setup mcp                  Show status of all detected clients\n  keenable setup mcp --all            Configure all detected clients\n  keenable setup mcp --cursor --yes   Configure Cursor without confirmation"
+    )]
+    Mcp(ConfigureMcpArgs),
+}
+
+#[derive(clap::Args)]
+struct SetupSkillsArgs {
+    /// Only these agents (comma list or repeatable); default: every detected agent
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "AGENT")]
+    agent: Vec<commands::setup::SkillAgent>,
+
+    /// Install into the current project instead of the user-level directories
+    #[arg(long)]
+    project: bool,
+
+    /// List what would change and change nothing
+    #[arg(long)]
+    dry_run: bool,
+
+    /// Skip the confirmation prompt (for CI and non-interactive use; KEENABLE_YES=1 does the same)
+    #[arg(short, long)]
+    yes: bool,
+
+    /// Remove the skills this command installed (only the files it wrote)
+    #[arg(long)]
+    remove: bool,
+
+    /// Replace skill folders that exist but were not installed by this command
+    #[arg(long, conflicts_with = "remove")]
+    force: bool,
+}
+
+/// `configure-mcp`'s flags, shared with `setup mcp` (its alias).
+#[derive(clap::Args)]
+struct ConfigureMcpArgs {
+    /// Configure all detected clients
+    #[arg(long)]
+    all: bool,
+
+    /// Skip the confirmation prompt (for CI and non-interactive use; KEENABLE_YES=1 does the same)
+    #[arg(short, long)]
+    yes: bool,
+
+    /// After configuring, run one search against the production API to check it works
+    #[arg(long)]
+    verify: bool,
+
+    /// Add Keenable but leave the built-in search tools on: don't deny WebSearch/WebFetch
+    /// (Claude Code) or websearch (OpenCode), and don't touch any allow list
+    #[arg(long)]
+    keep_builtin_tools: bool,
+
+    /// Configure Claude Code
+    #[arg(long)]
+    claude_code: bool,
+
+    /// Configure Cursor
+    #[arg(long)]
+    cursor: bool,
+
+    /// Configure Devin Desktop (~/.config/devin/mcp_config.json)
+    #[arg(long)]
+    devin: bool,
+
+    /// Configure Windsurf (legacy ~/.codeium/windsurf/mcp_config.json)
+    #[arg(long)]
+    windsurf: bool,
+
+    /// Configure Codex
+    #[arg(long)]
+    codex: bool,
+
+    /// Configure OpenCode
+    #[arg(long)]
+    opencode: bool,
+}
+
+impl ConfigureMcpArgs {
+    async fn run(self) {
+        let flags = collect_client_flags(
+            self.all,
+            self.claude_code,
+            self.cursor,
+            self.devin,
+            self.windsurf,
+            self.codex,
+            self.opencode,
+        );
+        commands::configure_mcp::configure_mcp(
+            flags,
+            self.yes,
+            self.verify,
+            self.keep_builtin_tools,
+        )
+        .await;
+    }
 }
 
 #[derive(clap::Args)]
@@ -503,13 +589,13 @@ enum MonitorsAction {
 
     /// Delete a monitor and every result it found (cannot be undone)
     #[command(
-        after_help = "Asks first; without a terminal it needs --yes (or KEENABLE_YES=1 in the environment). To stop a\nmonitor for a while, pause it instead.\n\nExamples:\n  keenable monitors delete mon_123\n  keenable monitors delete mon_123 --yes\n  KEENABLE_YES=1 keenable monitors delete mon_123"
+        after_help = "Asks first, naming the monitor. Without a terminal it refuses (exit 1, code: confirmation_required)\nunless --yes is on the command line: KEENABLE_YES does not apply, since the delete cannot be undone.\nAgents: confirm with the user before passing --yes. To stop a monitor for a while, pause it instead.\n\nExamples:\n  keenable monitors delete mon_123\n  keenable monitors delete mon_123 --yes   After the user agreed\n  keenable monitors pause mon_123          Stop it without losing its results"
     )]
     Delete {
         /// The monitor's id (mon_...)
         id: String,
 
-        /// Delete without asking (KEENABLE_YES=1 does the same)
+        /// Delete without asking (only this flag: KEENABLE_YES does not apply here)
         #[arg(short, long)]
         yes: bool,
     },
@@ -904,7 +990,7 @@ fn tool_selection(command: &Commands, argv: &[String]) -> filter::Selection {
         // clap propagates a global flag given on `monitors` and on its
         // subcommand by keeping only the subcommand's values; read every
         // `--fields` from the command line instead, in order.
-        Some((_, args)) if matches!(command, Commands::Monitors(_)) => {
+        Some((_, args)) if matches!(command, Commands::Monitors(_) | Commands::LiveMonitors(_)) => {
             filter::Selection::new(fields_in_argv(argv), args.jq.clone())
         }
         Some((_, args)) => args.selection(),
@@ -938,6 +1024,7 @@ fn tool_output_args(command: &Commands) -> Option<(&'static str, &OutputArgs)> {
     match command {
         Commands::Search(args) => Some(("search", &args.output)),
         Commands::Fetch(args) => Some(("fetch", &args.output)),
+        Commands::LiveMonitors(args) => Some(("monitors", &args.output)),
         Commands::Monitors(args) => Some(("monitors", &args.output)),
         _ => None,
     }
@@ -1044,7 +1131,12 @@ fn check_api_base(command: &Commands, output: Option<Output>) {
     let needs_api = output.is_some()
         || matches!(
             command,
-            Commands::Login { .. } | Commands::ConfigureMcp { .. } | Commands::Daemon
+            Commands::Login { .. }
+                | Commands::ConfigureMcp(_)
+                | Commands::Setup {
+                    action: Some(SetupAction::Mcp(_))
+                }
+                | Commands::Daemon
         );
     if !needs_api {
         return;
@@ -1109,6 +1201,12 @@ async fn run(mut cli: Cli) {
         | Commands::Update { .. }
         | Commands::Docs { .. }
         | Commands::Doctor { .. } => false,
+        // Read-only setup runs promise to change nothing; the update check
+        // can write its cache and wait on the network.
+        Commands::Setup { action: None } => false,
+        Commands::Setup {
+            action: Some(SetupAction::Skills(SetupSkillsArgs { dry_run: true, .. })),
+        } => false,
         _ => mode.is_none_or(Output::is_human),
     };
     let update_handle =
@@ -1142,21 +1240,21 @@ async fn run(mut cli: Cli) {
         Commands::Doctor { json, api_key } => {
             commands::doctor::doctor(json, api_key.as_deref()).await;
         }
-        Commands::ConfigureMcp {
-            all,
-            yes,
-            verify,
-            claude_code,
-            cursor,
-            devin,
-            windsurf,
-            codex,
-            opencode,
-        } => {
-            let flags =
-                collect_client_flags(all, claude_code, cursor, devin, windsurf, codex, opencode);
-            commands::configure_mcp::configure_mcp(flags, yes, verify).await;
-        }
+        Commands::ConfigureMcp(args) => args.run().await,
+        Commands::Setup { action: None } => commands::setup::status(),
+        Commands::Setup {
+            action: Some(SetupAction::Mcp(args)),
+        } => args.run().await,
+        Commands::Setup {
+            action: Some(SetupAction::Skills(args)),
+        } => commands::setup::skills(commands::setup::SkillsRequest {
+            agents: args.agent,
+            project: args.project,
+            dry_run: args.dry_run,
+            yes: args.yes,
+            remove: args.remove,
+            force: args.force,
+        }),
         Commands::Reset {
             all,
             yes,
@@ -1226,6 +1324,7 @@ async fn run(mut cli: Cli) {
             )
             .await;
         }
+        Commands::LiveMonitors(args) => args.execute(mode.expect("monitor output")).await,
         Commands::Monitors(args) => {
             let MonitorsArgs {
                 action,
@@ -1594,7 +1693,7 @@ mod tests {
     }
 
     fn monitors_action(args: &[&str]) -> MonitorsAction {
-        let argv = ["keenable", "monitors"].iter().chain(args);
+        let argv = ["keenable", "monitors-v1"].iter().chain(args);
         let Commands::Monitors(parsed) = Cli::try_parse_from(argv).expect("args parse").command
         else {
             panic!("expected the monitors subcommand");
@@ -1679,7 +1778,7 @@ mod tests {
     #[test]
     fn monitors_global_flags_go_after_the_subcommand() {
         let argv = ["keenable", "monitors", "list", "-p", "--api-key", "keen_x"];
-        let Commands::Monitors(args) = Cli::try_parse_from(argv).unwrap().command else {
+        let Commands::LiveMonitors(args) = Cli::try_parse_from(argv).unwrap().command else {
             panic!("expected monitors");
         };
         assert!(args.output.pretty);
@@ -1727,7 +1826,7 @@ mod tests {
             &["fetch", "https://a.com", "https://b.com", "--json"][..],
             &["monitors", "list", "--json"][..],
             &["monitors", "--json", "get", "mon_1"][..],
-            &["monitors", "results", "mon_1", "--json", "--limit", "5"][..],
+            &["monitors", "deliveries", "mon_1", "--json", "--limit", "5"][..],
         ] {
             assert_eq!(output_of(args).unwrap(), Some(Output::Json), "{args:?}");
         }
@@ -1741,7 +1840,7 @@ mod tests {
             Some(Output::Yaml)
         );
         assert_eq!(
-            output_of(&["monitors", "stats"]).unwrap(),
+            output_of(&["monitors", "list"]).unwrap(),
             Some(Output::Yaml)
         );
         assert_eq!(
@@ -1779,7 +1878,7 @@ mod tests {
         // `OutputArgs::output` refuses it (exit 2, checked end to end in
         // tests/e2e) before anything runs.
         let cli = Cli::try_parse_from(["keenable", "monitors", "--json", "list", "-p"]).unwrap();
-        let Commands::Monitors(args) = cli.command else {
+        let Commands::LiveMonitors(args) = cli.command else {
             panic!("expected monitors");
         };
         assert!(args.output.pretty && args.output.json);
@@ -1827,7 +1926,13 @@ mod tests {
         assert_eq!(s.fields, ["title", "url", "score"]);
         assert_eq!(s.jq.as_ref().map(filter::Jq::code), Some(".results"));
         let s = selection_of(&[
-            "monitors", "runs", "mon_1", "--fields", "id", "--fields", "status",
+            "monitors",
+            "deliveries",
+            "mon_1",
+            "--fields",
+            "id",
+            "--fields",
+            "status",
         ]);
         assert_eq!(s.fields, ["id", "status"]);
         // Given on `monitors` and on its subcommand, both count, in order.
@@ -1835,7 +1940,7 @@ mod tests {
             "monitors",
             "--fields",
             "id",
-            "runs",
+            "deliveries",
             "mon_1",
             "--fields",
             "status,id",
@@ -1872,7 +1977,7 @@ mod tests {
         // Split across `monitors` and its subcommand: `OutputArgs::output`.
         let cli =
             Cli::try_parse_from(["keenable", "monitors", "--fields", "id", "list", "-p"]).unwrap();
-        let Commands::Monitors(args) = cli.command else {
+        let Commands::LiveMonitors(args) = cli.command else {
             panic!("expected monitors");
         };
         assert!(args.output.pretty && !args.output.fields.is_empty());
@@ -1928,20 +2033,21 @@ mod tests {
         let parse = |args: &[&str]| {
             Cli::try_parse_from(std::iter::once(&"keenable").chain(args)).map(|cli| cli.command)
         };
-        let Ok(Commands::ConfigureMcp { verify, cursor, .. }) =
+        let Ok(Commands::ConfigureMcp(ConfigureMcpArgs { verify, cursor, .. })) =
             parse(&["configure-mcp", "--verify"])
         else {
             panic!("expected configure-mcp");
         };
         assert!(verify && !cursor);
-        let Ok(Commands::ConfigureMcp {
+        let Ok(Commands::ConfigureMcp(ConfigureMcpArgs {
             verify, all, yes, ..
-        }) = parse(&["configure-mcp", "--all", "--yes", "--verify"])
+        })) = parse(&["configure-mcp", "--all", "--yes", "--verify"])
         else {
             panic!("expected configure-mcp");
         };
         assert!(verify && all && yes);
-        let Ok(Commands::ConfigureMcp { verify, .. }) = parse(&["configure-mcp", "--cursor"])
+        let Ok(Commands::ConfigureMcp(ConfigureMcpArgs { verify, .. })) =
+            parse(&["configure-mcp", "--cursor"])
         else {
             panic!("expected configure-mcp");
         };
