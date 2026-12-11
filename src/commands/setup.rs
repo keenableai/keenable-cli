@@ -1610,18 +1610,86 @@ mod tests {
                         continue;
                     }
                     checked += 1;
-                    if let Err(e) = <crate::Cli as clap::Parser>::try_parse_from(&words) {
-                        use clap::error::ErrorKind;
-                        assert!(
-                            matches!(e.kind(), ErrorKind::DisplayVersion | ErrorKind::DisplayHelp),
-                            "{}: `{segment}` does not parse:\n{e}",
-                            file.path
-                        );
+                    match <crate::Cli as clap::Parser>::try_parse_from(&words) {
+                        Ok(cli) => {
+                            // Agents copy the examples they read: every search
+                            // passes an objective.
+                            if let crate::Commands::Search(search) = cli.command {
+                                assert!(
+                                    search
+                                        .objective
+                                        .as_deref()
+                                        .is_some_and(|o| !o.trim().is_empty()),
+                                    "{}: `{segment}` is a search without an --objective",
+                                    file.path
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            use clap::error::ErrorKind;
+                            assert!(
+                                matches!(
+                                    e.kind(),
+                                    ErrorKind::DisplayVersion | ErrorKind::DisplayHelp
+                                ),
+                                "{}: `{segment}` does not parse:\n{e}",
+                                file.path
+                            );
+                        }
                     }
                 }
             }
         }
         assert!(checked > 20, "only {checked} commands found");
+    }
+
+    /// The text agents read about `--objective` is the standard description
+    /// of the `objective` argument of the Keenable search tool, copied
+    /// unchanged from keenable-sdk (`TOOL_FILTERS` in rust/src/tools.rs). Do
+    /// not reword it here: change it there first.
+    const OBJECTIVE_DESCRIPTION: &str = "Strongly encouraged: always fill this in. Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters.";
+
+    fn flat(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn objective_guidance_is_the_standard_description() {
+        let want = flat(OBJECTIVE_DESCRIPTION);
+        for path in [
+            "keenable/SKILL.md",
+            "keenable-search/SKILL.md",
+            "keenable-research/SKILL.md",
+        ] {
+            let file = SKILL_FILES
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("no skill file {path}"));
+            assert!(
+                flat(file.content).contains(&want),
+                "{path} lacks the objective description"
+            );
+        }
+        let readme = include_str!("../../README.md");
+        assert!(flat(readme).contains(&want), "README lacks it");
+
+        // `--help`: clap drops the final period of a doc comment.
+        let cmd = <crate::Cli as clap::CommandFactory>::command();
+        let search = cmd.find_subcommand("search").expect("search command");
+        let arg = search
+            .get_arguments()
+            .find(|a| a.get_id() == "objective")
+            .expect("--objective");
+        let help = flat(
+            &arg.get_long_help()
+                .or(arg.get_help())
+                .expect("help")
+                .to_string(),
+        );
+        assert!(
+            help.contains(want.trim_end_matches('.')),
+            "--objective help lacks it: {help}"
+        );
     }
 
     #[test]

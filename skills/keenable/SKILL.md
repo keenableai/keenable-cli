@@ -29,7 +29,8 @@ facts, figures, dates or names a useful page would state (only ones you actually
 never guess); task context the query does not state (who, where, when, eligibility, date
 window); which kinds of sources count or must be excluded; what is already established
 from earlier steps; and what is still unknown. Do not paste the conversation. At most
-1,000 characters. Details are in the keenable-search skill.
+1,000 characters. It is sent to Keenable, so keep personal and confidential details out
+of it. Details are in the keenable-search skill.
 
 Escalate in this order: search, then fetch the strongest results, then research when one
 search does not answer the question.

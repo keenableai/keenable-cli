@@ -33,7 +33,7 @@ exit codes are in the keenable skill. Read them first if they are not loaded.
 
 ```bash
 keenable search "managed Postgres providers with point-in-time recovery" --session-id research-1 --fields title,url,snippet --objective "Find managed Postgres providers that offer point-in-time recovery. I am comparing providers for a small production database, so official provider docs count and aggregator lists do not." > s1.json & s1=$!
-keenable search "managed Postgres pricing comparison" --published-after 1y --session-id research-1 --fields title,url,snippet --objective "Find current pricing for managed Postgres providers. Earlier searches found which providers offer point-in-time recovery; I now need their prices." > s2.json & s2=$!
+keenable search "managed Postgres pricing comparison" --published-after 1y --session-id research-1 --fields title,url,snippet --objective "Find current managed Postgres prices for a small production database. I need official pricing pages that separate storage and compute costs." > s2.json & s2=$!
 wait "$s1"; echo "s1: exit $?"
 wait "$s2"; echo "s2: exit $?"
 keenable fetch https://example.com/a https://example.com/b --prompt "What backup and restore options does this provider offer, and at what price?" --session-id research-1

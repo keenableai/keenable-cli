@@ -504,7 +504,7 @@ struct SearchArgs {
     #[arg(long = "session-id", value_name = "ID")]
     session_id: Option<String>,
 
-    /// Strongly encouraged: always fill this in. Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters.
+    /// Strongly encouraged: always fill this in. Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters. It is sent to Keenable, so keep personal and confidential details out of it.
     #[arg(long, value_name = "TEXT")]
     objective: Option<String>,
 
