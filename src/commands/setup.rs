@@ -1456,25 +1456,55 @@ mod tests {
         }
     }
 
+    /// The lines of `text` outside fenced code blocks, per CommonMark: a fence is 3+ backticks
+    /// or tildes after at most 3 spaces; only the same character, at least as many, closes it.
+    fn outside_fences(text: &str) -> String {
+        fn fence(line: &str) -> Option<(char, usize, &str)> {
+            let trimmed = line.trim_start_matches(' ');
+            if line.len() - trimmed.len() > 3 {
+                return None;
+            }
+            let c = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+            let n = trimmed.chars().take_while(|x| *x == c).count();
+            (n >= 3).then(|| (c, n, &trimmed[n..]))
+        }
+        let mut open: Option<(char, usize)> = None;
+        let mut out = Vec::new();
+        for line in text.lines() {
+            match (open, fence(line)) {
+                (None, Some((c, n, info))) if !(c == '`' && info.contains('`')) => {
+                    open = Some((c, n));
+                }
+                (Some((c, n)), Some((c2, n2, rest)))
+                    if c2 == c && n2 >= n && rest.trim().is_empty() =>
+                {
+                    open = None;
+                }
+                (None, _) => out.push(line),
+                (Some(_), _) => {}
+            }
+        }
+        out.join("\n")
+    }
+
+    #[test]
+    fn outside_fences_follows_commonmark_closing_rules() {
+        let text = "a [x](one)\n````text\n```\n[x](inner)\n```\n````\nb [x](two)\n~~~\n```\n[x](tilde)\n~~~~\nc [x](three)";
+        assert_eq!(outside_fences(text), "a [x](one)\nb [x](two)\nc [x](three)");
+        // A fence left open hides the rest of the file, as CommonMark renders it.
+        assert_eq!(outside_fences("p\n```\n[x](y)"), "p");
+        // Four spaces of indent is not a fence; a closing fence takes no info string.
+        assert_eq!(outside_fences("    ```\nq"), "    ```\nq");
+        assert_eq!(outside_fences("```\n``` text\n```\nr"), "r");
+    }
+
     #[test]
     fn relative_links_point_at_files_of_the_same_skill() {
         for file in SKILL_FILES {
             let skill = file.path.split('/').next().unwrap();
             let base = Path::new(file.path).parent().unwrap();
             // Fenced blocks hold examples and templates, such as `[Title](url)`, not links.
-            let mut fenced = false;
-            let prose: String = file
-                .content
-                .lines()
-                .filter(|line| {
-                    if line.trim_start().starts_with("```") {
-                        fenced = !fenced;
-                        return false;
-                    }
-                    !fenced
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let prose = outside_fences(file.content);
             for (i, _) in prose.match_indices("](") {
                 let rest = &prose[i + 2..];
                 let target = &rest[..rest.find(')').unwrap()];
