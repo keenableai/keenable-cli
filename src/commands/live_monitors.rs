@@ -65,7 +65,7 @@ fn header_pair(raw: &str, delimiter: char) -> Option<(&str, &str)> {
 #[derive(Args, Default)]
 #[command(group(ArgGroup::new("schedule_kind").args(["interval", "cron", "live"])))]
 struct Fields {
-    /// Deliver each result as soon as it is found (schedule: "live")
+    /// Live Monitor: deliver each result as soon as it is found (schedule: "live")
     #[arg(long)]
     live: bool,
     /// Display name (create defaults to the query)
@@ -226,7 +226,7 @@ enum Action {
     /// Start watching a topic; the first delivery comes at once
     #[command(
         group(ArgGroup::new("topic").required(true).args(["query", "positional_query"])),
-        after_help = "Without --interval, --cron or --live, a delivery comes every 10 minutes. --live delivers each\nresult as soon as it is found. On a schedule, a delivery comes at every scheduled time, also an\nempty one (free). Only a delivery with results is paid. --webhook prints webhook.secret once:\nstore it to check signatures.\n\nExamples:\n  keenable monitors create \"EU AI Act enforcement\"                         A delivery every 10 minutes\n  keenable monitors create \"OpenSSL CVEs\" --live                           Each result as soon as found\n  keenable monitors create \"chip plant openings\" --min-importance notable --max-results 5\n  keenable monitors create \"Series A rounds in robotics\" --objective 'Only rounds over $10M'\n  keenable monitors create \"CVE in OpenSSL\" --interval 6h                  A delivery every 6 hours\n  keenable monitors create \"rate decisions\" --cron \"0 8 * * 1-5\" --timezone Europe/London\n  keenable monitors create \"OpenSSL CVEs\" --webhook https://example.com/hook --webhook-header \"Authorization: Bearer $TOKEN\"\n  keenable monitors create \"LLM releases\" --idempotency-key llm-1 -p   Safe to retry; readable output\n\nNext: keenable monitors deliveries <ID>"
+        after_help = "--live makes a Live Monitor: each result is delivered as soon as it is found. Without --live,\n--interval or --cron, a delivery comes every 10 minutes. On a schedule, a delivery comes at every\nscheduled time, also an empty one (free). Only a delivery with results is paid. --webhook prints\nwebhook.secret once: store it to check signatures.\n\nExamples:\n  keenable monitors create \"OpenSSL CVEs\" --live                           Live: each result as soon as found\n  keenable monitors create \"EU AI Act enforcement\"                         A delivery every 10 minutes\n  keenable monitors create \"chip plant openings\" --min-importance notable --max-results 5\n  keenable monitors create \"Series A rounds in robotics\" --objective 'Only rounds over $10M'\n  keenable monitors create \"CVE in OpenSSL\" --interval 6h                  A delivery every 6 hours\n  keenable monitors create \"rate decisions\" --cron \"0 8 * * 1-5\" --timezone Europe/London\n  keenable monitors create \"OpenSSL CVEs\" --webhook https://example.com/hook --webhook-header \"Authorization: Bearer $TOKEN\"\n  keenable monitors create \"LLM releases\" --idempotency-key llm-1 -p   Safe to retry; readable output\n\nNext: keenable monitors deliveries <ID>"
     )]
     Create {
         /// What to watch, in plain words (search.query)
@@ -366,7 +366,73 @@ enum Action {
 const ROOT: &str = "/v2/monitors";
 
 fn one(method: Method, id: &str, suffix: &str) -> Call {
-    Call::new(method, format!("{ROOT}/{}{suffix}", monitors::segment(id)))
+    Call::new(method, format!("{ROOT}/{}{suffix}", monitors::segment(id))).on_monitor(id)
+}
+
+/// One `list` filter: its query parameter and the `--flag=value` that
+/// asks for it again.
+struct Filter {
+    param: String,
+    value: String,
+    flag: &'static str,
+    arg: String,
+}
+
+/// The list filters as given, in one place for the request and the hint.
+fn list_filters(
+    status: Option<String>,
+    name: Option<String>,
+    limit: Option<u64>,
+    metadata: Vec<(String, String)>,
+) -> Vec<Filter> {
+    let one = |param: &str, flag, value: String| Filter {
+        param: param.into(),
+        arg: value.clone(),
+        value,
+        flag,
+    };
+    let mut filters = Vec::new();
+    filters.extend(status.map(|v| one("status", "status", v)));
+    filters.extend(name.map(|v| one("name", "name", v)));
+    filters.extend(limit.map(|v| one("limit", "limit", v.to_string())));
+    for (k, v) in metadata {
+        filters.push(Filter {
+            param: format!("metadata[{k}]"),
+            arg: format!("{k}={v}"),
+            value: v,
+            flag: "metadata",
+        });
+    }
+    filters
+}
+
+/// Variables that pick the key, the API or the stored config. A one-shot
+/// `VAR=… keenable …` can't be told from an exported one, so a printed
+/// command could page another organization's list.
+const ACCOUNT_ENV: [&str; 3] = [
+    "KEENABLE_API_KEY",
+    crate::constants::API_URL_ENV,
+    "KEENABLE_HOME",
+];
+
+fn account_overridden(api_key_flag: bool) -> bool {
+    api_key_flag
+        || ACCOUNT_ENV
+            .iter()
+            .any(|var| std::env::var_os(var).is_some_and(|v| !v.is_empty()))
+}
+
+/// `keenable monitors list` with these filters, for the next-page hint;
+/// None when the account was overridden or a value isn't `paste_safe`.
+fn list_command(filters: &[Filter], overridden: bool) -> Option<String> {
+    if overridden || !filters.iter().all(|f| monitors::paste_safe(&f.arg)) {
+        return None;
+    }
+    let mut command = String::from("keenable monitors list");
+    for f in filters {
+        command.push_str(&format!(" --{}={}", f.flag, f.arg));
+    }
+    Some(command)
 }
 
 impl LiveArgs {
@@ -395,13 +461,11 @@ impl LiveArgs {
                 metadata,
             } => {
                 view = View::List;
-                let mut call = Call::new(Method::GET, ROOT.into())
-                    .param("status", status)
-                    .param("name", name)
-                    .param("cursor", cursor)
-                    .param("limit", limit);
-                for (k, v) in metadata {
-                    call.query.push((format!("metadata[{k}]"), v));
+                let filters = list_filters(status, name, limit, metadata);
+                let mut call = Call::new(Method::GET, ROOT.into()).param("cursor", cursor);
+                call.next_page = list_command(&filters, account_overridden(key.is_some()));
+                for f in filters {
+                    call.query.push((f.param, f.value));
                 }
                 call
             }
@@ -428,7 +492,14 @@ impl LiveArgs {
             Action::Pause { id } => status(&id, "paused"),
             Action::Resume { id } => status(&id, "active"),
             Action::Trigger { id } => one(Method::POST, &id, "/trigger"),
-            Action::Restore { id } => one(Method::POST, &id, "/restore"),
+            Action::Restore { id } => {
+                let mut call = one(Method::POST, &id, "/restore");
+                call.not_found_hint = Some(
+                    "Only a monitor deleted in the last 30 days can be restored: `keenable monitors list --status deleted` lists them."
+                        .into(),
+                );
+                call
+            }
             Action::Deliveries { id, after, limit } => {
                 view = View::DeliveryList;
                 one(Method::GET, &id, "/deliveries")
@@ -441,7 +512,12 @@ impl LiveArgs {
                 cursor,
             } => {
                 let suffix = format!("/deliveries/{}", monitors::segment(&delivery_id));
-                one(Method::GET, &id, &suffix).param("cursor", Some(cursor))
+                let mut call = one(Method::GET, &id, &suffix).param("cursor", Some(cursor));
+                call.not_found_hint = Some(format!(
+                    "Run `keenable monitors deliveries {}` to list its deliveries of the last 10 days, or `keenable monitors list` to see your monitors.",
+                    monitors::printable_id(&id)
+                ));
+                call
             }
             Action::Delete { id, yes } => {
                 monitors::delete(&id, yes, output, key).await;
@@ -537,7 +613,53 @@ fn status(id: &str, value: &str) -> Call {
 
 #[cfg(test)]
 mod tests {
-    use super::moved_from_v1;
+    use super::{Action, list_command, list_filters, moved_from_v1};
+
+    /// The list flags of a parsed `keenable monitors list ...` command line.
+    type ListFlags = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<u64>,
+        Vec<(String, String)>,
+    );
+
+    fn parse_list(line: &str) -> ListFlags {
+        use clap::Parser;
+        let cli = crate::Cli::try_parse_from(line.split(' ')).unwrap();
+        let crate::Commands::LiveMonitors(args) = cli.command else {
+            panic!("{line}")
+        };
+        let Action::List {
+            status,
+            name,
+            cursor,
+            limit,
+            metadata,
+        } = args.action
+        else {
+            panic!("{line}")
+        };
+        (status, name, cursor, limit, metadata)
+    }
+
+    #[test]
+    fn the_next_page_command_asks_for_the_same_filters_and_the_new_cursor() {
+        let first = "keenable monitors list --limit 1 --name=-draft --status active --metadata team=research --cursor=cur_2 -p";
+        let (status, name, cursor, limit, metadata) = parse_list(first);
+        assert_eq!(cursor.as_deref(), Some("cur_2"));
+        let filters = list_filters(status.clone(), name.clone(), limit, metadata.clone());
+        let command = list_command(&filters, false).unwrap();
+        let next = parse_list(&format!("{command} --cursor=-cur_3 -p"));
+        assert_eq!(next, (status, name, Some("-cur_3".into()), limit, metadata));
+        // An account override or a value that isn't paste-safe: no command.
+        assert!(list_command(&filters, true).is_none());
+        for name in ["EU  AI", "/draft", "~x"] {
+            let filters = list_filters(None, Some(name.into()), None, Vec::new());
+            assert!(list_command(&filters, false).is_none(), "{name}");
+        }
+    }
+
     use clap::error::ErrorKind;
 
     fn check(args: &[&str], token: &str) -> Option<(ErrorKind, String)> {

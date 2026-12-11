@@ -33,6 +33,11 @@ pub struct Call {
     pub query: Vec<(String, String)>,
     pub body: Option<Value>,
     pub idempotency_key: Option<String>,
+    /// The hint for a 404 `not_found`, naming CLI commands.
+    pub not_found_hint: Option<String>,
+    /// For a list: the command rebuilt from its flags, without `--cursor`
+    /// and `-p`, when every value is `paste_safe`.
+    pub next_page: Option<String>,
 }
 
 impl Call {
@@ -43,7 +48,15 @@ impl Call {
             query: Vec::new(),
             body: None,
             idempotency_key: None,
+            not_found_hint: None,
+            next_page: None,
         }
+    }
+
+    /// Attach the not-found hint of a command on monitor `id`.
+    pub(super) fn on_monitor(mut self, id: &str) -> Self {
+        self.not_found_hint = Some(not_found_hint(id));
+        self
     }
 
     pub(super) fn param(mut self, name: &str, value: Option<impl ToString>) -> Self {
@@ -66,6 +79,26 @@ pub(super) fn segment(raw: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// `id` when it is a plain monitor id, safe to print into a command; else
+/// the `<ID>` placeholder.
+pub(super) fn printable_id(id: &str) -> &str {
+    let id = id.trim();
+    if crate::api::is_plain_monitor_id(id) {
+        id
+    } else {
+        "<ID>"
+    }
+}
+
+/// The CLI's hint for a monitor that isn't there: the API's own text names
+/// the REST route and says to retry.
+pub(super) fn not_found_hint(id: &str) -> String {
+    format!(
+        "Run `keenable monitors list` to see your monitors, or `keenable monitors restore {}` if you deleted it in the last 30 days.",
+        printable_id(id)
+    )
 }
 
 fn key_required() -> ApiError {
@@ -152,7 +185,7 @@ pub async fn run(call: Call, view: View, output: Output, api_key: Option<&str>) 
 /// `run` with the key already resolved.
 async fn run_with_key(call: Call, view: View, output: Output, key: &str) {
     match send(&call, key).await {
-        Ok(data) if output.is_human() => print_pretty(view, &data),
+        Ok(data) if output.is_human() => print_pretty(view, &data, call.next_page.as_deref()),
         Ok(data) => {
             // `--fields` / `--jq` can leave the one-time webhook secret out
             // of stdout; it is never lost: stderr gets it, as with `-p`.
@@ -167,7 +200,21 @@ async fn run_with_key(call: Call, view: View, output: Output, key: &str) {
             }
             print_result(&data, output, view.shape());
         }
-        Err(e) => handle_api_error((*e, true), output),
+        Err(mut e) => {
+            if let Some(hint) = &call.not_found_hint
+                && e.status == 404
+                && e.code.as_deref() == Some("not_found")
+            {
+                e.command_hint = Some(hint.clone());
+                // The catalog's generic fix says to correct and retry, which
+                // never fixes a missing monitor. Replace a sent fix with the
+                // CLI hint; never add one the server didn't send.
+                if e.fix.is_some() {
+                    e.fix = e.hint(true);
+                }
+            }
+            handle_api_error((*e, true), output)
+        }
     }
 }
 
@@ -198,7 +245,8 @@ fn monitor_label(id: &str, monitor: Option<&Value>) -> String {
 /// prompt and the refusal (best effort: the id alone when it fails).
 pub(super) async fn delete(id: &str, yes: bool, output: Output, api_key: Option<&str>) {
     let key = key_or_exit(key_override_or_exit(api_key, output), output);
-    let call = |method: Method| Call::new(method, format!("/v2/monitors/{}", segment(id)));
+    let call =
+        |method: Method| Call::new(method, format!("/v2/monitors/{}", segment(id))).on_monitor(id);
     if !yes {
         let monitor = send(&call(Method::GET), &key).await.ok();
         let label = monitor_label(id, monitor.as_ref());
@@ -229,12 +277,47 @@ pub(super) async fn delete(id: &str, yes: bool, output: Output, api_key: Option<
     run_with_key(call(Method::DELETE), View::Plain, output, &key).await;
 }
 
-fn more_hint(data: &Value) {
-    if data["has_more"] == true
-        && let Some(cursor) = data["next_cursor"].as_str()
-    {
-        ui::hint(&format!("More: add --cursor {}", ui::one_line(cursor)));
+/// A value that pastes unchanged into POSIX shells, zsh and PowerShell
+/// as the `=value` of an attached `--flag=value`: no quoting, globbing,
+/// `~` / `=` expansion (zsh MAGIC_EQUAL_SUBST) or PowerShell array or
+/// splat syntax, and no leading `/`, which Git Bash rewrites as a Windows
+/// path. A leading `-` is fine in the attached form.
+pub(super) fn paste_safe(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with(['=', '/'])
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+/=-".contains(&b))
+}
+
+/// What the pretty list prints when `has_more` is true.
+#[derive(Debug, PartialEq)]
+enum NextPage {
+    /// The whole next command.
+    Command(String),
+    /// `--cursor=<cursor>`, to put in the same command in place of any cursor.
+    Arg(String),
+    /// A cursor that needs quoting: read it from the output.
+    Unpastable,
+    /// `has_more` without a cursor: nothing to page with.
+    NoCursor,
+}
+
+/// The next page for a list answer; None on the last page. `command` is
+/// the list command rebuilt from its flags, when it is safe to print.
+fn next_page(data: &Value, command: Option<&str>) -> Option<NextPage> {
+    if data["has_more"] != true {
+        return None;
     }
+    let cursor = data["next_cursor"].as_str().filter(|c| !c.is_empty());
+    Some(match cursor {
+        None => NextPage::NoCursor,
+        Some(c) if !paste_safe(c) => NextPage::Unpastable,
+        Some(c) => match command {
+            Some(command) => NextPage::Command(format!("{command} --cursor={c} -p")),
+            None => NextPage::Arg(format!("--cursor={c}")),
+        },
+    })
 }
 
 fn list_of(data: &Value) -> &[Value] {
@@ -243,7 +326,7 @@ fn list_of(data: &Value) -> &[Value] {
 
 /// The readable view of a response: the answer as YAML on stdout; the
 /// header, the one-time webhook secret and the paging hint on stderr.
-fn print_pretty(view: View, data: &Value) {
+fn print_pretty(view: View, data: &Value, command: Option<&str>) {
     ui::header("keenable monitors");
     // The secret first, on stderr: it is shown only once, and a failed or
     // discarded stdout must not lose it.
@@ -256,8 +339,24 @@ fn print_pretty(view: View, data: &Value) {
     }
     let yaml = Output::Yaml.render(data);
     ui::out_indented(&ui::printable(&yaml), "   ");
-    if view == View::List {
-        more_hint(data);
+    if view == View::List
+        && let Some(next) = next_page(data, command)
+    {
+        // Commands go on a line of their own, never wrapped.
+        match next {
+            NextPage::Command(command) => {
+                ui::hint("More monitors:");
+                eprintln!("    {command}");
+            }
+            NextPage::Arg(arg) => {
+                ui::hint("More monitors: rerun with this in place of any --cursor:");
+                eprintln!("    {arg}");
+            }
+            NextPage::Unpastable => {
+                ui::hint("More monitors: rerun with --cursor set to next_cursor above.")
+            }
+            NextPage::NoCursor => ui::hint("More monitors exist, but the API sent no next_cursor."),
+        }
     } else if view == View::DeliveryList
         && data["has_more"] == true
         && let Some(id) = list_of(data).last().and_then(|item| item["id"].as_str())
@@ -295,6 +394,65 @@ mod tests {
         assert!(e.hint(false).unwrap().contains("keenable login"));
         let v = e.to_machine_value(false);
         assert!(v.get("status").is_none(), "{v}");
+    }
+
+    #[test]
+    fn not_found_hint_names_cli_commands_and_only_plain_ids() {
+        let hint = not_found_hint("mon_doesnotexist");
+        assert!(hint.contains("`keenable monitors list`"), "{hint}");
+        assert!(
+            hint.contains("`keenable monitors restore mon_doesnotexist`"),
+            "{hint}"
+        );
+        assert!(!hint.contains("/v2/"), "{hint}");
+        assert!(!hint.contains("retry"), "{hint}");
+        for odd in ["mon_", "mon_1;rm -rf", "--help", "x"] {
+            assert!(not_found_hint(odd).contains("restore <ID>`"), "{odd}");
+        }
+    }
+
+    #[test]
+    fn paste_safe_values_need_no_quoting_in_any_shell() {
+        for ok in ["cur_2.50", "-x", "abc==", "a/b+c", "team=research"] {
+            assert!(paste_safe(ok), "{ok}");
+        }
+        for odd in [
+            "", "a b", "it's", "a$b", "a,b", "a;b", "a`b", "~/p", "a~b", "=x", "@a", "/draft",
+        ] {
+            assert!(!paste_safe(odd), "{odd}");
+        }
+    }
+
+    #[test]
+    fn the_next_page_follows_has_more_and_the_cursor() {
+        let page = |more: bool, cursor: Value| serde_json::json!({"data": [], "has_more": more, "next_cursor": cursor});
+        let list = Some("keenable monitors list --limit=1");
+        assert_eq!(
+            next_page(&page(true, "cur_3".into()), list),
+            Some(NextPage::Command(
+                "keenable monitors list --limit=1 --cursor=cur_3 -p".into()
+            ))
+        );
+        assert_eq!(
+            next_page(&page(true, "-x".into()), None),
+            Some(NextPage::Arg("--cursor=-x".into()))
+        );
+        assert_eq!(next_page(&page(false, "cur_3".into()), list), None);
+        for odd in ["~/p", "=x", "a b"] {
+            assert_eq!(
+                next_page(&page(true, odd.into()), list),
+                Some(NextPage::Unpastable),
+                "{odd}"
+            );
+        }
+        for missing in [Value::Null, "".into()] {
+            assert_eq!(
+                next_page(&page(true, missing), list),
+                Some(NextPage::NoCursor)
+            );
+        }
+        let no_key = serde_json::json!({"data": [], "has_more": true});
+        assert_eq!(next_page(&no_key, list), Some(NextPage::NoCursor));
     }
 
     #[test]

@@ -19,6 +19,22 @@ that heading into the version number.
 - `keenable monitors get` (or any command) on a deleted monitor now hints
   `keenable monitors restore <ID>` and `keenable monitors list --status
   deleted`, instead of the API's REST call.
+- **Breaking:** a `keenable monitors` command on a monitor that isn't there
+  (exit 8, `not_found`) now hints `keenable monitors list` and `keenable
+  monitors restore <ID>`. The YAML/JSON `fix` the API sends for it ("Nothing
+  was found for this request: read "message", correct it and retry.") is
+  replaced by that same text (for a deleted monitor, the restore hint); no
+  `fix` is added when the API sent none. A
+  script that matched the old `fix` should read `code: not_found` instead. `restore` points at `keenable monitors list
+  --status deleted`, and `delivery-page` at `keenable monitors deliveries
+  <ID>`.
+- `keenable monitors create --help` leads with a Live Monitor (`--live`).
+- `keenable monitors list -p` prints the command for the next page, with
+  the same filters and `--cursor=<next_cursor>`, on a line of its own when
+  there are more pages. When `--api-key`, `KEENABLE_API_KEY`,
+  `KEENABLE_API_URL` or `KEENABLE_HOME` picked the account, or a value would
+  need quoting, it prints `--cursor=<next_cursor>` to put in place of the
+  current one. YAML and JSON output are unchanged.
 
 ## 0.13.0 - 2026-12-09
 

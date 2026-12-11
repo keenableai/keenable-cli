@@ -16,7 +16,7 @@ What to watch, in plain words (search.query)
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
 .TP
 \fB\-\-live\fR
-Deliver each result as soon as it is found (schedule: "live")
+Live Monitor: deliver each result as soon as it is found (schedule: "live")
 .TP
 \fB\-\-name\fR \fI<NAME>\fR
 Display name (create defaults to the query)
@@ -143,14 +143,14 @@ Print help
 The same as \-\-query
 .SH EXTRA
 .nf
-Without \-\-interval, \-\-cron or \-\-live, a delivery comes every 10 minutes. \-\-live delivers each
-result as soon as it is found. On a schedule, a delivery comes at every scheduled time, also an
-empty one (free). Only a delivery with results is paid. \-\-webhook prints webhook.secret once:
-store it to check signatures.
+\-\-live makes a Live Monitor: each result is delivered as soon as it is found. Without \-\-live,
+\-\-interval or \-\-cron, a delivery comes every 10 minutes. On a schedule, a delivery comes at every
+scheduled time, also an empty one (free). Only a delivery with results is paid. \-\-webhook prints
+webhook.secret once: store it to check signatures.
 
 Examples:
+  keenable monitors create "OpenSSL CVEs" \-\-live                           Live: each result as soon as found
   keenable monitors create "EU AI Act enforcement"                         A delivery every 10 minutes
-  keenable monitors create "OpenSSL CVEs" \-\-live                           Each result as soon as found
   keenable monitors create "chip plant openings" \-\-min\-importance notable \-\-max\-results 5
   keenable monitors create "Series A rounds in robotics" \-\-objective \*(AqOnly rounds over $10M\*(Aq
   keenable monitors create "CVE in OpenSSL" \-\-interval 6h                  A delivery every 6 hours

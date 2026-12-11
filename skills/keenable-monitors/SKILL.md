@@ -137,3 +137,8 @@ keenable monitors resume mon_123
 `trigger` runs the monitor now; read its delivery with `deliveries --after`. Confirm the
 monitor with the user before you delete it, and only then pass `--yes`. Keep keys and
 webhook secrets out of chat.
+
+A `not_found` error (exit 8) on a monitor id means the monitor is not there or is
+already deleted; the same command fails again. Follow its `hint`: `keenable monitors
+list` shows the monitors that exist, and `keenable monitors restore <ID>` brings back
+one deleted in the last 30 days.

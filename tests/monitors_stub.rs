@@ -668,3 +668,244 @@ async fn live_delete_shows_when_it_can_be_restored() {
         }
     }
 }
+
+/// The API's 404 for a monitor that isn't there, with the catalog's generic fix.
+fn no_monitor(id: &str) -> (u16, Value) {
+    (
+        404,
+        json!({
+            "error": "Not found",
+            "type": "invalid_request_error",
+            "code": "not_found",
+            "message": format!("No monitor {id} in this organization; list yours with GET /v2/monitors."),
+            "fix": "Nothing was found for this request: read \"message\", correct it and retry.",
+        }),
+    )
+}
+
+#[tokio::test]
+async fn a_missing_monitor_hints_cli_commands_not_rest() {
+    let stub = Stub::start(Routes::from([
+        ("GET /v2/monitors/mon_gone", no_monitor("mon_gone")),
+        ("PATCH /v2/monitors/mon_gone", no_monitor("mon_gone")),
+        ("POST /v2/monitors/mon_gone/trigger", no_monitor("mon_gone")),
+        ("DELETE /v2/monitors/mon_gone", no_monitor("mon_gone")),
+        (
+            "GET /v2/monitors/mon_gone/deliveries",
+            no_monitor("mon_gone"),
+        ),
+    ]))
+    .await;
+    for args in [
+        &["get", "mon_gone"][..],
+        &["pause", "mon_gone"][..],
+        &["resume", "mon_gone"][..],
+        &["update", "mon_gone", "--live"][..],
+        &["trigger", "mon_gone"][..],
+        &["delete", "mon_gone", "--yes"][..],
+        &["deliveries", "mon_gone"][..],
+    ] {
+        let mut json_args = args.to_vec();
+        json_args.push("--json");
+        let (out, stdout, stderr) = monitors(&stub, &json_args).await;
+        assert_eq!(out.status.code(), Some(8), "{args:?}: {stderr}");
+        let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(v["code"], "not_found", "{args:?}");
+        let hint = v["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("`keenable monitors list`"),
+            "{args:?}: {hint}"
+        );
+        assert!(
+            hint.contains("`keenable monitors restore mon_gone`"),
+            "{args:?}: {hint}"
+        );
+        // `fix` carries the same hint, not the catalog's "correct it and retry".
+        assert_eq!(v["fix"], v["hint"], "{args:?}: {v}");
+        assert!(!stdout.contains("retry"), "{args:?}: {stdout}");
+
+        let mut pretty = args.to_vec();
+        pretty.push("-p");
+        let (out, _, stderr) = monitors(&stub, &pretty).await;
+        assert_eq!(out.status.code(), Some(8), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("keenable monitors list"),
+            "{args:?}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("correct it and retry"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_monitor_gets_the_restore_hint_in_fix_too() {
+    let deleted = (
+        404,
+        json!({
+            "error": "Not found",
+            "type": "invalid_request_error",
+            "code": "not_found",
+            "message": "Monitor mon_del is deleted; restore it with POST /v2/monitors/mon_del/restore until 2027-01-09T11:33:49Z.",
+            "fix": "Nothing was found for this request: read \"message\", correct it and retry.",
+        }),
+    );
+    let stub = Stub::start(Routes::from([("GET /v2/monitors/mon_del", deleted)])).await;
+    let (out, stdout, _) = monitors(&stub, &["get", "mon_del", "--json"]).await;
+    assert_eq!(out.status.code(), Some(8));
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    let fix = v["fix"].as_str().unwrap();
+    assert!(fix.contains("keenable monitors restore mon_del"), "{v}");
+    assert_eq!(v["fix"], v["hint"], "{v}");
+}
+
+#[tokio::test]
+async fn restore_and_delivery_page_404s_have_their_own_hints() {
+    let stub = Stub::start(Routes::new()).await;
+    let (out, stdout, _) = monitors(&stub, &["restore", "mon_old"]).await;
+    assert_eq!(out.status.code(), Some(8));
+    // The stub's 404 has no fix, so none is added.
+    assert!(!stdout.contains("fix:"), "{stdout}");
+    assert!(
+        stdout.contains("keenable monitors list --status deleted"),
+        "{stdout}"
+    );
+    let (out, stdout, _) =
+        monitors(&stub, &["delivery-page", "mon_1", "dlv_9", "--cursor", "c"]).await;
+    assert_eq!(out.status.code(), Some(8));
+    assert!(
+        stdout.contains("keenable monitors deliveries mon_1"),
+        "{stdout}"
+    );
+}
+
+#[tokio::test]
+async fn an_account_override_gets_the_cursor_only_from_page_two_to_three() {
+    // The stub runs every command with KEENABLE_API_URL and KEENABLE_HOME
+    // set, and here a one-shot KEENABLE_API_KEY too: any of them could
+    // pick another account, so no standalone command is printed.
+    let page = json!({"data": [{"id": "mon_3"}], "has_more": true, "next_cursor": "cur_3"});
+    let stub = Stub::start(Routes::from([("GET /v2/monitors", (200, page))])).await;
+    let home = Home::new("paging");
+    let first = [
+        "monitors",
+        "list",
+        "--status",
+        "active",
+        "--limit",
+        "1",
+        "--cursor=cur_2",
+        "-p",
+    ];
+    let out = keenable(
+        &home.0,
+        &stub.base,
+        &first,
+        &[("KEENABLE_API_KEY", "keen_b")],
+    )
+    .await;
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("keenable monitors list"), "{stderr}");
+    assert!(!stderr.contains("keen_b"), "{stderr}");
+    assert!(stderr.contains("in place of any --cursor"), "{stderr}");
+    let arg = stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("--cursor="))
+        .unwrap_or_else(|| panic!("{stderr}"));
+    // Following it: the first command with its cursor replaced.
+    let mut next: Vec<&str> = first
+        .iter()
+        .copied()
+        .filter(|a| !a.starts_with("--cursor"))
+        .collect();
+    next.push(arg);
+    let out = keenable(
+        &home.0,
+        &stub.base,
+        &next,
+        &[("KEENABLE_API_KEY", "keen_b")],
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let seen = stub.seen();
+    let last = &seen[seen.len() - 1];
+    assert!(last.target.contains("cursor=cur_3"), "{}", last.target);
+    assert!(last.target.contains("status=active"), "{}", last.target);
+    assert!(last.target.contains("limit=1"), "{}", last.target);
+}
+
+#[tokio::test]
+async fn the_next_page_hint_falls_back_when_the_command_cant_be_printed() {
+    let page = |cursor: Value| json!({"data": [], "has_more": true, "next_cursor": cursor});
+    // A one-shot --api-key is never echoed: the cursor alone, to put in
+    // place of any --cursor.
+    let stub = Stub::start(Routes::from([(
+        "GET /v2/monitors",
+        (200, page("cur_3".into())),
+    )]))
+    .await;
+    let (out, _, stderr) = monitors(&stub, &["list", "--cursor", "cur_2", "-p"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("in place of any --cursor"), "{stderr}");
+    assert!(
+        stderr.lines().any(|l| l.trim() == "--cursor=cur_3"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("keen_test"), "{stderr}");
+    // A filter that would need quoting or a path-like name: the same.
+    for name in ["EU  AI", "/draft"] {
+        let (out, _, stderr) = monitors(&stub, &["list", "--name", name, "-p"]).await;
+        assert!(out.status.success(), "{stderr}");
+        assert!(
+            stderr.lines().any(|l| l.trim() == "--cursor=cur_3"),
+            "{name}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("keenable monitors list"),
+            "{name}: {stderr}"
+        );
+    }
+    // A cursor a shell would change: read it from the output.
+    for odd in ["~/p2", "=x", "a b"] {
+        let stub = Stub::start(Routes::from([(
+            "GET /v2/monitors",
+            (200, page(odd.into())),
+        )]))
+        .await;
+        let (out, _, stderr) = monitors(&stub, &["list", "-p"]).await;
+        assert!(out.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("rerun with --cursor set to next_cursor above"),
+            "{odd}: {stderr}"
+        );
+        assert!(!stderr.contains("--cursor="), "{odd}: {stderr}");
+    }
+    // has_more without a cursor: nothing to page with.
+    for missing in [Value::Null, "".into()] {
+        let stub = Stub::start(Routes::from([(
+            "GET /v2/monitors",
+            (200, page(missing.clone())),
+        )]))
+        .await;
+        let (out, _, stderr) = monitors(&stub, &["list", "-p"]).await;
+        assert!(out.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("sent no next_cursor"),
+            "{missing}: {stderr}"
+        );
+        assert!(!stderr.contains("--cursor"), "{missing}: {stderr}");
+    }
+    // JSON and YAML output stay as sent, with no extra line.
+    let (out, stdout, stderr) = monitors(&stub, &["list", "--json"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        serde_json::from_str::<Value>(stdout.trim()).unwrap(),
+        page("cur_3".into())
+    );
+    assert!(!stderr.contains("More monitors"), "{stderr}");
+    let (_, _, stderr) = monitors(&stub, &["list"]).await;
+    assert!(!stderr.contains("More monitors"), "{stderr}");
+}

@@ -284,13 +284,15 @@ When content is cut at the character cap, it ends with the API's truncation note
 
 ### Monitors
 
-A monitor is a standing search: each newly crawled page that is news about its topic is a result. Results go to your webhook or are read with `deliveries`. Without a schedule flag a delivery comes every 10 minutes; `--live` delivers each result as soon as it is found, and `--interval 6h` or `--cron` with `--timezone` set a schedule of your own. Only a delivery with results is paid. Monitors need an API key (`keenable login`). See [Monitors](https://docs.keenable.ai/products/monitors).
+A monitor is a standing search: each newly crawled page that is news about its topic is a result. Results go to your webhook or are read with `deliveries`. `--live` makes a Live Monitor: each result is delivered as soon as it is found. Without a schedule flag a delivery comes every 10 minutes, and `--interval 6h` or `--cron` with `--timezone` set a schedule of your own. Only a delivery with results is paid. Monitors need an API key (`keenable login`). See [Monitors](https://docs.keenable.ai/products/monitors).
 
 ```sh
+keenable monitors create "OpenSSL CVEs" --live      # Live Monitor: each result as soon as found
 keenable monitors create "Semiconductor plant openings" --min-importance notable --max-results 5 --idempotency-key plants
 keenable monitors create "Series A rounds in robotics" --objective 'Only rounds over $10M' --exclude-domain example.com
 keenable monitors create "CVE in OpenSSL" --live --webhook https://example.com/hook --webhook-header "Authorization: Bearer $TOKEN"
 keenable monitors list --status active
+keenable monitors list --status active --cursor CURSOR   # the next page, while has_more is true
 keenable monitors deliveries mon_123 --after dlv_42 --json
 keenable monitors delivery-page mon_123 dlv_42 --cursor CURSOR --json   # more results of one delivery
 keenable monitors update mon_123 --cron "0 9 * * 1-5" --timezone Europe/Paris
@@ -301,7 +303,7 @@ keenable monitors list --status deleted # deleted ones, with deleted_at and rest
 keenable monitors restore mon_123
 ```
 
-Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule`, and `--live` sends `"schedule": "live"` (`--no-schedule` still works on `update` as a deprecated name for `--live`); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10); `--snippet-max-length` (180 to 10000) caps each result's snippet, and `default` sends `null` for the server's own length; `--min-importance` is `regular`, `notable` or `major`. Delivery ids are strings such as `dlv_42`: pass the last one you read as `--after`. A deleted monitor shows `status: deleted`, `deleted_at` and `restorable_until`; `list --status deleted` lists them. `update` sends only the flags given. Omitted search settings keep their values. Use `--webhook` with `--event`, `--webhook-header` or `--webhook-header-env`.
+Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule`, and `--live` sends `"schedule": "live"` (`--no-schedule` still works on `update` as a deprecated name for `--live`); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10); `--snippet-max-length` (180 to 10000) caps each result's snippet, and `default` sends `null` for the server's own length; `--min-importance` is `regular`, `notable` or `major`. Delivery ids are strings such as `dlv_42`: pass the last one you read as `--after`. A deleted monitor shows `status: deleted`, `deleted_at` and `restorable_until`; `list --status deleted` lists them. With `-p`, `list` prints the command for the next page when `has_more` is true (or, when a key, API URL or `KEENABLE_HOME` override is in effect or a filter needs quoting, the `--cursor=<next_cursor>` to put in place of the current one). A monitor command's `not_found` (404) error hints `keenable monitors list` and `keenable monitors restore <ID>` rather than the REST route. `update` sends only the flags given. Omitted search settings keep their values. Use `--webhook` with `--event`, `--webhook-header` or `--webhook-header-env`.
 
 `create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. `delete` asks first, naming the monitor. Without a terminal it refuses with exit code 1 and `code: confirmation_required` unless `--yes` is on the command line; `KEENABLE_YES` does not apply to it. Agents should confirm with the user before passing `--yes`.
 
