@@ -1600,6 +1600,16 @@ mod tests {
                 rest = &rest[sep.len()..];
                 continue;
             }
+            // A backslash escapes the next character, except inside single quotes.
+            if c == '\\' && quote != Some('\'') {
+                cur.push(c);
+                rest = &rest[1..];
+                if let Some(next) = rest.chars().next() {
+                    cur.push(next);
+                    rest = &rest[next.len_utf8()..];
+                }
+                continue;
+            }
             match quote {
                 Some(q) if c == q => quote = None,
                 None if c == '"' || c == '\'' => quote = Some(c),
@@ -1622,6 +1632,11 @@ mod tests {
             ]
         );
         assert_eq!(split_unquoted("a & b; c"), ["a", "b", "c"]);
+        // An escaped quote does not open or close a quote.
+        assert_eq!(
+            split_unquoted(r#"keenable search "a \" | b" --objective "x" | head"#),
+            [r#"keenable search "a \" | b" --objective "x""#, "head"]
+        );
     }
 
     /// Every `keenable …` command in a ```bash block of a skill parses with
