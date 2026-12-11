@@ -1583,6 +1583,47 @@ mod tests {
         );
     }
 
+    /// Split a shell line at ` | `, ` & ` and `; ` that are outside quotes, so
+    /// `--jq '.a | .b' --objective "..."` stays one command.
+    fn split_unquoted(line: &str) -> Vec<String> {
+        let mut parts = Vec::new();
+        let mut cur = String::new();
+        let mut quote: Option<char> = None;
+        let mut rest = line;
+        while let Some(c) = rest.chars().next() {
+            if quote.is_none()
+                && let Some(sep) = [" | ", " & ", "; "]
+                    .into_iter()
+                    .find(|s| rest.starts_with(s))
+            {
+                parts.push(std::mem::take(&mut cur));
+                rest = &rest[sep.len()..];
+                continue;
+            }
+            match quote {
+                Some(q) if c == q => quote = None,
+                None if c == '"' || c == '\'' => quote = Some(c),
+                _ => {}
+            }
+            cur.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+        parts.push(cur);
+        parts
+    }
+
+    #[test]
+    fn split_unquoted_keeps_quoted_pipes_and_splits_real_ones() {
+        assert_eq!(
+            split_unquoted(r#"keenable search q --jq '.a | .b' --objective "x; y" | head"#),
+            [
+                r#"keenable search q --jq '.a | .b' --objective "x; y""#,
+                "head"
+            ]
+        );
+        assert_eq!(split_unquoted("a & b; c"), ["a", "b", "c"]);
+    }
+
     /// Every `keenable …` command in a ```bash block of a skill parses with
     /// this build's flags, so a renamed or removed flag fails here instead
     /// of in an agent's session.
@@ -1600,11 +1641,8 @@ mod tests {
                 if !in_bash {
                     continue;
                 }
-                for segment in trimmed
-                    .split(" | ")
-                    .flat_map(|p| p.split(" & "))
-                    .flat_map(|p| p.split("; "))
-                {
+                for segment in split_unquoted(trimmed) {
+                    let segment = segment.as_str();
                     let words = shell_words(segment);
                     if words.first().map(String::as_str) != Some("keenable") {
                         continue;
@@ -1673,19 +1711,10 @@ mod tests {
         let readme = include_str!("../../README.md");
         assert!(flat(readme).contains(&want), "README lacks it");
 
-        // `--help`: clap drops the final period of a doc comment.
-        let cmd = <crate::Cli as clap::CommandFactory>::command();
-        let search = cmd.find_subcommand("search").expect("search command");
-        let arg = search
-            .get_arguments()
-            .find(|a| a.get_id() == "objective")
-            .expect("--objective");
-        let help = flat(
-            &arg.get_long_help()
-                .or(arg.get_help())
-                .expect("help")
-                .to_string(),
-        );
+        // The rendered `search --help`; clap drops the final period of a doc comment.
+        let mut cmd = <crate::Cli as clap::CommandFactory>::command();
+        let search = cmd.find_subcommand_mut("search").expect("search command");
+        let help = flat(&search.render_long_help().to_string());
         assert!(
             help.contains(want.trim_end_matches('.')),
             "--objective help lacks it: {help}"
