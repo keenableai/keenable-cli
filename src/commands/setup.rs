@@ -1464,7 +1464,8 @@ mod tests {
             for (i, _) in file.content.match_indices("](") {
                 let rest = &file.content[i + 2..];
                 let target = &rest[..rest.find(')').unwrap()];
-                if target.starts_with("http") || target.starts_with('#') {
+                // `[Title](url)` is the placeholder of the results template, not a link.
+                if target.starts_with("http") || target.starts_with('#') || target == "url" {
                     continue;
                 }
                 let joined = base.join(target);

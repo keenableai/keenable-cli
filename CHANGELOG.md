@@ -17,6 +17,10 @@ that heading into the version number.
   search examples pass `--objective`. The old text said to use it for
   multi-step or ambiguous searches only, and few CLI searches carried one. No
   change to the flag or the request.
+- The `keenable-monitors` skill now carries the Live Monitors steps of the docs
+  (https://docs.keenable.ai/monitors-setup.md) for the CLI route: reuse by name,
+  pick delivery, create once, prove a delivery arrived. Run `keenable setup
+  skills` again to get it.
 - **Breaking:** the hidden `keenable monitors-v1` command is removed. Use
   `keenable monitors` (Live Monitors v2). Existing v1 monitors stay reachable
   through the REST API at `/v1/monitors` until it is retired. The hints for
