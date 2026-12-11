@@ -10,6 +10,13 @@ that heading into the version number.
 
 ## Unreleased
 
+- `keenable search --objective`: the `--help` text, the README and the agent
+  skills (keenable, keenable-search, keenable-research, keenable-docs-lookup)
+  now carry the standard objective description ("Strongly encouraged: always
+  fill this in. ...") that the Keenable MCP server and SDK tools use, and their
+  search examples pass `--objective`. The old text said to use it for
+  multi-step or ambiguous searches only, and few CLI searches carried one. No
+  change to the flag or the request.
 - **Breaking:** the hidden `keenable monitors-v1` command is removed. Use
   `keenable monitors` (Live Monitors v2). Existing v1 monitors stay reachable
   through the REST API at `/v1/monitors` until it is retired. The hints for
