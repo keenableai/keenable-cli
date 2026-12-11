@@ -18,8 +18,8 @@ import re
 import sys
 from pathlib import Path
 
-DOCS_COMMIT = "36b07ac"
-SOURCE_SHA256 = "5c0104c227bc60028c418d0b1f433529324eb2813c520288180dd05144fc3f8c"
+DOCS_COMMIT = "38a548b"
+SOURCE_SHA256 = "b9c4538ba835f0702f65d6ccc8bf5d36abce395a7d52e41fbd464632080061e0"
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "monitors-setup.md"
 SKILL = HERE.parents[1] / "skills" / "keenable-monitors" / "SKILL.md"
