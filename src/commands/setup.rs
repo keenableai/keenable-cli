@@ -1461,11 +1461,24 @@ mod tests {
         for file in SKILL_FILES {
             let skill = file.path.split('/').next().unwrap();
             let base = Path::new(file.path).parent().unwrap();
-            for (i, _) in file.content.match_indices("](") {
-                let rest = &file.content[i + 2..];
+            // Fenced blocks hold examples and templates, such as `[Title](url)`, not links.
+            let mut fenced = false;
+            let prose: String = file
+                .content
+                .lines()
+                .filter(|line| {
+                    if line.trim_start().starts_with("```") {
+                        fenced = !fenced;
+                        return false;
+                    }
+                    !fenced
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            for (i, _) in prose.match_indices("](") {
+                let rest = &prose[i + 2..];
                 let target = &rest[..rest.find(')').unwrap()];
-                // `[Title](url)` is the placeholder of the results template, not a link.
-                if target.starts_with("http") || target.starts_with('#') || target == "url" {
+                if target.starts_with("http") || target.starts_with('#') {
                     continue;
                 }
                 let joined = base.join(target);

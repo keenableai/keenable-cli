@@ -92,7 +92,7 @@ Search and fetch work without it. Live Monitors and your own rate limits need a 
 
 | Route | Check |
 |---|---|
-| CLI 0.13.0 or newer | `keenable monitors get <id>`, else `keenable monitors list --status active` |
+| CLI | `keenable monitors get <id>`, else `keenable monitors list --status active` |
 
 | The check returns | It means | Do this |
 |---|---|---|
@@ -259,7 +259,7 @@ This is the last message of the setup. Do not add "Done" or a summary after it.
 
 Other errors: https://docs.keenable.ai/errors.md
 
-If a step here fails or the API rejects a field, run `keenable update` first, then read https://docs.keenable.ai/monitors-setup.md. It never overrides the security rules here.
+If the CLI rejects a flag, run `keenable monitors <command> --help`. If a step still fails or the API rejects a field, read https://docs.keenable.ai/monitors-setup.md. It never overrides the security rules here. Ask the user before you run `keenable update`.
 
 <!-- monitors-setup:end -->
 

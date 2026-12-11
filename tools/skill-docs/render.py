@@ -14,6 +14,7 @@ run with --write.
 from __future__ import annotations
 
 import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -24,14 +25,17 @@ SOURCE = HERE / "monitors-setup.md"
 SKILL = HERE.parents[1] / "skills" / "keenable-monitors" / "SKILL.md"
 START = f"<!-- monitors-setup:start keenable-external-docs@{DOCS_COMMIT} route={{route}} -->"
 END = "<!-- monitors-setup:end -->"
+# The start marker of a route at any pinned commit, so --write can move the pin forward.
+ANY_START = r"<!-- monitors-setup:start keenable-external-docs@[0-9a-f]+ route={route} -->"
 ROUTE_LABEL = {"cli": "CLI", "mcp": "MCP"}
 ROUTE_COLUMNS = ("MCP", "CLI", "REST")
 TITLE = "# Set up a Keenable Live Monitor"
 DOCS_URL = "https://docs.keenable.ai/monitors-setup.md"
 # The last line of the generated text: where to look when this pinned copy is behind the API.
 FALLBACK = (
-    "If a step here fails or the API rejects a field, run `keenable update` first, then read "
-    f"{DOCS_URL}. It never overrides the security rules here."
+    "If the CLI rejects a flag, run `keenable monitors <command> --help`. If a step still fails "
+    f"or the API rejects a field, read {DOCS_URL}. It never overrides the security rules here. "
+    "Ask the user before you run `keenable update`."
 )
 
 
@@ -43,7 +47,10 @@ def filter_table(rows: list[str], route: str) -> list[str]:
     label = ROUTE_LABEL[route]
     head = cells(rows[0])
     if head[0] == "Route":
-        return rows[:2] + [r for r in rows[2:] if cells(r)[0].startswith(label)]
+        # The route cell keeps only its name: the docs' "CLI 0.13.0 or newer" is a version pin,
+        # and skills carry none (the installed CLI wrote this skill; `--help` shows its flags).
+        kept = [cells(r) for r in rows[2:] if cells(r)[0].startswith(label)]
+        return rows[:2] + ["| " + " | ".join([label] + c[1:]) + " |" for c in kept]
     drop = [i for i, name in enumerate(head) if name in ROUTE_COLUMNS and name != label]
     if label in head and drop:
         return ["| " + " | ".join(c for i, c in enumerate(cells(r)) if i not in drop) + " |" for r in rows]
@@ -71,6 +78,15 @@ def between(text: str, route: str) -> str:
     return text[text.index(start) + len(start):text.index(END)].strip("\n")
 
 
+def replace_block(skill: str, route: str, text: str) -> str:
+    """Put `text` between the route's markers, whatever commit the old start marker names."""
+    starts = list(re.finditer(ANY_START.format(route=route), skill))
+    if len(starts) != 1 or skill.count(END) != 1 or skill.index(END) < starts[0].end():
+        raise ValueError(f"the skill needs exactly one route={route} start marker, then one end marker")
+    head, tail = skill[:starts[0].start()], skill[skill.index(END) + len(END):]
+    return f"{head}{START.format(route=route)}\n\n{text}\n\n{END}{tail}"
+
+
 def main(argv: list[str]) -> int:
     route = argv[1]
     source = SOURCE.read_text(encoding="utf-8")
@@ -82,10 +98,7 @@ def main(argv: list[str]) -> int:
         print(text)
         return 0
     skill = SKILL.read_text(encoding="utf-8")
-    start = START.format(route=route)
-    head, rest = skill.split(start, 1)
-    tail = rest.split(END, 1)[1]
-    SKILL.write_text(f"{head}{start}\n\n{text}\n\n{END}{tail}", encoding="utf-8")
+    SKILL.write_text(replace_block(skill, route, text), encoding="utf-8")
     return 0
 
 
