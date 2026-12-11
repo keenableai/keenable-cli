@@ -28,6 +28,14 @@ The output has `results`, each with `title`, `url`, `snippet`, and `published_at
   changes", not "zod 4".
 - Split a question with several parts into separate searches.
 - Narrow with flags, not query words.
+- `--objective` says what the search is for. Strongly encouraged: always fill this in.
+  Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the
+  facts, figures, dates or names a useful page would state (only ones you actually know;
+  never guess); task context the query does not state (who, where, when, eligibility,
+  date window); which kinds of sources count or must be excluded; what is already
+  established from earlier steps; and what is still unknown. Do not paste the
+  conversation. At most 1,000 characters. It is sent to Keenable, so keep personal and
+  confidential details out of it.
 
 ## Narrow
 
@@ -47,10 +55,6 @@ The output has `results`, each with `title`, `url`, `snippet`, and `published_at
   the user's `keenable config` default applies, then their organization's mode, then
   `pro`. A `forced_search_mode` in `keenable config` overrides `--mode` (a warning on
   stderr says so). The `mode` key of the output shows which mode ran.
-- `--objective` says what the search is for, in one to three sentences (at most 1,000
-  characters): what the query leaves out (who, where, when, which sources count) and
-  what earlier searches found. Use it for multi-step or ambiguous searches only. It is
-  sent to Keenable, so keep personal and confidential details out of it.
 - `--session-id research-1` groups the searches and fetches of one task. Use a neutral
   label.
 
@@ -64,12 +68,12 @@ The output has `results`, each with `title`, `url`, `snippet`, and `published_at
 ## Examples
 
 ```bash
-keenable search "tokio spawn_blocking documentation" --site docs.rs
-keenable search "EU AI Act enforcement news" --published-after 7d --mode realtime
-keenable search "kubernetes gateway api tutorial" --exclude-domain medium.com
-keenable search "postgres logical replication slots" --max-results 25 --fields title,url
-keenable search "OpenSSL security advisory" --jq '.results[].url'
-keenable search "which hosted vector databases support hybrid search" --objective "Compare managed services only; earlier searches covered Pinecone and Weaviate" --session-id research-1
+keenable search "tokio spawn_blocking documentation" --site docs.rs --objective "Find the docs.rs page for tokio::task::spawn_blocking. I need to know when it is safe to call from async code and what its thread pool limit is."
+keenable search "EU AI Act enforcement news" --published-after 7d --mode realtime --objective "Find news from the last week about enforcement of the EU AI Act. Official regulator statements and major news outlets count; vendor marketing does not."
+keenable search "kubernetes gateway api tutorial" --exclude-domain medium.com --objective "Find a step-by-step tutorial for the Kubernetes Gateway API, written for someone who already runs an Ingress controller. Official docs and project guides count; Medium posts are excluded."
+keenable search "postgres logical replication slots" --max-results 25 --fields title,url --objective "Find explanations of how PostgreSQL logical replication slots work and how to clean up stale ones. Official PostgreSQL docs and engineering blogs count."
+keenable search "OpenSSL security advisory" --jq '.results[].url' --objective "Find the official OpenSSL security advisories published this year. Only openssl.org pages count."
+keenable search "which hosted vector databases support hybrid search" --objective "Compare managed services only. Earlier searches covered Pinecone and Weaviate, so look for other vendors." --session-id research-1
 ```
 
 Independent searches can run in parallel. Send at most 5 calls at once, and check each
@@ -77,8 +81,8 @@ call's exit code before you use its output (a bare `wait` returns 0 even when th
 failed):
 
 ```bash
-keenable search "Postgres 17 release notes" --fields title,url > pg.json & pg=$!
-keenable search "MySQL 9 release notes" --fields title,url > mysql.json & my=$!
+keenable search "Postgres 17 release notes" --fields title,url --objective "Find the official PostgreSQL 17 release notes. Only postgresql.org pages count." > pg.json & pg=$!
+keenable search "MySQL 9 release notes" --fields title,url --objective "Find the official MySQL 9 release notes. Only dev.mysql.com pages count." > mysql.json & my=$!
 wait "$pg"; echo "pg: exit $?"
 wait "$my"; echo "mysql: exit $?"
 ```

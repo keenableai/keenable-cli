@@ -56,7 +56,7 @@ Point\-in\-time search: only pages available on or before this timestamp (YYYY\-
 Session ID that groups related searches and fetches (e.g. one agent run)
 .TP
 \fB\-\-objective\fR \fI<TEXT>\fR
-What this search is for: what the query leaves out and what earlier searches found, in one to three sentences (at most 1,000 characters). Keenable uses it together with the query to rank results; use it for multi\-step or ambiguous searches
+Strongly encouraged: always fill this in. Write 2\-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters. It is sent to Keenable, so keep personal and confidential details out of it
 .TP
 \fB\-\-moderation\fR \fI<LEVEL>\fR
 Remove results a safety model judges unsafe: "moderate" or "strict" (stricter). Results are removed, never replaced, so a search can return fewer or none. Without it, or with an empty value, no moderation. Only in "pro" and "realtime" modes, and not for a URL query fetched as\-is (the API rejects those, exit 8)
@@ -86,7 +86,7 @@ Search query; "\-" reads the query from stdin (to search for "\-" itself, pipe i
 Works without login (free tier). Log in for higher rate limits.
 
 Examples:
-  keenable search "rust async"                                    YAML output (for agents)
+  keenable search "rust async" \-\-objective "Find the official Rust async book. I am new to async Rust and want the chapter on futures and runtimes."   YAML output (for agents)
   keenable search "rust async" \-p                                 Pretty output (for humans)
   keenable search "rust async" \-\-json                             Compact JSON output (for scripts)
   echo "rust async" | keenable search \-                          Read the query from stdin

@@ -28,9 +28,9 @@ keenable-fetch skills have the full call syntax.
    you followed.
 
 ```bash
-keenable search "React 19 useActionState API reference" --site react.dev
-keenable search "pydantic v2 migration guide validator" --site docs.pydantic.dev
-keenable search "\"cannot find module\" next.js 15 app router" --published-after 1y
+keenable search "React 19 useActionState API reference" --site react.dev --objective "Find the official React 19 reference page for useActionState. I need its signature and what it returns."
+keenable search "pydantic v2 migration guide validator" --site docs.pydantic.dev --objective "Find the pydantic v2 migration guide section on validators. The project is moving from v1 validators to v2 field validators."
+keenable search "\"cannot find module\" next.js 15 app router" --published-after 1y --objective "Find an explanation and fix for this module resolution error in a Next.js 15 app router project. The project issue tracker and official docs count; old Pages Router answers do not."
 keenable fetch https://react.dev/reference/react/useActionState --prompt "Show the signature, parameters and return value"
 ```
 
@@ -40,7 +40,7 @@ Search the release notes or the registry page, then read it. Don't rely on memor
 is likely out of date.
 
 ```bash
-keenable search "tokio releases" --site github.com --published-after 3mo
+keenable search "tokio releases" --site github.com --published-after 3mo --objective "Find the latest tokio release and its release notes. Only the tokio-rs GitHub repository counts."
 keenable fetch https://crates.io/crates/tokio --prompt "What is the latest version and its release date?"
 ```
 
