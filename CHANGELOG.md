@@ -10,6 +10,18 @@ that heading into the version number.
 
 ## Unreleased
 
+- `configure-mcp --codex` turns off Codex's built-in web search: it writes
+  the top-level `web_search = "disabled"` to `~/.codex/config.toml`, lists
+  that change in the plan, and prints it. Without it, Codex calls Keenable's
+  tools only when the prompt names them. Re-running `configure-mcp --codex` on
+  an existing setup makes this change too. `reset --codex` puts back the value
+  it replaced, unless you changed the key since, and also runs when the
+  Keenable entry is already gone. `--keep-builtin-tools` now leaves Codex's
+  web search on too. Status mode and `doctor` report Codex's web search as an
+  issue when it's on and wasn't kept by choice.
+- The Cursor hint names the current settings path, Cursor Settings → Agents
+  → Context and Tools.
+
 ## 0.13.1 - 2026-12-12
 
 - `keenable search --objective`: the `--help` text, the README and the agent

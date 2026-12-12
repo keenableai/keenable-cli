@@ -22,7 +22,7 @@ Skip the confirmation prompt (for CI and non\-interactive use; KEENABLE_YES=1 do
 After configuring, run one search against the production API to check it works
 .TP
 \fB\-\-keep\-builtin\-tools\fR
-Add Keenable but leave the built\-in search tools on: don\*(Aqt deny WebSearch/WebFetch (Claude Code) or websearch (OpenCode), and don\*(Aqt touch any allow list
+Add Keenable but leave the built\-in search tools on: don\*(Aqt deny WebSearch/WebFetch (Claude Code) or websearch (OpenCode), don\*(Aqt set web_search = "disabled" (Codex), and don\*(Aqt touch any allow list
 .TP
 \fB\-\-claude\-code\fR
 Configure Claude Code
@@ -66,6 +66,7 @@ Examples:
 
 Before changing anything it lists each client, the files it writes, and the project
 \&.claude/settings.local.json files whose allow lists lose WebSearch/WebFetch (also with \-\-yes).
+For Codex it sets web_search = "disabled" in ~/.codex/config.toml (reset puts back the old value).
 Without a terminal on stdin it needs \-\-yes or KEENABLE_YES=1 (it writes your clients\*(Aq configs),
 unless you chose "Proceed and don\*(Aqt ask again" at an earlier prompt (undo it with
 `keenable config unset skip_setup_confirmation`). Run inside Claude Code (CLAUDECODE=1), a run
