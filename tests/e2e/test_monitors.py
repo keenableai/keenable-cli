@@ -442,7 +442,7 @@ _UNAVAILABLE = (9, "error: Monitors temporarily unavailable\ncode: monitors_unav
 _UNAVAILABLE_NOW = (9, "error: Monitors temporarily unavailable\ncode: monitors_unavailable\n"
                        "retry_after: 0\nstatus: 503\n")
 _UNAVAILABLE_500 = (9, "error: Internal error\ncode: monitors_unavailable\nstatus: 500\n")
-_SERVER_ERROR = (9, "error: Internal error\ntype: api_error\nstatus: 500\n")
+_SERVER_ERROR = (9, "error: Service unavailable\ntype: api_error\ncode: search_unavailable\nstatus: 503\n")
 
 
 @pytest.mark.offline
@@ -453,7 +453,7 @@ _SERVER_ERROR = (9, "error: Internal error\ntype: api_error\nstatus: 500\n")
         pytest.param([_UNAVAILABLE, _OK], 2, [5], True, id="transient-503-then-ok"),
         pytest.param([_UNAVAILABLE_NOW, _OK], 2, [0], True, id="retry-after-zero-waits-zero"),
         pytest.param([_UNAVAILABLE] * 3, 3, [5, 5], False, id="503-every-time-fails"),
-        pytest.param([_SERVER_ERROR, _OK], 1, [], False, id="other-server-error-fails-at-once"),
+        pytest.param([_SERVER_ERROR, _OK], 1, [], False, id="other-503-fails-at-once"),
         pytest.param([_UNAVAILABLE_500, _OK], 1, [], False, id="unavailable-code-without-503-fails"),
     ],
 )
