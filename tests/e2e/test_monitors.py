@@ -16,6 +16,7 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -23,7 +24,7 @@ import urllib.request
 
 import pytest
 
-from conftest import E2E_PREFIX, assert_pretty_on_stdout, e2e_name
+from conftest import E2E_PREFIX, Result, assert_pretty_on_stdout, e2e_name
 
 
 def test_monitors_need_a_key(kn_fresh):
@@ -415,10 +416,66 @@ def test_live_monitor_lifecycle(kn, no_leftovers):
     assert deleted and deleted[0]["status"] == "deleted", listed.out
 
 
-def _deliveries(kn, mon_id, *args):
-    res = kn("monitors", "deliveries", mon_id, *args)
+def _deliveries(kn, mon_id, *args, attempts=3):
+    # A read, so a transient `monitors_unavailable` (HTTP 503, exit 9: the
+    # Monitors service did not answer) is retried after its retry_after, a few
+    # times. Any other error, or the same one every time, still fails.
+    for attempt in range(attempts):
+        res = kn("monitors", "deliveries", mon_id, *args)
+        if not _monitors_unavailable(res) or attempt == attempts - 1:
+            break
+        time.sleep(min(res.yaml().get("retry_after", 5), 30))
     assert res.code == 0, (res.out, res.err)
     return res.yaml()
+
+
+def _monitors_unavailable(res):
+    if res.code != 9:
+        return False
+    err = res.yaml()
+    return err.get("code") == "monitors_unavailable" and err.get("status") == 503
+
+
+_OK = (0, "data: []\n")
+_UNAVAILABLE = (9, "error: Monitors temporarily unavailable\ncode: monitors_unavailable\n"
+                   "retry_after: 5\nstatus: 503\n")
+_UNAVAILABLE_NOW = (9, "error: Monitors temporarily unavailable\ncode: monitors_unavailable\n"
+                       "retry_after: 0\nstatus: 503\n")
+_UNAVAILABLE_500 = (9, "error: Internal error\ncode: monitors_unavailable\nstatus: 500\n")
+_SERVER_ERROR = (9, "error: Internal error\ntype: api_error\nstatus: 500\n")
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize(
+    ("answers", "reads", "sleeps", "ok"),
+    [
+        pytest.param([_OK], 1, [], True, id="first-read-ok"),
+        pytest.param([_UNAVAILABLE, _OK], 2, [5], True, id="transient-503-then-ok"),
+        pytest.param([_UNAVAILABLE_NOW, _OK], 2, [0], True, id="retry-after-zero-waits-zero"),
+        pytest.param([_UNAVAILABLE] * 3, 3, [5, 5], False, id="503-every-time-fails"),
+        pytest.param([_SERVER_ERROR, _OK], 1, [], False, id="other-server-error-fails-at-once"),
+        pytest.param([_UNAVAILABLE_500, _OK], 1, [], False, id="unavailable-code-without-503-fails"),
+    ],
+)
+def test_deliveries_read_retries_only_a_transient_503(monkeypatch, answers, reads, sleeps, ok):
+    # The retry policy of the polling helper, without the API: scripted
+    # answers stand in for `keenable monitors deliveries`.
+    calls, slept = [], []
+    script = iter(answers)
+
+    def fake_kn(*args):
+        calls.append(args)
+        code, out = next(script)
+        return Result(subprocess.CompletedProcess(list(args), code, out, ""))
+
+    monkeypatch.setattr(time, "sleep", slept.append)
+    if ok:
+        assert _deliveries(fake_kn, "mon_x") == {"data": []}
+    else:
+        with pytest.raises(AssertionError):
+            _deliveries(fake_kn, "mon_x")
+    assert len(calls) == reads
+    assert slept == sleeps
 
 
 def _wait_for_delivery(kn, mon_id, *args, timeout=180):
