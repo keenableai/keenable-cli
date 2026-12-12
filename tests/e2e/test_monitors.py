@@ -415,8 +415,18 @@ def test_live_monitor_lifecycle(kn, no_leftovers):
     assert deleted and deleted[0]["status"] == "deleted", listed.out
 
 
-def _deliveries(kn, mon_id, *args):
-    res = kn("monitors", "deliveries", mon_id, *args)
+def _deliveries(kn, mon_id, *args, attempts=3):
+    # A read, so a transient `monitors_unavailable` (503, exit 9: the Monitors
+    # service did not answer) is retried after its retry_after, a few times.
+    # Any other error, or the same one every time, still fails.
+    for attempt in range(attempts):
+        res = kn("monitors", "deliveries", mon_id, *args)
+        if res.code != 9 or attempt == attempts - 1:
+            break
+        err = res.yaml()
+        if err.get("code") != "monitors_unavailable":
+            break
+        time.sleep(min(int(err.get("retry_after") or 5), 30))
     assert res.code == 0, (res.out, res.err)
     return res.yaml()
 
