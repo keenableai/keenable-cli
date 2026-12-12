@@ -25,7 +25,7 @@ Pretty\-print output for humans instead of YAML
 Print compact JSON on stdout instead of YAML
 .TP
 \fB\-\-fields\fR \fI<FIELDS>\fR
-Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+Print only these keys of each result (search result, fetched page, monitor, delivery...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
 .TP
 \fB\-\-jq\fR \fI<EXPR>\fR
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
@@ -37,7 +37,7 @@ API key (overrides stored key)
 Print help
 .TP
 <\fIID\fR>
-
+The monitor id (mon_...)
 .SH EXTRA
 .nf
 Each delivery has its results, most important first. Pass the last delivery\*(Aqs id as \-\-after to
@@ -46,6 +46,6 @@ read on.
 Examples:
   keenable monitors deliveries mon_123                         YAML (for agents)
   keenable monitors deliveries mon_123 \-p                      Readable output
-  keenable monitors deliveries mon_123 \-\-after 42 \-\-json       The ones after delivery 42
+  keenable monitors deliveries mon_123 \-\-after dlv_42 \-\-json   The ones after delivery dlv_42
   keenable monitors deliveries mon_123 \-\-jq \*(Aq.data[].results[].url\*(Aq   One URL per line
 .fi

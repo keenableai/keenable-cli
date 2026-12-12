@@ -974,6 +974,35 @@ async fn search_dash_sends_the_stdin_query_in_the_body() {
 }
 
 #[tokio::test]
+async fn search_objective_is_sent_trimmed_in_the_body() {
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("objective-search");
+    let out = keenable(
+        &home,
+        &format!("http://127.0.0.1:{port}"),
+        &[
+            "search",
+            "q",
+            "--api-key",
+            "keen_test",
+            "--objective",
+            "  Find the tokio docs page on spawn_blocking.  ",
+        ],
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].path, "/v1/search");
+    assert_eq!(
+        seen[0].body["objective"],
+        "Find the tokio docs page on spawn_blocking."
+    );
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
 async fn fetch_dash_posts_every_stdin_url_in_one_call() {
     let (port, log) = spawn_stub().await;
     let home = temp_home("stdin-fetch");

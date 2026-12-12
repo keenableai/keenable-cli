@@ -93,6 +93,10 @@ pub struct ApiError {
     /// Transport or local-setup fix, e.g. set SSL_CERT_FILE or HTTPS_PROXY.
     /// `hint()` returns it for errors with no HTTP status.
     pub transport_hint: Option<String>,
+    /// The command's own next step for this error, ahead of the status hints
+    /// and the server's `fix` (a monitor command's 404 names `keenable
+    /// monitors list` rather than the REST route).
+    pub command_hint: Option<String>,
     /// Every message in the chain, outermost first (shown with --verbose).
     pub chain: Vec<String>,
     /// The request failed before any HTTP response arrived (or, for the
@@ -260,6 +264,11 @@ impl ApiError {
         if let Some(url) = self.billing_url(authenticated) {
             val["billing_url"] = Value::String(url);
         }
+        // The HTTP status, last: absent without an HTTP answer (a network or
+        // local error).
+        if self.status != 0 {
+            val["status"] = Value::Number(self.status.into());
+        }
         val
     }
 
@@ -410,6 +419,25 @@ impl ApiError {
         }
     }
 
+    /// The id of a deleted Live Monitor from its 404 (`Monitor mon_… is
+    /// deleted; restore it with POST /v2/monitors/mon_…/restore until …`),
+    /// so the hint can name the CLI command instead of the REST call. The
+    /// id must be a plain `mon_` id and the same in both places, since it is
+    /// printed back into a command; anything else keeps the server's fix.
+    fn deleted_monitor_id(&self) -> Option<&str> {
+        if self.status != 404 || self.code.as_deref() != Some("not_found") {
+            return None;
+        }
+        let rest = self.message.as_deref()?.strip_prefix("Monitor ")?;
+        let (id, tail) = rest.split_once(' ')?;
+        let plain = is_plain_monitor_id(id);
+        let until = tail
+            .strip_prefix("is deleted; restore it with POST /v2/monitors/")?
+            .strip_prefix(id)?
+            .strip_prefix("/restore until ")?;
+        (plain && until.starts_with(|c: char| c.is_ascii_digit())).then_some(id)
+    }
+
     /// Codes whose cause is not what the CLI's status-based hint assumes:
     /// a fetch target refusing or failing (not the key, plan or request), a
     /// private URL (not the key), a pay-per-request payment (not account
@@ -447,6 +475,14 @@ impl ApiError {
         }
         if self.is_auth_error() {
             return Some(LOGIN_HINT.into());
+        }
+        if let Some(id) = self.deleted_monitor_id() {
+            return Some(format!(
+                "Restore it with `keenable monitors restore {id}`; `keenable monitors list --status deleted` lists what can still be restored."
+            ));
+        }
+        if let Some(hint) = &self.command_hint {
+            return Some(hint.clone());
         }
         match self.status {
             400 | 422 => Some(
@@ -493,6 +529,17 @@ impl ApiError {
             _ => None,
         }
     }
+}
+
+/// A plain `mon_` id (letters, digits, `_`, `-`), safe to print into a
+/// command.
+pub(crate) fn is_plain_monitor_id(id: &str) -> bool {
+    id.strip_prefix("mon_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
 }
 
 /// The hint of an authentication error: log in.
@@ -799,6 +846,15 @@ fn request_id(resp: &reqwest::Response) -> Option<String> {
         .map(str::to_string)
 }
 
+/// `Request failed (HTTP 502 Bad Gateway)`: the error of a response whose
+/// body names none.
+pub fn request_failed(status: reqwest::StatusCode) -> String {
+    match status.canonical_reason() {
+        Some(reason) => format!("Request failed (HTTP {} {reason})", status.as_u16()),
+        None => format!("Request failed (HTTP {})", status.as_u16()),
+    }
+}
+
 /// The error a non-2xx response carries: the body's `error`, `message`,
 /// v1 fields and retry time, plus `X-Request-Id` (`request_id`) and, on a
 /// 429, `X-RateLimit-Reset`. Also returns the body when it was JSON, for
@@ -831,8 +887,10 @@ pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>
     let error = body_json
         .as_ref()
         .and_then(|v| v["error"].as_str())
-        .unwrap_or("Request failed")
-        .to_string();
+        .map(str::to_string)
+        // Without an `error` in the body (a proxy's or gateway's HTML page,
+        // an empty body), the status is all there is to go on: name it.
+        .unwrap_or_else(|| request_failed(status));
 
     let message = body_json
         .as_ref()
@@ -868,6 +926,86 @@ pub async fn error_response(resp: reqwest::Response) -> (ApiError, Option<Value>
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_deleted_monitor_404_names_the_restore_command() {
+        let deleted = |message: &str| ApiError {
+            error: "Not found".into(),
+            status: 404,
+            code: Some("not_found".into()),
+            message: Some(message.into()),
+            fix: Some(
+                "Nothing was found for this request: read \"message\", correct it and retry."
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let e = deleted(
+            "Monitor mon_04860ac3f5114c62 is deleted; restore it with POST /v2/monitors/mon_04860ac3f5114c62/restore until 2027-01-09T11:33:49Z.",
+        );
+        let hint = e.hint(true).unwrap();
+        assert!(
+            hint.contains("keenable monitors restore mon_04860ac3f5114c62"),
+            "{hint}"
+        );
+        assert!(hint.contains("--status deleted"), "{hint}");
+        // Any other 404 keeps the server's fix, and an id that isn't plain
+        // is never printed into a command.
+        for other in [
+            "Monitor mon_1 not found.",
+            "Monitor mon_1;rm is deleted; restore it with POST /v2/monitors/mon_1;rm/restore until 2027-01-09T11:33:49Z.",
+            // The restore path names another monitor.
+            "Monitor mon_a is deleted; restore it with POST /v2/monitors/mon_b/restore until 2027-01-09T11:33:49Z.",
+            // Not a monitor id: would read as a flag.
+            "Monitor --help is deleted; restore it with POST /v2/monitors/--help/restore until 2027-01-09T11:33:49Z.",
+            "Monitor mon_ is deleted; restore it with POST /v2/monitors/mon_/restore until 2027-01-09T11:33:49Z.",
+            // No deadline.
+            "Monitor mon_1 is deleted; restore it with POST /v2/monitors/mon_1/restore until .",
+        ] {
+            assert!(
+                deleted(other)
+                    .hint(true)
+                    .unwrap()
+                    .starts_with("Nothing was found"),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_hint_replaces_the_server_fix_but_not_the_deleted_monitor_hint() {
+        let not_found = |message: &str| ApiError {
+            error: "Not found".into(),
+            status: 404,
+            code: Some("not_found".into()),
+            message: Some(message.into()),
+            command_hint: Some("Run `keenable monitors list`.".into()),
+            ..Default::default()
+        };
+        let e =
+            not_found("No monitor mon_1 in this organization; list yours with GET /v2/monitors.");
+        assert_eq!(
+            e.hint(true).as_deref(),
+            Some("Run `keenable monitors list`.")
+        );
+        let deleted = not_found(
+            "Monitor mon_1 is deleted; restore it with POST /v2/monitors/mon_1/restore until 2027-01-09T11:33:49Z.",
+        );
+        assert!(
+            deleted
+                .hint(true)
+                .unwrap()
+                .contains("keenable monitors restore mon_1"),
+            "deleted hint first"
+        );
+        // An auth error keeps the login hint.
+        let auth = ApiError {
+            status: 401,
+            command_hint: Some("Run `keenable monitors list`.".into()),
+            ..Default::default()
+        };
+        assert_eq!(auth.hint(true).as_deref(), Some(LOGIN_HINT));
+    }
 
     #[test]
     fn cause_joins_the_chain_below_the_message() {
@@ -1468,6 +1606,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_body_without_an_error_names_the_status() {
+        use reqwest::StatusCode;
+        assert_eq!(
+            request_failed(StatusCode::INTERNAL_SERVER_ERROR),
+            "Request failed (HTTP 500 Internal Server Error)"
+        );
+        assert_eq!(
+            request_failed(StatusCode::from_u16(599).unwrap()),
+            "Request failed (HTTP 599)"
+        );
+    }
+
+    #[test]
     fn machine_value_appends_hint_then_billing_url() {
         let mut e = err(402, "Insufficient credits");
         e.error_type = Some("billing_error".into());
@@ -1489,7 +1640,8 @@ pub(crate) mod tests {
                 "docs_url",
                 "request_id",
                 "hint",
-                "billing_url"
+                "billing_url",
+                "status"
             ]
         );
         assert_eq!(v["billing_url"], CONSOLE_URL);
@@ -1509,16 +1661,25 @@ pub(crate) mod tests {
                 "rate_limit_reset",
                 "request_id",
                 "hint",
-                "billing_url"
+                "billing_url",
+                "status"
             ]
         );
         // Keyed: the same object minus billing_url.
         let v = e.to_machine_value(true);
         assert!(v.get("billing_url").is_none(), "{v}");
         assert!(v.get("hint").is_some(), "{v}");
-        // No hint and no billing_url: just to_yaml_value.
+        // No hint and no billing_url: to_yaml_value plus the status.
         let e = err(500, "boom");
-        assert_eq!(e.to_machine_value(false), e.to_yaml_value());
+        let mut expected = e.to_yaml_value();
+        expected["status"] = 500.into();
+        assert_eq!(e.to_machine_value(false), expected);
+        // No status without an HTTP answer.
+        let transport = ApiError {
+            transport: true,
+            ..Default::default()
+        };
+        assert!(transport.to_machine_value(false).get("status").is_none());
     }
 
     #[test]

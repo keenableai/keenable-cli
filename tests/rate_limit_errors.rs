@@ -157,7 +157,8 @@ async fn keyless_429_has_a_readable_wait_and_billing_url() {
             "retry_after",
             "request_id",
             "hint",
-            "billing_url"
+            "billing_url",
+            "status"
         ]
     );
     assert_eq!(yaml["retry_after"], 622);
@@ -207,7 +208,7 @@ async fn keyed_429_has_no_billing_url() {
         "Rate limit reached for your API key. Retry after 1h 2m (3720s), or run `keenable login` to switch accounts."
     );
     assert!(yaml.get("billing_url").is_none(), "{yaml}");
-    assert_eq!(keys(&yaml).last().map(String::as_str), Some("hint"));
+    assert_eq!(keys(&yaml).last().map(String::as_str), Some("status"));
     assert_eq!(
         text(&out.stderr),
         "error: Rate limit exceeded: Too many requests. Retry after 1h 2m (3720s)\n"
@@ -251,7 +252,8 @@ async fn out_of_credits_points_at_where_to_add_them() {
             "docs_url",
             "request_id",
             "hint",
-            "billing_url"
+            "billing_url",
+            "status"
         ]
     );
     assert_eq!(yaml["billing_url"], CONSOLE_URL);

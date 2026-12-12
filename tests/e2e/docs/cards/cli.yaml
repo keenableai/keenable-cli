@@ -51,7 +51,7 @@ run:
     skip: null
   - block: "Agent skills: keenable setup / setup skills / --dry-run / --remove"
     lang: bash
-    expect: "setup skills --dry-run exits 0 and lists the five skills per agent folder; with --yes installs them; --remove deletes them."
+    expect: "setup skills --dry-run exits 0 and lists the bundled skills per agent folder; with --yes installs them; --remove deletes them."
     skip: null
   - block: "Check your setup: keenable doctor / keenable doctor --json"
     lang: bash

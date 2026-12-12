@@ -175,6 +175,8 @@ keenable search "query" --moderation strict                # Remove unsafe resul
 KEENABLE_API_KEY="$KEY" keenable search "query"            # Use a specific API key (or --api-key)
 ```
 
+`--objective`: Strongly encouraged: always fill this in. Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters. It is sent to Keenable, so keep personal and confidential details out of it. The API ranks results by the query and the objective together.
+
 Works without login (free tier). Log in for higher rate limits.
 
 A query of `-` reads the query from stdin: all of it, trimmed,
@@ -284,45 +286,30 @@ When content is cut at the character cap, it ends with the API's truncation note
 
 ### Monitors
 
-A monitor is a standing search: each newly crawled page that is news about its topic is a result. Results are delivered live (as soon as found) or on a schedule (`--interval 6h`, or `--cron` with `--timezone`), to your webhook or read with `deliveries`. Only a delivery with results is paid. Monitors need an API key (`keenable login`). See [Monitors](https://docs.keenable.ai/products/monitors).
+A monitor is a standing search: each newly crawled page that is news about its topic is a result. Results go to your webhook or are read with `deliveries`. `--live` makes a Live Monitor: each result is delivered as soon as it is found. Without a schedule flag a delivery comes every 10 minutes, and `--interval 6h` or `--cron` with `--timezone` set a schedule of your own. Only a delivery with results is paid. Monitors need an API key (`keenable login`). See [Monitors](https://docs.keenable.ai/products/monitors).
 
 ```sh
+keenable monitors create "OpenSSL CVEs" --live      # Live Monitor: each result as soon as found
 keenable monitors create "Semiconductor plant openings" --min-importance notable --max-results 5 --idempotency-key plants
 keenable monitors create "Series A rounds in robotics" --objective 'Only rounds over $10M' --exclude-domain example.com
-keenable monitors create "CVE in OpenSSL" --webhook https://example.com/hook --webhook-header "Authorization: Bearer $TOKEN"
+keenable monitors create "CVE in OpenSSL" --live --webhook https://example.com/hook --webhook-header "Authorization: Bearer $TOKEN"
 keenable monitors list --status active
-keenable monitors deliveries mon_123 --after 42 --json
+keenable monitors list --status active --cursor CURSOR   # the next page, while has_more is true
+keenable monitors deliveries mon_123 --after dlv_42 --json
+keenable monitors delivery-page mon_123 dlv_42 --cursor CURSOR --json   # more results of one delivery
 keenable monitors update mon_123 --cron "0 9 * * 1-5" --timezone Europe/Paris
-keenable monitors update mon_123 --max-results unlimited --no-schedule
+keenable monitors update mon_123 --max-results 5 --snippet-max-length 300 --live
 keenable monitors trigger mon_123
 keenable monitors delete mon_123        # asks first; restorable for 30 days
+keenable monitors list --status deleted # deleted ones, with deleted_at and restorable_until
 keenable monitors restore mon_123
 ```
 
-Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule` (`--no-schedule` sends `null`: live); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10). `update` sends only the flags given, with the query required for any nested search update. Omitted search settings keep their values. Use `--webhook` with `--event`, `--webhook-header` or `--webhook-header-env`.
+Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domain` and `--moderation` are `search`; `--interval` / `--cron` + `--timezone` are `schedule`, and `--live` sends `"schedule": "live"` (`--no-schedule` still works on `update` as a deprecated name for `--live`); `--webhook`, `--event` and `--webhook-header` are `webhook` (`--no-webhook` sends `null`); `--max-results unlimited` sends `null` (no limit; the server default is 10); `--snippet-max-length` (180 to 10000) caps each result's snippet, and `default` sends `null` for the server's own length; `--min-importance` is `regular`, `notable` or `major`. Delivery ids are strings such as `dlv_42`: pass the last one you read as `--after`. A deleted monitor shows `status: deleted`, `deleted_at` and `restorable_until`; `list --status deleted` lists them. With `-p`, `list` prints the command for the next page when `has_more` is true (or, when a key, API URL or `KEENABLE_HOME` override is in effect or a filter needs quoting, the `--cursor=<next_cursor>` to put in place of the current one). A monitor command's `not_found` (404) error hints `keenable monitors list` and `keenable monitors restore <ID>` rather than the REST route. `update` sends only the flags given. Omitted search settings keep their values. Use `--webhook` with `--event`, `--webhook-header` or `--webhook-header-env`.
 
-Use `keenable monitors-v1` for existing v1 monitors and page watches.
+`create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. `delete` asks first, naming the monitor. Without a terminal it refuses with exit code 1 and `code: confirmation_required` unless `--yes` is on the command line; `KEENABLE_YES` does not apply to it. Agents should confirm with the user before passing `--yes`.
 
-### Legacy v1 commands
-
-A monitor watches the web for news about a topic: every newly crawled page that is news about it is kept as a result of that monitor, and sent to your webhook or returned in scheduled runs. Monitors need an API key (`keenable login`); they are free for now, with up to 100 active monitors per organization. See [Monitors](https://docs.keenable.ai/products/monitors).
-
-```bash
-keenable monitors-v1 create "new open-weights LLM releases" --every 1d     # Daily runs
-keenable monitors-v1 create "Series A rounds in robotics" --cron "0 9 * * 1-5" --timezone Europe/Paris
-keenable monitors-v1 create "CVE in OpenSSL" --webhook https://example.com/hook   # Each result to a webhook as it is found
-keenable monitors-v1 list -p                                               # Your organization's monitors
-keenable monitors-v1 list --json                                           # The same as compact JSON
-keenable monitors-v1 list --fields id,name,status                          # Only these keys of each monitor
-keenable monitors-v1 results mon_123 --min-importance 4 -p                 # The important results it found
-keenable monitors-v1 update mon_123 --every 6h                             # Change only what you pass
-keenable monitors-v1 trigger mon_123                                       # Run now
-keenable monitors-v1 runs mon_123 --limit 1                                # The latest run
-keenable monitors-v1 pause mon_123                                         # Stop it for a while (resume to restart)
-keenable monitors-v1 delete mon_123 --yes                                  # Delete it and its results
-```
-
-`create` prints `webhook.secret` (`whsec_...`) once when you pass `--webhook`: store it to check signatures. By default a webhook gets the lifecycle and run events plus `monitor.result.found` and `monitor.result.changed`, and `monitor.page.changed` once a page is attached; `--event` sends only the events you list. `--idempotency-key` makes a retried create return the same monitor. Output is YAML by default, compact JSON with `--json` and readable with `-p`; errors and exit codes are the same as for search and fetch. `delete` asks first, naming the monitor. Without a terminal it refuses with exit code 1 and `code: confirmation_required` unless `--yes` is on the command line; `KEENABLE_YES` does not apply to it, since the delete can't be undone. Agents should confirm with the user before passing `--yes`.
+v1 monitors have no CLI command since 0.13.1. Existing ones stay reachable with direct HTTP calls to `https://api.keenable.ai/v1/monitors` (with your `X-API-Key`) until that API is retired; responses carry `Deprecation` and `Sunset` headers with the date.
 
 ### Errors and exit codes in scripts
 
@@ -337,7 +324,14 @@ A wait of a minute or more also reads as minutes and hours
 `429` (`error: Rate limit exceeded: … Retry after 10m 22s (622s)`). Out of
 credits (exit 5) and a keyless rate limit add `billing_url`
 (https://keenable.ai/console, or the link the API sent) after `hint`; `-p`
-shows it as `Add credits: …` when credits are out. The exit code
+shows it as `Add credits: …` when credits are out. An error the API
+answered ends with `status`, the HTTP status code; for the one failed page of a
+single-URL fetch it is that page's status. A network error has none. A
+`Failed to parse response` keeps the status when the body was not JSON (such as
+`200` for an HTML page), and has none when a fetch answer was JSON without
+usable `results`. When a non-2xx
+answer names no error (a proxy's or gateway's page), `error` names the status:
+`Request failed (HTTP 502 Bad Gateway)`. The exit code
 says what failed, so a script does not need to parse the output:
 
 | Code | Meaning |
@@ -477,6 +471,7 @@ The [`skills/`](skills/) folder holds [Agent Skills](https://agentskills.io) tha
 | `keenable-fetch` | Page reading (`keenable fetch`): a URL the user gives or a search result, as markdown, with `--prompt`, live reads and several URLs per call |
 | `keenable-research` | Multi-source research with a cited report: splits the question, searches in parallel, reads and cross-checks sources |
 | `keenable-docs-lookup` | Reads current official docs, changelogs and release notes before writing code against a library or API |
+| `keenable-monitors` | Creates standing searches, reads each delivery and manages schedules |
 
 Install them with the CLI. The skills are built into the binary, so the installed skills always match the installed CLI:
 

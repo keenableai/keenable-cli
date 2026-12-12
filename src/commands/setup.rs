@@ -45,6 +45,7 @@ pub const SKILL_FILES: &[SkillFile] = &[
     skill_file!("keenable/rules/security.md"),
     skill_file!("keenable/references/errors.md"),
     skill_file!("keenable-search/SKILL.md"),
+    skill_file!("keenable-monitors/SKILL.md"),
     skill_file!("keenable-fetch/SKILL.md"),
     skill_file!("keenable-research/SKILL.md"),
     skill_file!("keenable-research/references/report-format.md"),
@@ -1455,13 +1456,57 @@ mod tests {
         }
     }
 
+    /// The lines of `text` outside fenced code blocks, per CommonMark: a fence is 3+ backticks
+    /// or tildes after at most 3 spaces; only the same character, at least as many, closes it.
+    fn outside_fences(text: &str) -> String {
+        fn fence(line: &str) -> Option<(char, usize, &str)> {
+            let trimmed = line.trim_start_matches(' ');
+            if line.len() - trimmed.len() > 3 {
+                return None;
+            }
+            let c = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+            let n = trimmed.chars().take_while(|x| *x == c).count();
+            (n >= 3).then(|| (c, n, &trimmed[n..]))
+        }
+        let mut open: Option<(char, usize)> = None;
+        let mut out = Vec::new();
+        for line in text.lines() {
+            match (open, fence(line)) {
+                (None, Some((c, n, info))) if !(c == '`' && info.contains('`')) => {
+                    open = Some((c, n));
+                }
+                (Some((c, n)), Some((c2, n2, rest)))
+                    if c2 == c && n2 >= n && rest.trim().is_empty() =>
+                {
+                    open = None;
+                }
+                (None, _) => out.push(line),
+                (Some(_), _) => {}
+            }
+        }
+        out.join("\n")
+    }
+
+    #[test]
+    fn outside_fences_follows_commonmark_closing_rules() {
+        let text = "a [x](one)\n````text\n```\n[x](inner)\n```\n````\nb [x](two)\n~~~\n```\n[x](tilde)\n~~~~\nc [x](three)";
+        assert_eq!(outside_fences(text), "a [x](one)\nb [x](two)\nc [x](three)");
+        // A fence left open hides the rest of the file, as CommonMark renders it.
+        assert_eq!(outside_fences("p\n```\n[x](y)"), "p");
+        // Four spaces of indent is not a fence; a closing fence takes no info string.
+        assert_eq!(outside_fences("    ```\nq"), "    ```\nq");
+        assert_eq!(outside_fences("```\n``` text\n```\nr"), "r");
+    }
+
     #[test]
     fn relative_links_point_at_files_of_the_same_skill() {
         for file in SKILL_FILES {
             let skill = file.path.split('/').next().unwrap();
             let base = Path::new(file.path).parent().unwrap();
-            for (i, _) in file.content.match_indices("](") {
-                let rest = &file.content[i + 2..];
+            // Fenced blocks hold examples and templates, such as `[Title](url)`, not links.
+            let prose = outside_fences(file.content);
+            for (i, _) in prose.match_indices("](") {
+                let rest = &prose[i + 2..];
                 let target = &rest[..rest.find(')').unwrap()];
                 if target.starts_with("http") || target.starts_with('#') {
                     continue;
@@ -1547,7 +1592,7 @@ mod tests {
         if has {
             words.push(cur);
         }
-        // Drop `> file` redirections and a trailing `&`.
+        // Drop `> file` redirections, `2>&1` and a trailing `&`.
         let mut out = Vec::new();
         let mut skip = false;
         for w in words {
@@ -1555,7 +1600,7 @@ mod tests {
                 skip = false;
             } else if w == ">" || w == ">>" || w == "2>" {
                 skip = true;
-            } else if w != "&" {
+            } else if w != "&" && w != "2>&1" {
                 out.push(w);
             }
         }
@@ -1569,12 +1614,72 @@ mod tests {
             ["keenable", "search", "a \"b\" c", "--fields", "title,url"]
         );
         assert_eq!(
+            shell_words(r#"keenable monitors get mon_1 > "$OUT" 2>&1"#),
+            ["keenable", "monitors", "get", "mon_1"]
+        );
+        assert_eq!(
             shell_words("keenable fetch -  # comment"),
             ["keenable", "fetch", "-"]
         );
         assert_eq!(
             shell_words("keenable search 'x y'"),
             ["keenable", "search", "x y"]
+        );
+    }
+
+    /// Split a shell line at ` | `, ` & ` and `; ` that are outside quotes, so
+    /// `--jq '.a | .b' --objective "..."` stays one command.
+    fn split_unquoted(line: &str) -> Vec<String> {
+        let mut parts = Vec::new();
+        let mut cur = String::new();
+        let mut quote: Option<char> = None;
+        let mut rest = line;
+        while let Some(c) = rest.chars().next() {
+            if quote.is_none()
+                && let Some(sep) = [" | ", " & ", "; "]
+                    .into_iter()
+                    .find(|s| rest.starts_with(s))
+            {
+                parts.push(std::mem::take(&mut cur));
+                rest = &rest[sep.len()..];
+                continue;
+            }
+            // A backslash escapes the next character, except inside single quotes.
+            if c == '\\' && quote != Some('\'') {
+                cur.push(c);
+                rest = &rest[1..];
+                if let Some(next) = rest.chars().next() {
+                    cur.push(next);
+                    rest = &rest[next.len_utf8()..];
+                }
+                continue;
+            }
+            match quote {
+                Some(q) if c == q => quote = None,
+                None if c == '"' || c == '\'' => quote = Some(c),
+                _ => {}
+            }
+            cur.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+        parts.push(cur);
+        parts
+    }
+
+    #[test]
+    fn split_unquoted_keeps_quoted_pipes_and_splits_real_ones() {
+        assert_eq!(
+            split_unquoted(r#"keenable search q --jq '.a | .b' --objective "x; y" | head"#),
+            [
+                r#"keenable search q --jq '.a | .b' --objective "x; y""#,
+                "head"
+            ]
+        );
+        assert_eq!(split_unquoted("a & b; c"), ["a", "b", "c"]);
+        // An escaped quote does not open or close a quote.
+        assert_eq!(
+            split_unquoted(r#"keenable search "a \" | b" --objective "x" | head"#),
+            [r#"keenable search "a \" | b" --objective "x""#, "head"]
         );
     }
 
@@ -1595,28 +1700,84 @@ mod tests {
                 if !in_bash {
                     continue;
                 }
-                for segment in trimmed
-                    .split(" | ")
-                    .flat_map(|p| p.split(" & "))
-                    .flat_map(|p| p.split("; "))
-                {
+                for segment in split_unquoted(trimmed) {
+                    let segment = segment.as_str();
                     let words = shell_words(segment);
                     if words.first().map(String::as_str) != Some("keenable") {
                         continue;
                     }
                     checked += 1;
-                    if let Err(e) = <crate::Cli as clap::Parser>::try_parse_from(&words) {
-                        use clap::error::ErrorKind;
-                        assert!(
-                            matches!(e.kind(), ErrorKind::DisplayVersion | ErrorKind::DisplayHelp),
-                            "{}: `{segment}` does not parse:\n{e}",
-                            file.path
-                        );
+                    match <crate::Cli as clap::Parser>::try_parse_from(&words) {
+                        Ok(cli) => {
+                            // Agents copy the examples they read: every search
+                            // passes an objective.
+                            if let crate::Commands::Search(search) = cli.command {
+                                assert!(
+                                    search
+                                        .objective
+                                        .as_deref()
+                                        .is_some_and(|o| !o.trim().is_empty()),
+                                    "{}: `{segment}` is a search without an --objective",
+                                    file.path
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            use clap::error::ErrorKind;
+                            assert!(
+                                matches!(
+                                    e.kind(),
+                                    ErrorKind::DisplayVersion | ErrorKind::DisplayHelp
+                                ),
+                                "{}: `{segment}` does not parse:\n{e}",
+                                file.path
+                            );
+                        }
                     }
                 }
             }
         }
         assert!(checked > 20, "only {checked} commands found");
+    }
+
+    /// The text agents read about `--objective` is the standard description
+    /// of the `objective` argument of the Keenable search tool, copied
+    /// unchanged from keenable-sdk (`TOOL_FILTERS` in rust/src/tools.rs). Do
+    /// not reword it here: change it there first.
+    const OBJECTIVE_DESCRIPTION: &str = "Strongly encouraged: always fill this in. Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters.";
+
+    fn flat(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn objective_guidance_is_the_standard_description() {
+        let want = flat(OBJECTIVE_DESCRIPTION);
+        for path in [
+            "keenable/SKILL.md",
+            "keenable-search/SKILL.md",
+            "keenable-research/SKILL.md",
+        ] {
+            let file = SKILL_FILES
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("no skill file {path}"));
+            assert!(
+                flat(file.content).contains(&want),
+                "{path} lacks the objective description"
+            );
+        }
+        let readme = include_str!("../../README.md");
+        assert!(flat(readme).contains(&want), "README lacks it");
+
+        // The rendered `search --help`; clap drops the final period of a doc comment.
+        let mut cmd = <crate::Cli as clap::CommandFactory>::command();
+        let search = cmd.find_subcommand_mut("search").expect("search command");
+        let help = flat(&search.render_long_help().to_string());
+        assert!(
+            help.contains(want.trim_end_matches('.')),
+            "--objective help lacks it: {help}"
+        );
     }
 
     #[test]

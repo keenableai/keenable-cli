@@ -200,7 +200,7 @@ async fn monitors_with_env(
     envs: &[(&str, &str)],
 ) -> (Output, String, String) {
     let home = Home::new("run");
-    let mut all = vec!["monitors-v1"];
+    let mut all = vec!["monitors"];
     all.extend_from_slice(args);
     all.extend_from_slice(&["--api-key", "keen_test"]);
     let out = keenable(&home.0, &stub.base, &all, envs).await;
@@ -212,282 +212,15 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn monitor() -> Value {
-    json!({
-        "id": "mon_1",
-        "name": "LLM releases",
-        "status": "active",
-        "search": {
-            "query": "new open-weights LLM releases",
-            "max_results": 5,
-            "content": {"text": true},
-            "include_domains": ["huggingface.co", "arxiv.org"]
-        },
-        "schedule": {"type": "cron", "value": "0 9 * * 1-5", "timezone": "Europe/Paris"},
-        "next_run_at": "2026-12-01T08:00:00Z",
-        "webhook": {
-            "url": "https://example.com/hook",
-            "events": ["monitor.result.found"],
-            "secret": "whsec_123"
-        },
-        "metadata": {"team": "research"}
-    })
-}
-
-fn result(title: &str) -> Value {
-    json!({
-        "title": title,
-        "url": "https://example.com/a",
-        "summary": "A model came out.",
-        "importance": 4,
-        "published_at": "2026-11-27",
-        "same_story": 2
-    })
-}
-
-#[tokio::test]
-async fn create_sends_the_body_key_and_idempotency_key() {
-    let stub = Stub::start(Routes::from([("POST /v1/monitors", (201, monitor()))])).await;
-    let (out, stdout, stderr) = monitors(
-        &stub,
-        &[
-            "create",
-            "new open-weights LLM releases",
-            "--every",
-            "1d",
-            "--metadata",
-            "team=research",
-            "--idempotency-key",
-            " run-42 ",
-        ],
-    )
-    .await;
-    assert!(out.status.success(), "{stderr}");
-    assert!(stdout.contains("id: mon_1"), "{stdout}");
-
-    let seen = stub.seen();
-    assert_eq!(seen.len(), 1, "{seen:?}");
-    assert_eq!(seen[0].method, "POST");
-    assert_eq!(seen[0].target, "/v1/monitors");
-    assert_eq!(seen[0].headers["x-api-key"], "keen_test");
-    assert_eq!(seen[0].headers["idempotency-key"], "run-42");
-    assert_eq!(
-        seen[0].body,
-        Some(json!({
-            "search": {"query": "new open-weights LLM releases"},
-            "schedule": {"type": "interval", "value": "1d"},
-            "metadata": {"team": "research"}
-        }))
-    );
-}
-
-#[tokio::test]
-async fn create_pretty_shows_the_monitor_and_the_one_time_secret() {
-    let stub = Stub::start(Routes::from([("POST /v1/monitors", (201, monitor()))])).await;
-    let (out, stdout, stderr) = monitors(&stub, &["create", "q", "-p"]).await;
-    assert!(out.status.success(), "{stderr}");
-    for line in [
-        "LLM releases",
-        "Query: new open-weights LLM releases",
-        "Schedule: cron 0 9 * * 1-5 (Europe/Paris)",
-        "Next run: 2026-12-01T08:00:00Z",
-        "Options: max 5 results a run, with page text",
-        "Only sites: huggingface.co, arxiv.org",
-        "Webhook: https://example.com/hook",
-        "Events: monitor.result.found",
-        "Metadata: team=research",
-    ] {
-        assert!(stdout.contains(line), "missing {line:?} in:\n{stdout}");
-    }
-    // The one-time secret goes to stderr only, so `-p > file` never keeps it.
-    assert!(stderr.contains("Webhook secret: whsec_123"), "{stderr}");
-    assert!(!stdout.contains("whsec_123"), "{stdout}");
-}
-
-#[tokio::test]
-async fn create_with_jq_or_fields_honors_them_and_shows_the_secret_on_stderr() {
-    let stub = Stub::start(Routes::from([("POST /v1/monitors", (201, monitor()))])).await;
-    let (out, stdout, stderr) = monitors(&stub, &["create", "q", "--jq", ".id"]).await;
-    assert!(out.status.success(), "{stderr}");
-    assert_eq!(stdout, "mon_1\n");
-    assert!(stderr.contains("webhook secret: whsec_123"), "{stderr}");
-    let (out, stdout, stderr) = monitors(&stub, &["create", "q", "--fields", "id"]).await;
-    assert!(out.status.success(), "{stderr}");
-    assert_eq!(stdout, "{\"id\":\"mon_1\"}\n");
-    assert!(stderr.contains("webhook secret: whsec_123"), "{stderr}");
-    // Plain JSON and YAML print the secret on stdout as sent, nothing more.
-    let (_, stdout, stderr) = monitors(&stub, &["create", "q", "--json"]).await;
-    assert!(stdout.contains("whsec_123"), "{stdout}");
-    assert!(!stderr.contains("whsec_123"), "{stderr}");
-}
-
-#[tokio::test]
-async fn list_pretty_pages_and_explains_an_empty_list() {
-    let page = json!({"data": [monitor()], "has_more": true, "next_cursor": "cur_2"});
-    let stub = Stub::start(Routes::from([("GET /v1/monitors", (200, page))])).await;
-    let (out, stdout, stderr) =
-        monitors(&stub, &["list", "--status", "active", "--limit", "1", "-p"]).await;
-    assert!(out.status.success(), "{stderr}");
-    assert!(stdout.contains("LLM releases"), "{stdout}");
-    assert!(stderr.contains("More: add --cursor cur_2"), "{stderr}");
-    assert_eq!(stub.seen()[0].target, "/v1/monitors?status=active&limit=1");
-
-    let empty = json!({"data": [], "has_more": false});
-    let stub = Stub::start(Routes::from([("GET /v1/monitors", (200, empty))])).await;
-    let (_, _, stderr) = monitors(&stub, &["list", "-p"]).await;
-    assert!(stderr.contains("No monitors yet"), "{stderr}");
-    assert!(!stderr.contains("More:"), "{stderr}");
-}
-
-#[tokio::test]
-async fn results_pretty_shows_facts_and_an_empty_hint() {
-    let page = json!({"data": [result("Model X released")], "has_more": false});
-    let stub = Stub::start(Routes::from([(
-        "GET /v1/monitors/mon_1/results",
-        (200, page),
-    )]))
-    .await;
-    let (out, stdout, stderr) =
-        monitors(&stub, &["results", "mon_1", "--min-importance", "4", "-p"]).await;
-    assert!(out.status.success(), "{stderr}");
-    for line in [
-        "Model X released",
-        "https://example.com/a",
-        "A model came out.",
-        // one_line collapses the two-space separators.
-        "importance 4/5 published 2026-11-27 2 more on the same story",
-    ] {
-        assert!(stdout.contains(line), "missing {line:?} in:\n{stdout}");
-    }
-    assert_eq!(
-        stub.seen()[0].target,
-        "/v1/monitors/mon_1/results?min_importance=4"
-    );
-
-    let empty = json!({"data": []});
-    let stub = Stub::start(Routes::from([(
-        "GET /v1/monitors/mon_1/results",
-        (200, empty),
-    )]))
-    .await;
-    let (_, _, stderr) = monitors(&stub, &["results", "mon_1", "-p"]).await;
-    assert!(stderr.contains("No results yet"), "{stderr}");
-}
-
-#[tokio::test]
-async fn runs_run_and_trigger_pretty() {
-    let failed = json!({
-        "id": "run_2",
-        "status": "failed",
-        "created_at": "2026-11-28T09:00:00Z",
-        "error": {"message": "search timed out"}
-    });
-    let done = json!({
-        "id": "run_1",
-        "status": "succeeded",
-        "created_at": "2026-11-27T09:00:00Z",
-        "results": [result("Model Y")]
-    });
-    let stub = Stub::start(Routes::from([
-        (
-            "GET /v1/monitors/mon_1/runs",
-            (200, json!({"data": [failed], "has_more": false})),
-        ),
-        ("GET /v1/monitors/mon_1/runs/run_1", (200, done.clone())),
-        ("POST /v1/monitors/mon_1/trigger", (202, done)),
-    ]))
-    .await;
-
-    let (_, stdout, _) = monitors(&stub, &["runs", "mon_1", "-p"]).await;
-    assert!(stdout.contains("run_2  failed"), "{stdout}");
-    assert!(stdout.contains("search timed out"), "{stdout}");
-
-    let (_, stdout, _) = monitors(&stub, &["run", "mon_1", "run_1", "-p"]).await;
-    assert!(stdout.contains("run_1  succeeded"), "{stdout}");
-    assert!(stdout.contains("1 results"), "{stdout}");
-    assert!(stdout.contains("Model Y"), "{stdout}");
-
-    let (out, _, stderr) = monitors(&stub, &["trigger", "mon_1"]).await;
-    assert!(out.status.success(), "{stderr}");
-    let trigger = &stub.seen()[2];
-    assert_eq!(trigger.method, "POST");
-    assert_eq!(trigger.body, Some(json!({})));
-}
-
-#[tokio::test]
-async fn deliveries_and_stats_pretty() {
-    let deliveries = json!({"data": [
-        {"type": "monitor.result.found", "delivered_at": "2026-11-28T09:00:01Z",
-         "created_at": "2026-11-28T09:00:00Z", "attempts": 1},
-        {"type": "monitor.run.failed", "delivered_at": null,
-         "created_at": "2026-11-28T10:00:00Z", "attempts": 3, "last_error": "HTTP 500"}
-    ]});
-    let stub = Stub::start(Routes::from([
-        ("GET /v1/monitors/mon_1/deliveries", (200, deliveries)),
-        (
-            "GET /v1/monitors/stats",
-            (200, json!({"active": 2, "paused": 1})),
-        ),
-    ]))
-    .await;
-
-    let (_, stdout, _) = monitors(&stub, &["deliveries", "mon_1", "-p"]).await;
-    assert!(
-        stdout.contains("monitor.result.found  delivered"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("monitor.run.failed  pending"), "{stdout}");
-    assert!(stdout.contains("attempts 3"), "{stdout}");
-    assert!(stdout.contains("HTTP 500"), "{stdout}");
-
-    let (_, stdout, _) = monitors(&stub, &["stats", "-p"]).await;
-    assert!(stdout.contains("active: 2"), "{stdout}");
-    assert!(stdout.contains("paused: 1"), "{stdout}");
-}
-
-#[tokio::test]
-async fn pause_resume_update_and_get_send_one_path_segment() {
-    let stub = Stub::start(Routes::from([
-        ("PATCH /v1/monitors/mon%2F1", (200, monitor())),
-        ("GET /v1/monitors/mon%2F1", (200, monitor())),
-    ]))
-    .await;
-    for (args, method, body) in [
-        (
-            vec!["pause", "mon/1"],
-            "PATCH",
-            Some(json!({"status": "paused"})),
-        ),
-        (
-            vec!["resume", "mon/1"],
-            "PATCH",
-            Some(json!({"status": "active"})),
-        ),
-        (
-            vec!["update", "mon/1", "--no-schedule", "--no-webhook"],
-            "PATCH",
-            Some(json!({"schedule": null, "webhook": null})),
-        ),
-        (vec!["get", "mon/1"], "GET", None),
-    ] {
-        let (out, _, stderr) = monitors(&stub, &args).await;
-        assert!(out.status.success(), "{args:?}: {stderr}");
-        let last = stub.seen().pop().unwrap();
-        assert_eq!(last.method, method, "{args:?}");
-        assert_eq!(last.target, "/v1/monitors/mon%2F1", "{args:?}");
-        assert_eq!(last.body, body, "{args:?}");
-    }
-}
-
 #[tokio::test]
 async fn delete_without_a_terminal_refuses_and_deletes_nothing() {
     let stub = Stub::start(Routes::from([
         (
-            "GET /v1/monitors/mon_1",
+            "GET /v2/monitors/mon_1",
             (200, json!({"id": "mon_1", "name": "EU AI Act enforcement"})),
         ),
         (
-            "DELETE /v1/monitors/mon_1",
+            "DELETE /v2/monitors/mon_1",
             (200, json!({"id": "mon_1", "deleted": true})),
         ),
     ]))
@@ -503,7 +236,11 @@ async fn delete_without_a_terminal_refuses_and_deletes_nothing() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("Confirm with the user, then rerun with --yes"),
+        stdout.contains("It can be restored for 30 days"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Confirm with the user before passing --yes"),
         "{stdout}"
     );
     assert!(!stdout.contains("KEENABLE_YES"), "{stdout}");
@@ -532,10 +269,7 @@ async fn delete_refusal_names_the_id_when_the_monitor_cannot_be_read() {
     let v: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(v["code"], "confirmation_required");
     assert!(
-        v["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("Deleting mon_9 removes"),
+        v["message"].as_str().unwrap().starts_with("Delete mon_9?"),
         "{v}"
     );
     assert!(stub.seen().iter().all(|r| r.method == "GET"));
@@ -544,7 +278,7 @@ async fn delete_refusal_names_the_id_when_the_monitor_cannot_be_read() {
 #[tokio::test]
 async fn keenable_yes_does_not_approve_a_delete() {
     let stub = Stub::start(Routes::from([(
-        "DELETE /v1/monitors/mon_1",
+        "DELETE /v2/monitors/mon_1",
         (200, json!({"id": "mon_1", "deleted": true})),
     )]))
     .await;
@@ -567,7 +301,7 @@ async fn keenable_yes_does_not_approve_a_delete() {
 async fn without_a_key_nothing_is_sent() {
     let stub = Stub::start(Routes::new()).await;
     let home = Home::new("no-key");
-    let out = keenable(&home.0, &stub.base, &["monitors-v1", "list"], &[]).await;
+    let out = keenable(&home.0, &stub.base, &["monitors", "list"], &[]).await;
     assert_eq!(out.status.code(), Some(3));
     let stdout = text(&out.stdout);
     assert!(stdout.contains("authentication_error"), "{stdout}");
@@ -584,15 +318,50 @@ async fn api_errors_exit_with_their_code_and_print_yaml() {
     assert!(stderr.starts_with("error: "), "{stderr}");
 }
 
+/// A v2 monitor whose answer carries the one-time webhook secret.
+fn monitor_with_secret() -> Value {
+    json!({
+        "id": "mon_1",
+        "name": "LLM releases",
+        "status": "active",
+        "search": {"query": "new open-weights LLM releases"},
+        "webhook": {"url": "https://example.com/hook", "secret": "whsec_123"}
+    })
+}
+
+#[tokio::test]
+async fn create_with_jq_or_fields_honors_them_and_shows_the_secret_on_stderr() {
+    let stub = Stub::start(Routes::from([(
+        "POST /v2/monitors",
+        (201, monitor_with_secret()),
+    )]))
+    .await;
+    let (out, stdout, stderr) = monitors(&stub, &["create", "q", "--jq", ".id"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stdout, "mon_1\n");
+    assert!(stderr.contains("webhook secret: whsec_123"), "{stderr}");
+    let (out, stdout, stderr) = monitors(&stub, &["create", "q", "--fields", "id"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stdout, "{\"id\":\"mon_1\"}\n");
+    assert!(stderr.contains("webhook secret: whsec_123"), "{stderr}");
+    // -p prints it on stderr too, so a discarded stdout never loses it.
+    let (out, _, stderr) = monitors(&stub, &["create", "q", "-p"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("Webhook secret: whsec_123"), "{stderr}");
+    // Plain JSON and YAML print the secret on stdout as sent, nothing more.
+    let (_, stdout, stderr) = monitors(&stub, &["create", "q", "--json"]).await;
+    assert!(stdout.contains("whsec_123"), "{stdout}");
+    assert!(!stderr.contains("whsec_123"), "{stderr}");
+}
+
 #[tokio::test]
 async fn pretty_output_drops_terminal_control_characters() {
-    let mut m = monitor();
+    let mut m = monitor_with_secret();
     m["name"] = json!("evil\u{1b}]0;pwned\u{7}name");
-    let stub = Stub::start(Routes::from([("GET /v1/monitors/mon_1", (200, m))])).await;
+    let stub = Stub::start(Routes::from([("GET /v2/monitors/mon_1", (200, m))])).await;
     let (out, stdout, stderr) = monitors(&stub, &["get", "mon_1", "-p"]).await;
     assert!(out.status.success(), "{stderr}");
-    // one_line turns each control character into a space.
-    assert!(stdout.contains("evil ]0;pwned name"), "{stdout:?}");
+    assert!(stdout.contains("pwned"), "{stdout:?}");
     for stream in [&stdout, &stderr] {
         assert!(!stream.contains('\u{1b}'), "{stream:?}");
         assert!(!stream.contains('\u{7}'), "{stream:?}");
@@ -614,7 +383,7 @@ async fn live_monitor_flags_map_to_the_v2_body() {
             (201, json!({"id":"m","search":{"query":"banks"}})),
         ),
         (
-            "GET /v2/monitors/m/deliveries/42",
+            "GET /v2/monitors/m/deliveries/dlv_42",
             (200, json!({"results":[], "next_cursor":null})),
         ),
         ("PATCH /v2/monitors/m", (200, json!({"id":"m"}))),
@@ -656,9 +425,14 @@ async fn live_monitor_flags_map_to_the_v2_body() {
         &["create", "banks", "--interval", "90m"][..],
         &["update", "m", "--max-results", "unlimited", "--no-schedule"][..],
         &["update", "m", "--query", "banks", "--objective", "deals"][..],
-        &["deliveries", "m", "--after", "13", "--limit", "5"][..],
+        &["deliveries", "m", "--after", "dlv_13", "--limit", "5"][..],
         &["update", "m", "--deduplicate", "false"][..],
-        &["delivery-page", "m", "42", "--cursor", "42.50"][..],
+        &["delivery-page", "m", "dlv_42", "--cursor", "dlv_42.50"][..],
+        &["update", "m", "--objective", "deals"][..],
+        &["create", "banks", "--live"][..],
+        &["update", "m", "--live", "--snippet-max-length", "300"][..],
+        &["update", "m", "--snippet-max-length", "default"][..],
+        &["create", "banks", "--snippet-max-length", "10000"][..],
     ] {
         let out = live(&stub, &home, args).await;
         assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
@@ -684,15 +458,38 @@ async fn live_monitor_flags_map_to_the_v2_body() {
     );
     assert_eq!(
         seen[2].body,
-        Some(json!({"max_results": null, "schedule": null}))
+        Some(json!({"max_results": null, "schedule": "live"}))
     );
     assert_eq!(
         seen[3].body,
         Some(json!({"search": {"query": "banks", "objective": "deals"}}))
     );
+    assert_eq!(
+        seen[7].body,
+        Some(json!({"search": {"objective": "deals"}}))
+    );
+    assert_eq!(
+        seen[8].body,
+        Some(json!({"search": {"query": "banks"}, "schedule": "live"}))
+    );
+    assert_eq!(
+        seen[9].body,
+        Some(json!({"schedule": "live", "snippet_max_length": 300}))
+    );
+    assert_eq!(seen[10].body, Some(json!({"snippet_max_length": null})));
+    assert_eq!(
+        seen[11].body,
+        Some(json!({"search": {"query": "banks"}, "snippet_max_length": 10000}))
+    );
     assert_eq!(seen[5].body, Some(json!({"deduplicate": false})));
-    assert_eq!(seen[6].target, "/v2/monitors/m/deliveries/42?cursor=42.50");
-    assert_eq!(seen[4].target, "/v2/monitors/m/deliveries?after=13&limit=5");
+    assert_eq!(
+        seen[6].target,
+        "/v2/monitors/m/deliveries/dlv_42?cursor=dlv_42.50"
+    );
+    assert_eq!(
+        seen[4].target,
+        "/v2/monitors/m/deliveries?after=dlv_13&limit=5"
+    );
 }
 
 #[tokio::test]
@@ -700,8 +497,6 @@ async fn live_monitor_flags_the_api_would_refuse_are_usage_errors() {
     let stub = Stub::start(Routes::new()).await;
     let home = Home::new("live-usage");
     for args in [
-        // search is replaced whole: its other fields need the query.
-        &["update", "m", "--objective", "deals"][..],
         &["update", "m"][..],
         &["create", "banks", "--timezone", "UTC"][..],
         &["create", "banks", "--interval", "1h", "--cron", "0 9 * * *"][..],
@@ -710,12 +505,40 @@ async fn live_monitor_flags_the_api_would_refuse_are_usage_errors() {
         &["create", "banks", "--min-importance", "all"][..],
         &["create", "banks", "--max-matches", "5"][..],
         &["create", "banks", "--every", "1d"][..],
+        &["create", "banks", "--schedule", "live"][..],
+        &["create", "banks", "--live", "--interval", "1h"][..],
+        &["update", "m", "--live", "--no-schedule"][..],
+        &["create", "banks", "--snippet-max-length", "179"][..],
+        &["create", "banks", "--snippet-max-length", "10001"][..],
         &["list", "--status", "invalid"][..],
     ] {
         let out = live(&stub, &home, args).await;
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
     assert!(stub.seen().is_empty());
+}
+
+#[tokio::test]
+async fn live_trigger_and_restore_send_zero_content_length() {
+    let stub = Stub::start(Routes::from([
+        ("POST /v2/monitors/m/trigger", (202, json!({"id":"m"}))),
+        ("POST /v2/monitors/m/restore", (200, json!({"id":"m"}))),
+    ]))
+    .await;
+    let home = Home::new("empty-post");
+    for action in ["trigger", "restore"] {
+        let out = live(&stub, &home, &[action, "m"]).await;
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    let seen = stub.seen();
+    assert_eq!(seen.len(), 2);
+    for call in &seen {
+        assert_eq!(
+            call.headers.get("content-length").map(String::as_str),
+            Some("0")
+        );
+        assert!(call.body.is_none());
+    }
 }
 
 #[tokio::test]
@@ -775,4 +598,314 @@ async fn live_deleted_filter_and_credential_binding() {
     .await;
     assert_eq!(out.status.code(), Some(2));
     assert!(!String::from_utf8_lossy(&out.stderr).contains("private-value"));
+}
+
+#[tokio::test]
+async fn live_no_schedule_is_a_deprecated_live() {
+    let stub = Stub::start(Routes::from([(
+        "PATCH /v2/monitors/m",
+        (200, json!({"id":"m","schedule":"live"})),
+    )]))
+    .await;
+    let home = Home::new("no-schedule");
+    let out = live(&stub, &home, &["update", "m", "--no-schedule"]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("--no-schedule is deprecated; use --live"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(stub.seen()[0].body, Some(json!({"schedule": "live"})));
+}
+
+#[tokio::test]
+async fn live_delete_shows_when_it_can_be_restored() {
+    let deleted = json!({
+        "id": "m",
+        "status": "deleted",
+        "deleted_at": "2026-12-09T10:00:00Z",
+        "next_delivery_at": null,
+        "restorable_until": "2027-01-08T10:00:00Z",
+    });
+    let stub = Stub::start(Routes::from([
+        ("DELETE /v2/monitors/m", (200, deleted.clone())),
+        (
+            "GET /v2/monitors",
+            (200, json!({"data": [deleted], "has_more": false})),
+        ),
+    ]))
+    .await;
+    let home = Home::new("deleted-view");
+    for args in [
+        &[
+            "monitors",
+            "delete",
+            "m",
+            "--yes",
+            "--api-key",
+            "keen_test",
+            "-p",
+        ][..],
+        &[
+            "monitors",
+            "list",
+            "--status",
+            "deleted",
+            "--api-key",
+            "keen_test",
+            "-p",
+        ][..],
+    ] {
+        let out = keenable(&home.0, &stub.base, args, &[]).await;
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let stdout = text(&out.stdout);
+        for expected in [
+            "status: deleted",
+            "deleted_at: 2026-12-09T10:00:00Z",
+            "restorable_until: 2027-01-08T10:00:00Z",
+        ] {
+            assert!(stdout.contains(expected), "{args:?}: {stdout}");
+        }
+    }
+}
+
+/// The API's 404 for a monitor that isn't there, with the catalog's generic fix.
+fn no_monitor(id: &str) -> (u16, Value) {
+    (
+        404,
+        json!({
+            "error": "Not found",
+            "type": "invalid_request_error",
+            "code": "not_found",
+            "message": format!("No monitor {id} in this organization; list yours with GET /v2/monitors."),
+            "fix": "Nothing was found for this request: read \"message\", correct it and retry.",
+        }),
+    )
+}
+
+#[tokio::test]
+async fn a_missing_monitor_hints_cli_commands_not_rest() {
+    let stub = Stub::start(Routes::from([
+        ("GET /v2/monitors/mon_gone", no_monitor("mon_gone")),
+        ("PATCH /v2/monitors/mon_gone", no_monitor("mon_gone")),
+        ("POST /v2/monitors/mon_gone/trigger", no_monitor("mon_gone")),
+        ("DELETE /v2/monitors/mon_gone", no_monitor("mon_gone")),
+        (
+            "GET /v2/monitors/mon_gone/deliveries",
+            no_monitor("mon_gone"),
+        ),
+    ]))
+    .await;
+    for args in [
+        &["get", "mon_gone"][..],
+        &["pause", "mon_gone"][..],
+        &["resume", "mon_gone"][..],
+        &["update", "mon_gone", "--live"][..],
+        &["trigger", "mon_gone"][..],
+        &["delete", "mon_gone", "--yes"][..],
+        &["deliveries", "mon_gone"][..],
+    ] {
+        let mut json_args = args.to_vec();
+        json_args.push("--json");
+        let (out, stdout, stderr) = monitors(&stub, &json_args).await;
+        assert_eq!(out.status.code(), Some(8), "{args:?}: {stderr}");
+        let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(v["code"], "not_found", "{args:?}");
+        let hint = v["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("`keenable monitors list`"),
+            "{args:?}: {hint}"
+        );
+        assert!(
+            hint.contains("`keenable monitors restore mon_gone`"),
+            "{args:?}: {hint}"
+        );
+        // `fix` carries the same hint, not the catalog's "correct it and retry".
+        assert_eq!(v["fix"], v["hint"], "{args:?}: {v}");
+        assert!(!stdout.contains("retry"), "{args:?}: {stdout}");
+
+        let mut pretty = args.to_vec();
+        pretty.push("-p");
+        let (out, _, stderr) = monitors(&stub, &pretty).await;
+        assert_eq!(out.status.code(), Some(8), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("keenable monitors list"),
+            "{args:?}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("correct it and retry"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_monitor_gets_the_restore_hint_in_fix_too() {
+    let deleted = (
+        404,
+        json!({
+            "error": "Not found",
+            "type": "invalid_request_error",
+            "code": "not_found",
+            "message": "Monitor mon_del is deleted; restore it with POST /v2/monitors/mon_del/restore until 2027-01-09T11:33:49Z.",
+            "fix": "Nothing was found for this request: read \"message\", correct it and retry.",
+        }),
+    );
+    let stub = Stub::start(Routes::from([("GET /v2/monitors/mon_del", deleted)])).await;
+    let (out, stdout, _) = monitors(&stub, &["get", "mon_del", "--json"]).await;
+    assert_eq!(out.status.code(), Some(8));
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    let fix = v["fix"].as_str().unwrap();
+    assert!(fix.contains("keenable monitors restore mon_del"), "{v}");
+    assert_eq!(v["fix"], v["hint"], "{v}");
+}
+
+#[tokio::test]
+async fn restore_and_delivery_page_404s_have_their_own_hints() {
+    let stub = Stub::start(Routes::new()).await;
+    let (out, stdout, _) = monitors(&stub, &["restore", "mon_old"]).await;
+    assert_eq!(out.status.code(), Some(8));
+    // The stub's 404 has no fix, so none is added.
+    assert!(!stdout.contains("fix:"), "{stdout}");
+    assert!(
+        stdout.contains("keenable monitors list --status deleted"),
+        "{stdout}"
+    );
+    let (out, stdout, _) =
+        monitors(&stub, &["delivery-page", "mon_1", "dlv_9", "--cursor", "c"]).await;
+    assert_eq!(out.status.code(), Some(8));
+    assert!(
+        stdout.contains("keenable monitors deliveries mon_1"),
+        "{stdout}"
+    );
+}
+
+#[tokio::test]
+async fn an_account_override_gets_the_cursor_only_from_page_two_to_three() {
+    // The stub runs every command with KEENABLE_API_URL and KEENABLE_HOME
+    // set, and here a one-shot KEENABLE_API_KEY too: any of them could
+    // pick another account, so no standalone command is printed.
+    let page = json!({"data": [{"id": "mon_3"}], "has_more": true, "next_cursor": "cur_3"});
+    let stub = Stub::start(Routes::from([("GET /v2/monitors", (200, page))])).await;
+    let home = Home::new("paging");
+    let first = [
+        "monitors",
+        "list",
+        "--status",
+        "active",
+        "--limit",
+        "1",
+        "--cursor=cur_2",
+        "-p",
+    ];
+    let out = keenable(
+        &home.0,
+        &stub.base,
+        &first,
+        &[("KEENABLE_API_KEY", "keen_b")],
+    )
+    .await;
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("keenable monitors list"), "{stderr}");
+    assert!(!stderr.contains("keen_b"), "{stderr}");
+    assert!(stderr.contains("in place of any --cursor"), "{stderr}");
+    let arg = stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("--cursor="))
+        .unwrap_or_else(|| panic!("{stderr}"));
+    // Following it: the first command with its cursor replaced.
+    let mut next: Vec<&str> = first
+        .iter()
+        .copied()
+        .filter(|a| !a.starts_with("--cursor"))
+        .collect();
+    next.push(arg);
+    let out = keenable(
+        &home.0,
+        &stub.base,
+        &next,
+        &[("KEENABLE_API_KEY", "keen_b")],
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let seen = stub.seen();
+    let last = &seen[seen.len() - 1];
+    assert!(last.target.contains("cursor=cur_3"), "{}", last.target);
+    assert!(last.target.contains("status=active"), "{}", last.target);
+    assert!(last.target.contains("limit=1"), "{}", last.target);
+}
+
+#[tokio::test]
+async fn the_next_page_hint_falls_back_when_the_command_cant_be_printed() {
+    let page = |cursor: Value| json!({"data": [], "has_more": true, "next_cursor": cursor});
+    // A one-shot --api-key is never echoed: the cursor alone, to put in
+    // place of any --cursor.
+    let stub = Stub::start(Routes::from([(
+        "GET /v2/monitors",
+        (200, page("cur_3".into())),
+    )]))
+    .await;
+    let (out, _, stderr) = monitors(&stub, &["list", "--cursor", "cur_2", "-p"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("in place of any --cursor"), "{stderr}");
+    assert!(
+        stderr.lines().any(|l| l.trim() == "--cursor=cur_3"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("keen_test"), "{stderr}");
+    // A filter that would need quoting or a path-like name: the same.
+    for name in ["EU  AI", "/draft"] {
+        let (out, _, stderr) = monitors(&stub, &["list", "--name", name, "-p"]).await;
+        assert!(out.status.success(), "{stderr}");
+        assert!(
+            stderr.lines().any(|l| l.trim() == "--cursor=cur_3"),
+            "{name}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("keenable monitors list"),
+            "{name}: {stderr}"
+        );
+    }
+    // A cursor a shell would change: read it from the output.
+    for odd in ["~/p2", "=x", "a b"] {
+        let stub = Stub::start(Routes::from([(
+            "GET /v2/monitors",
+            (200, page(odd.into())),
+        )]))
+        .await;
+        let (out, _, stderr) = monitors(&stub, &["list", "-p"]).await;
+        assert!(out.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("rerun with --cursor set to next_cursor above"),
+            "{odd}: {stderr}"
+        );
+        assert!(!stderr.contains("--cursor="), "{odd}: {stderr}");
+    }
+    // has_more without a cursor: nothing to page with.
+    for missing in [Value::Null, "".into()] {
+        let stub = Stub::start(Routes::from([(
+            "GET /v2/monitors",
+            (200, page(missing.clone())),
+        )]))
+        .await;
+        let (out, _, stderr) = monitors(&stub, &["list", "-p"]).await;
+        assert!(out.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("sent no next_cursor"),
+            "{missing}: {stderr}"
+        );
+        assert!(!stderr.contains("--cursor"), "{missing}: {stderr}");
+    }
+    // JSON and YAML output stay as sent, with no extra line.
+    let (out, stdout, stderr) = monitors(&stub, &["list", "--json"]).await;
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        serde_json::from_str::<Value>(stdout.trim()).unwrap(),
+        page("cur_3".into())
+    );
+    assert!(!stderr.contains("More monitors"), "{stderr}");
+    let (_, _, stderr) = monitors(&stub, &["list"]).await;
+    assert!(!stderr.contains("More monitors"), "{stderr}");
 }

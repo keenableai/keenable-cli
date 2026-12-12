@@ -19,9 +19,43 @@ timestamp = str(int(time.time()))
 body = json.dumps(
     {
         "id": webhook_id,
-        "type": "monitor.result.found",
+        "type": "monitor.delivered",
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "data": {"monitor_id": "mon_docs_qa_fixture", "result": {"url": "https://example.com/", "title": "Example"}},
+        "metadata": {},
+        "data": {
+            "monitor_id": "mon_docs_qa_fixture",
+            "delivery": {
+                "id": "dlv_1",
+                "delivered_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "results": [
+                    {
+                        "id": "hit_0123456789abcdef",
+                        "url": "https://example.com/",
+                        "title": "Example",
+                        "snippet": "Example snippet.",
+                        "matched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "importance": "regular",
+                        "duplicates": 0,
+                    }
+                ],
+                "next_cursor": None,
+                "next_url": None,
+                "reason": None,
+                "usage": {
+                    "items": [
+                        {
+                            "sku": "monitors.delivery",
+                            "quantity": 1,
+                            "price": {"amount": 0.002, "amount_decimal": "0.002", "currency": "usd"},
+                        }
+                    ],
+                    "total": {"amount": 0.002, "amount_decimal": "0.002", "currency": "usd"},
+                },
+                "truncated": False,
+                "webhook_status": "pending",
+                "webhook_status_code": None,
+            },
+        },
     },
     separators=(",", ":"),
 )

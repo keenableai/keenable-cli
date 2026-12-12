@@ -4,6 +4,8 @@ agents' skills folders, records what it wrote, and removes exactly that.
 Local file work under an isolated KEENABLE_HOME; no API calls.
 """
 
+import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -12,7 +14,7 @@ import pytest
 
 pytestmark = pytest.mark.offline
 
-SKILLS = ["keenable", "keenable-search", "keenable-fetch", "keenable-research", "keenable-docs-lookup"]
+SKILLS = ["keenable", "keenable-search", "keenable-fetch", "keenable-research", "keenable-docs-lookup", "keenable-monitors"]
 REPO_SKILLS = Path(__file__).resolve().parents[2] / "skills"
 
 
@@ -274,6 +276,42 @@ def test_skills_allow_only_read_only_commands():
         assert "Bash(keenable *)" not in line
         for word in ("configure-mcp", "reset", "monitors", "logout", "login", "setup"):
             assert word not in line
+
+
+def _load_render():
+    tools = REPO_SKILLS.parent / "tools" / "skill-docs"
+    spec = importlib.util.spec_from_file_location("render_skill_docs", tools / "render.py")
+    render = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(render)
+    return tools, render
+
+
+def test_the_monitor_steps_equal_the_pinned_docs_file():
+    """The text between the markers of keenable-monitors is the docs' monitors-setup.md at the
+    pinned commit, rendered for the CLI route. Edit the docs, then tools/skill-docs/render.py."""
+    tools, render = _load_render()
+    source = (tools / "monitors-setup.md").read_text(encoding="utf-8")
+    assert hashlib.sha256(source.encode()).hexdigest() == render.SOURCE_SHA256
+    skill = (REPO_SKILLS / "keenable-monitors" / "SKILL.md").read_text(encoding="utf-8")
+    assert render.START.format(route="cli") in skill and render.DOCS_COMMIT in skill
+    assert render.between(skill, "cli") == render.render(source, "cli")
+    assert render.between(skill, "cli").endswith(render.FALLBACK)
+    kept = skill.replace(render.between(skill, "cli"), "")
+    for section in ("## Sign in", "### Webhook secret", "allowed-tools: Bash(keenable --version)"):
+        assert section in kept
+    steps = render.between(skill, "cli")
+    assert "or newer |" not in steps and "keenable update` first" not in steps
+
+
+def test_render_write_moves_the_pin_forward():
+    """--write finds the start marker of an older pin and replaces it with the current one."""
+    _, render = _load_render()
+    old = "<!-- monitors-setup:start keenable-external-docs@0000000 route=cli -->"
+    skill = f"head\n{old}\n\nold steps\n\n{render.END}\ntail\n"
+    out = render.replace_block(skill, "cli", "new steps")
+    assert out == f"head\n{render.START.format(route='cli')}\n\nnew steps\n\n{render.END}\ntail\n"
+    with pytest.raises(ValueError):
+        render.replace_block(skill + old, "cli", "new steps")
 
 
 def test_a_record_outside_an_agents_skills_folder_is_never_used(mcp, tmp_path):

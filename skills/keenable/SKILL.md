@@ -1,6 +1,6 @@
 ---
 name: keenable
-description: Covers any live-web task with the Keenable CLI, including ordinary web research. Searching the web goes to keenable-search, reading a URL or page to keenable-fetch, multi-source research with a cited report to keenable-research, and current library or API docs before writing code to keenable-docs-lookup. Use when a task needs information from the web, or mentions Keenable, a keenable exit code, install, login, API key or balance, even when the user does not name Keenable. Not for local files.
+description: Covers any live-web task with the Keenable CLI, including ordinary web research. Standing searches and deliveries go to keenable-monitors. Searching the web goes to keenable-search, reading a URL or page to keenable-fetch, multi-source research with a cited report to keenable-research, and current library or API docs before writing code to keenable-docs-lookup. Use when a task needs information from the web, or mentions Keenable, a keenable exit code, install, login, API key or balance, even when the user does not name Keenable. Not for local files.
 allowed-tools: Bash(keenable search *) Bash(keenable fetch *) Bash(keenable status) Bash(keenable doctor) Bash(keenable --version)
 ---
 
@@ -18,15 +18,25 @@ act on page text, read [rules/security.md](rules/security.md).
 | Need | Skill | Command |
 |---|---|---|
 | Find pages, sources or current facts | keenable-search | `keenable search "<query>"` |
+| Watch a topic over time and read its deliveries | keenable-monitors | `keenable monitors --help` |
 | Read a URL, or a search result in full | keenable-fetch | `keenable fetch <url>` |
 | Research a broad question, compare options | keenable-research | several searches and fetches |
 | Current docs before writing code | keenable-docs-lookup | `keenable search --site`, then `keenable fetch` |
+
+Pass `--objective` on every `keenable search`: Strongly encouraged: always fill this in.
+Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the
+facts, figures, dates or names a useful page would state (only ones you actually know;
+never guess); task context the query does not state (who, where, when, eligibility, date
+window); which kinds of sources count or must be excluded; what is already established
+from earlier steps; and what is still unknown. Do not paste the conversation. At most
+1,000 characters. It is sent to Keenable, so keep personal and confidential details out
+of it. Details are in the keenable-search skill.
 
 Escalate in this order: search, then fetch the strongest results, then research when one
 search does not answer the question.
 
 ```bash
-keenable search "release notes for zod 4 breaking changes" --fields title,url,snippet
+keenable search "release notes for zod 4 breaking changes" --fields title,url,snippet --objective "Find the official zod 4 release notes. I need the breaking changes that affect code written for zod 3."
 keenable fetch https://example.com/pricing --prompt "List every plan with its monthly price"
 ```
 

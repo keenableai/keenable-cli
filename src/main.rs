@@ -51,7 +51,7 @@ use output::Output;
     name = "keenable",
     about = "Keenable CLI: web search, page fetch and monitors for AI agents, from your terminal or over MCP",
     version,
-    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  keenable status                          Show the account, key and balance in use\n  keenable doctor                          Check the setup: network, key, daemon, MCP clients\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable setup skills                    Install the agent skills in detected coding agents\n  keenable monitors create \"topic\" --every 1d   Watch the web for news (needs login)\n  keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish\n  keenable docs [topic]                    Open the docs (e.g. keenable docs errors invalid_api_key)\n\nEnvironment (headless agents, CI):\n  KEENABLE_API_KEY              API key for search, fetch and monitors (overrides the saved key)\n  KEENABLE_YES=1                Act as --yes for configure-mcp, reset and setup skills (not monitors delete)\n  KEENABLE_NON_INTERACTIVE=1    Make `keenable login` run as `keenable login --non-interactive`\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli (or run `keenable docs`)\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
+    after_help = "Get started:\n  keenable search \"query\"                  Search the web (works without login)\n  keenable search \"query\" -p               Same, but pretty-printed for humans\n  keenable search \"query\" --json           Same, as compact JSON (for scripts)\n  keenable search \"query\" --jq '.results[].url'   Just the URLs, one per line\n  keenable fetch https://example.com -p    Read a page as markdown (works without login)\n  keenable login                           Authenticate (agent-friendly device flow)\n  keenable status                          Show the account, key and balance in use\n  keenable doctor                          Check the setup: network, key, daemon, MCP clients\n  printenv KEENABLE_API_KEY | keenable login --api-key -\n                                           Save an API key (CI, servers)\n  keenable configure-mcp --all             Configure Keenable MCP in all detected clients\n  keenable setup skills                    Install the agent skills in detected coding agents\n  keenable monitors create \"topic\" --interval 1d   Watch the web for news (needs login)\n  keenable completion <SHELL>              Tab completion for bash, zsh, fish, PowerShell, elvish\n  keenable docs [topic]                    Open the docs (e.g. keenable docs errors invalid_api_key)\n\nEnvironment (headless agents, CI):\n  KEENABLE_API_KEY              API key for search, fetch and monitors (overrides the saved key)\n  KEENABLE_YES=1                Act as --yes for configure-mcp, reset and setup skills (not monitors delete)\n  KEENABLE_NON_INTERACTIVE=1    Make `keenable login` run as `keenable login --non-interactive`\n\nNetwork:\n  Trusts the bundled Mozilla roots plus your OS certificate store.\n  SSL_CERT_FILE / SSL_CERT_DIR  PEM CA certificates to trust instead of the OS store\n                                (e.g. your TLS-inspecting proxy's CA)\n  HTTPS_PROXY / ALL_PROXY       Proxy URL (http://user:password@host:port); NO_PROXY to bypass\n  keenable search \"query\" -p -v            Show the proxy, trusted CAs and the full error chain\n\nDocs: https://docs.keenable.ai/cli (or run `keenable docs`)\nReport a bug: https://github.com/keenableai/keenable-cli/issues/new/choose"
 )]
 struct Cli {
     /// Show network details: proxy in use, trusted CA sources, and the full
@@ -214,7 +214,7 @@ enum Commands {
 
     /// Search the web (outputs YAML by default, use -p for pretty output or --json for JSON)
     #[command(
-        after_help = "Works without login (free tier). Log in for higher rate limits.\n\nExamples:\n  keenable search \"rust async\"                                    YAML output (for agents)\n  keenable search \"rust async\" -p                                 Pretty output (for humans)\n  keenable search \"rust async\" --json                             Compact JSON output (for scripts)\n  echo \"rust async\" | keenable search -                          Read the query from stdin\n  keenable search \"rust async\" --fields title,url                 Only these keys of each result (JSON)\n  keenable search \"rust async\" --jq '.results[].url'              jq filter: one URL per line\n  keenable search \"rust async\" --fields title,url --jq '.results[] | \"\\(.title): \\(.url)\"'\n                                                                  Both: --fields first, then --jq\n  keenable search \"AI news\" --mode realtime                       Fastest response (default mode: pro)\n  keenable search \"AI news\" --site techcrunch.com                 Restrict to site\n  keenable search \"AI news\" --exclude-domain spam.com,ads.net     Never these domains (repeatable)\n  keenable search \"tax forms\" --exclude-domain .gov               Never any host under .gov\n  keenable search \"dodgers braves\" --published-after 2026-01-01   Date filter (YYYY-MM-DD)\n  keenable search \"AI news\" --acquired-after 7d                   Relative date (min, h, d, w, mo, y)\n  keenable search \"AI news\" --acquired-after 2026-01-15T10:30:00Z ISO 8601 datetime\n  keenable search \"rust async\" --snippet-max-length 2000          Longer snippets (180-10000)\n  keenable search \"rust async\" --max-results 25                   More results (1-50, default 10)\n  keenable search \"AI news\" --query-time 2026-01-01T00:00:00Z     Point-in-time search\n  keenable search \"rust async\" --session-id agent-run-42           Group related calls in a session\n  keenable search \"rust async\" --objective \"Find the tokio docs page on spawn_blocking\"   Say what the search is for (used in ranking)\n  keenable search \"query\" --moderation strict                     Remove unsafe results (moderate or strict)\n  KEENABLE_API_KEY=\"$KEY\" keenable search \"rust async\"          Use a specific API key (or --api-key)\n  keenable search \"rust async\" -p -v                              Show proxy, trusted CAs and full errors\n\nA query of \"-\" reads the query from stdin: all of it, trimmed, its lines joined by single spaces.\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n--fields a,b keeps only those keys in each result; other top-level keys stay. --jq EXPR runs a\njq filter over the JSON and prints each value on its own line, strings without quotes. Both imply\n--json; a field no result has is a warning on stderr. Errors print the JSON error, unfiltered.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
+        after_help = "Works without login (free tier). Log in for higher rate limits.\n\nExamples:\n  keenable search \"rust async\" --objective \"Find the official Rust async book. I am new to async Rust and want the chapter on futures and runtimes.\"   YAML output (for agents)\n  keenable search \"rust async\" -p                                 Pretty output (for humans)\n  keenable search \"rust async\" --json                             Compact JSON output (for scripts)\n  echo \"rust async\" | keenable search -                          Read the query from stdin\n  keenable search \"rust async\" --fields title,url                 Only these keys of each result (JSON)\n  keenable search \"rust async\" --jq '.results[].url'              jq filter: one URL per line\n  keenable search \"rust async\" --fields title,url --jq '.results[] | \"\\(.title): \\(.url)\"'\n                                                                  Both: --fields first, then --jq\n  keenable search \"AI news\" --mode realtime                       Fastest response (default mode: pro)\n  keenable search \"AI news\" --site techcrunch.com                 Restrict to site\n  keenable search \"AI news\" --exclude-domain spam.com,ads.net     Never these domains (repeatable)\n  keenable search \"tax forms\" --exclude-domain .gov               Never any host under .gov\n  keenable search \"dodgers braves\" --published-after 2026-01-01   Date filter (YYYY-MM-DD)\n  keenable search \"AI news\" --acquired-after 7d                   Relative date (min, h, d, w, mo, y)\n  keenable search \"AI news\" --acquired-after 2026-01-15T10:30:00Z ISO 8601 datetime\n  keenable search \"rust async\" --snippet-max-length 2000          Longer snippets (180-10000)\n  keenable search \"rust async\" --max-results 25                   More results (1-50, default 10)\n  keenable search \"AI news\" --query-time 2026-01-01T00:00:00Z     Point-in-time search\n  keenable search \"rust async\" --session-id agent-run-42           Group related calls in a session\n  keenable search \"rust async\" --objective \"Find the tokio docs page on spawn_blocking\"   Say what the search is for (used in ranking)\n  keenable search \"query\" --moderation strict                     Remove unsafe results (moderate or strict)\n  KEENABLE_API_KEY=\"$KEY\" keenable search \"rust async\"          Use a specific API key (or --api-key)\n  keenable search \"rust async\" -p -v                              Show proxy, trusted CAs and full errors\n\nA query of \"-\" reads the query from stdin: all of it, trimmed, its lines joined by single spaces.\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n--fields a,b keeps only those keys in each result; other top-level keys stay. --jq EXPR runs a\njq filter over the JSON and prints each value on its own line, strings without quotes. Both imply\n--json; a field no result has is a warning on stderr. Errors print the JSON error, unfiltered.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
     Search(Box<SearchArgs>),
 
@@ -227,13 +227,9 @@ enum Commands {
     /// Watch the web for news about a topic and read its deliveries (outputs YAML by default, use -p for pretty output or --json for JSON)
     #[command(
         name = "monitors",
-        after_help = "A monitor is a standing search: each newly crawled page that is news about its topic is a result,\ndelivered live (as soon as found) or on a schedule (--interval, --cron), to your webhook or read with\n`deliveries`. Needs an API key (run `keenable login`). Only a delivery with results is paid.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --interval 1d   A delivery a day\n  keenable monitors create \"EU AI Act enforcement\" --min-importance notable\n  keenable monitors create \"CVE in OpenSSL\" --webhook https://example.com/hook\n                                                                          Each result to a webhook as it is found\n  keenable monitors list -p                                               Your organization's monitors\n  keenable monitors list --fields id,name,status                          Only these keys of each monitor (JSON)\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'       jq filter: one URL per line\n  keenable monitors pause mon_123                                         Stop it for a while\n  keenable monitors delete mon_123 --yes                                  Delete it (restore within 30 days)\n\nOutput: YAML on stdout by default; --json prints compact one-line JSON; -p prints a readable\nview on stdout, with the header, hints and errors on stderr. --fields a,b keeps only those keys in\neach item of a list (`data`: monitors, deliveries) or of the one object (a monitor); --jq EXPR\nruns a jq filter over the JSON and prints each value on its own line, strings without quotes.\nBoth imply --json; errors print the JSON error, unfiltered.\n\nDocs: https://docs.keenable.ai/products/monitors\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   7 network   8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
+        after_help = "A monitor is a standing search: each newly crawled page that is news about its topic is a result,\ndelivered every 10 minutes by default, as soon as found (--live), or on a schedule of your own\n(--interval, --cron), to your webhook or read with `deliveries`. Needs an API key (run `keenable login`). Only a delivery with results is paid.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --interval 1d   A delivery a day\n  keenable monitors create \"EU AI Act enforcement\" --min-importance notable\n  keenable monitors create \"CVE in OpenSSL\" --live --webhook https://example.com/hook\n                                                                          Each result to a webhook as it is found\n  keenable monitors list -p                                               Your organization's monitors\n  keenable monitors list --fields id,name,status                          Only these keys of each monitor (JSON)\n  keenable monitors deliveries mon_123 --jq '.data[].results[].url'       jq filter: one URL per line\n  keenable monitors pause mon_123                                         Stop it for a while\n  keenable monitors delete mon_123 --yes                                  Delete it (restore within 30 days)\n\nOutput: YAML on stdout by default; --json prints compact one-line JSON; -p prints a readable\nview on stdout, with the header, hints and errors on stderr. --fields a,b keeps only those keys in\neach item of a list (`data`: monitors, deliveries) or of the one object (a monitor); --jq EXPR\nruns a jq filter over the JSON and prints each value on its own line, strings without quotes.\nBoth imply --json; errors print the JSON error, unfiltered.\n\nDocs: https://docs.keenable.ai/products/monitors\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   7 network   8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
     LiveMonitors(Box<commands::live_monitors::LiveArgs>),
-
-    /// Existing v1 page watches, runs and results.
-    #[command(name = "monitors-v1", hide = true)]
-    Monitors(Box<MonitorsArgs>),
 
     /// Open the docs page for a topic, or print its URL
     #[command(
@@ -403,284 +399,6 @@ impl ConfigureMcpArgs {
 }
 
 #[derive(clap::Args)]
-struct MonitorsArgs {
-    #[command(subcommand)]
-    action: MonitorsAction,
-
-    #[command(flatten)]
-    output: OutputArgs,
-
-    /// API key (overrides stored key)
-    #[arg(long = "api-key", global = true)]
-    api_key: Option<String>,
-}
-
-#[derive(clap::Args)]
-struct ScheduleFlags {
-    /// Run at this interval, from 1h to 90d (e.g. 6h, 1d, 7d)
-    #[arg(long, value_name = "INTERVAL", conflicts_with_all = ["cron", "once"])]
-    every: Option<String>,
-
-    /// Run on this five-field cron expression, at most hourly (e.g. "0 9 * * 1-5")
-    #[arg(long, value_name = "EXPR", conflicts_with = "once")]
-    cron: Option<String>,
-
-    /// IANA time zone for --cron (default UTC)
-    #[arg(long, value_name = "TZ", requires = "cron")]
-    timezone: Option<String>,
-
-    /// Run once: "now", a delay such as 2h, or a timestamp such as 2026-12-01T12:00:00Z
-    #[arg(long, value_name = "WHEN")]
-    once: Option<String>,
-}
-
-#[derive(clap::Args)]
-struct MonitorFlags {
-    /// A name for the monitor
-    #[arg(long)]
-    name: Option<String>,
-
-    /// Results a run returns at most (1-100, default 10)
-    #[arg(long = "max-results", value_parser = clap::value_parser!(u64).range(1..=100))]
-    max_results: Option<u64>,
-
-    /// Only results on these sites. Repeatable, or a comma list
-    #[arg(long = "include-domain", value_name = "DOMAIN", value_delimiter = ',')]
-    include_domains: Vec<String>,
-
-    /// Never results on these sites. Repeatable, or a comma list
-    #[arg(long = "exclude-domain", value_name = "DOMAIN", value_delimiter = ',')]
-    exclude_domains: Vec<String>,
-
-    /// Also return each result's page text (first 6,000 characters, kept 3 days)
-    #[arg(long)]
-    text: bool,
-
-    #[command(flatten)]
-    schedule: ScheduleFlags,
-
-    /// Send events to this public HTTPS address
-    #[arg(long, value_name = "URL")]
-    webhook: Option<String>,
-
-    /// Webhook events to send (default: the monitor.* and monitor.run.* events, monitor.result.found and monitor.result.changed, and monitor.page.changed once a page is attached; listing events sends only those). Repeatable, or a comma list
-    #[arg(long = "event", value_name = "EVENT", value_delimiter = ',')]
-    events: Vec<String>,
-
-    /// Your own tag, echoed in every webhook (key=value, repeatable)
-    #[arg(long, value_name = "KEY=VALUE", value_parser = commands::monitors::parse_metadata)]
-    metadata: Vec<(String, String)>,
-}
-
-impl MonitorFlags {
-    fn fields(
-        self,
-        query: Option<String>,
-        remove_schedule: bool,
-        remove_webhook: bool,
-    ) -> commands::monitors::MonitorFields {
-        let s = self.schedule;
-        commands::monitors::MonitorFields {
-            query,
-            name: self.name,
-            max_results: self.max_results,
-            include_domains: self.include_domains,
-            exclude_domains: self.exclude_domains,
-            text: self.text,
-            schedule: commands::monitors::ScheduleArg::from_flags(
-                s.every,
-                s.cron,
-                s.timezone,
-                s.once,
-                remove_schedule,
-            ),
-            webhook: self.webhook,
-            events: self.events,
-            remove_webhook,
-            metadata: self.metadata,
-            status: None,
-        }
-    }
-}
-
-#[derive(Subcommand)]
-enum MonitorsAction {
-    /// Create a monitor
-    #[command(
-        after_help = "The monitor starts empty: it matches only pages crawled after it is created.\nWithout a schedule, runs happen only with `keenable monitors trigger`.\nThe answer carries webhook.secret (whsec_...) once: store it to check signatures.\n\nExamples:\n  keenable monitors create \"new open-weights LLM releases\" --every 1d\n  keenable monitors create \"Series A rounds in robotics\" --cron \"0 9 * * 1-5\" --timezone Europe/Paris\n  keenable monitors create \"Rust releases\" --include-domain blog.rust-lang.org --max-results 5\n  keenable monitors create \"CVE in OpenSSL\" --webhook https://example.com/hook      Each result as it is found\n  keenable monitors create \"q\" --idempotency-key run-42      Safe to retry: the same key returns the same monitor"
-    )]
-    Create {
-        /// The topic in plain words, e.g. "new open-weights LLM releases"
-        query: String,
-
-        #[command(flatten)]
-        flags: MonitorFlags,
-
-        /// Make a retry safe: within 24 hours the same key and body return the monitor the first call created
-        #[arg(long = "idempotency-key", value_name = "KEY")]
-        idempotency_key: Option<String>,
-    },
-
-    /// List your organization's monitors, newest first
-    #[command(
-        after_help = "Examples:\n  keenable monitors list\n  keenable monitors list --status active -p\n  keenable monitors list --name robotics --limit 5"
-    )]
-    List {
-        /// Only monitors with this status
-        #[arg(long, value_parser = ["active", "paused", "disabled", "completed"])]
-        status: Option<String>,
-
-        /// Only monitors whose name contains this
-        #[arg(long)]
-        name: Option<String>,
-
-        /// How many to return (1-100, default 50)
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=100))]
-        limit: Option<u64>,
-
-        /// next_cursor of the previous page
-        #[arg(long)]
-        cursor: Option<String>,
-    },
-
-    /// Show one monitor
-    #[command(after_help = "Example:\n  keenable monitors get mon_123 -p")]
-    Get {
-        /// The monitor's id (mon_...)
-        id: String,
-    },
-
-    /// Change a monitor's name, query, schedule, sites or webhook
-    #[command(
-        after_help = "Only the flags you pass change; the rest stays.\n\nExamples:\n  keenable monitors update mon_123 --query \"open-weights LLM releases and benchmarks\"\n  keenable monitors update mon_123 --every 6h\n  keenable monitors update mon_123 --no-schedule            Run only when triggered\n  keenable monitors update mon_123 --no-webhook             Stop sending events"
-    )]
-    Update {
-        /// The monitor's id (mon_...)
-        id: String,
-
-        /// A new topic
-        #[arg(long)]
-        query: Option<String>,
-
-        #[command(flatten)]
-        flags: MonitorFlags,
-
-        /// Remove the schedule: runs happen only with `keenable monitors trigger`
-        #[arg(long = "no-schedule", conflicts_with_all = ["every", "cron", "once"])]
-        no_schedule: bool,
-
-        /// Remove the webhook
-        #[arg(long = "no-webhook", conflicts_with_all = ["webhook", "events"])]
-        no_webhook: bool,
-    },
-
-    /// Pause a monitor: it stops finding results until resumed
-    #[command(after_help = "Example:\n  keenable monitors pause mon_123")]
-    Pause {
-        /// The monitor's id (mon_...)
-        id: String,
-    },
-
-    /// Resume a paused monitor
-    #[command(after_help = "Example:\n  keenable monitors resume mon_123")]
-    Resume {
-        /// The monitor's id (mon_...)
-        id: String,
-    },
-
-    /// Delete a monitor and every result it found (cannot be undone)
-    #[command(
-        after_help = "Asks first, naming the monitor. Without a terminal it refuses (exit 1, code: confirmation_required)\nunless --yes is on the command line: KEENABLE_YES does not apply, since the delete cannot be undone.\nAgents: confirm with the user before passing --yes. To stop a monitor for a while, pause it instead.\n\nExamples:\n  keenable monitors delete mon_123\n  keenable monitors delete mon_123 --yes   After the user agreed\n  keenable monitors pause mon_123          Stop it without losing its results"
-    )]
-    Delete {
-        /// The monitor's id (mon_...)
-        id: String,
-
-        /// Delete without asking (only this flag: KEENABLE_YES does not apply here)
-        #[arg(short, long)]
-        yes: bool,
-    },
-
-    /// Start a run now, outside the schedule
-    #[command(
-        after_help = "The run collects the results found since the previous run. Check it with `keenable monitors run <id> <run_id>`.\n\nExample:\n  keenable monitors trigger mon_123"
-    )]
-    Trigger {
-        /// The monitor's id (mon_...)
-        id: String,
-    },
-
-    /// List a monitor's runs, newest first
-    #[command(
-        after_help = "Examples:\n  keenable monitors runs mon_123 -p\n  keenable monitors runs mon_123 --limit 1"
-    )]
-    Runs {
-        /// The monitor's id (mon_...)
-        id: String,
-
-        /// How many to return (1-100, default 50)
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=100))]
-        limit: Option<u64>,
-
-        /// next_cursor of the previous page
-        #[arg(long)]
-        cursor: Option<String>,
-    },
-
-    /// Show one run and its results
-    #[command(after_help = "Example:\n  keenable monitors run mon_123 run_456 -p")]
-    Run {
-        /// The monitor's id (mon_...)
-        id: String,
-
-        /// The run's id
-        run_id: String,
-    },
-
-    /// List the results a monitor found, newest first (its last 500)
-    #[command(
-        after_help = "One result per story: same_story counts the copies left out.\n\nExamples:\n  keenable monitors results mon_123 -p\n  keenable monitors results mon_123 --min-importance 4    Only the results not to be missed"
-    )]
-    Results {
-        /// The monitor's id (mon_...)
-        id: String,
-
-        /// How many to return (1-100, default 50)
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=100))]
-        limit: Option<u64>,
-
-        /// next_cursor of the previous page
-        #[arg(long)]
-        cursor: Option<String>,
-
-        /// Only results rated at least this important to the topic (1-5)
-        #[arg(long = "min-importance", value_parser = clap::value_parser!(u8).range(1..=5))]
-        min_importance: Option<u8>,
-    },
-
-    /// List a monitor's webhook deliveries of the last 7 days
-    #[command(
-        after_help = "The place to look when a webhook seems quiet.\n\nExample:\n  keenable monitors deliveries mon_123 -p"
-    )]
-    Deliveries {
-        /// The monitor's id (mon_...)
-        id: String,
-
-        /// How many to return (1-100, default 50)
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=100))]
-        limit: Option<u64>,
-
-        /// next_cursor of the previous page
-        #[arg(long)]
-        cursor: Option<String>,
-    },
-
-    /// Count your organization's monitors by status and schedule
-    #[command(after_help = "Example:\n  keenable monitors stats -p")]
-    Stats,
-}
-
-#[derive(clap::Args)]
 struct FetchArgs {
     /// URLs to fetch (1 to 20, each once; more than one needs an API key); "-" reads URLs from stdin, one per line
     // The 1-to-20 count is checked after "-" is expanded (`stdin_args::resolve_urls`).
@@ -787,7 +505,7 @@ struct SearchArgs {
     #[arg(long = "session-id", value_name = "ID")]
     session_id: Option<String>,
 
-    /// What this search is for: what the query leaves out and what earlier searches found, in one to three sentences (at most 1,000 characters). Keenable uses it together with the query to rank results; use it for multi-step or ambiguous searches
+    /// Strongly encouraged: always fill this in. Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters. It is sent to Keenable, so keep personal and confidential details out of it.
     #[arg(long, value_name = "TEXT")]
     objective: Option<String>,
 
@@ -842,78 +560,6 @@ fn collect_client_flags(
         .collect()
 }
 
-async fn run_monitors(action: MonitorsAction, output: Output, api_key: Option<&str>) {
-    use commands::monitors::{self as m, View};
-    let (call, view) = match action {
-        MonitorsAction::Create {
-            query,
-            flags,
-            idempotency_key,
-        } => {
-            m::create(
-                flags.fields(Some(query), false, false),
-                idempotency_key,
-                output,
-                api_key,
-            )
-            .await;
-            return;
-        }
-        MonitorsAction::Delete { id, yes } => {
-            m::delete(&id, yes, output, api_key).await;
-            return;
-        }
-        MonitorsAction::List {
-            status,
-            name,
-            limit,
-            cursor,
-        } => (m::list_call(status, name, limit, cursor), View::Monitors),
-        MonitorsAction::Get { id } => (m::get_call(&id), View::Monitor),
-        MonitorsAction::Update {
-            id,
-            query,
-            flags,
-            no_schedule,
-            no_webhook,
-        } => {
-            let fields = flags.fields(query, no_schedule, no_webhook);
-            if m::monitor_body(&fields, false)
-                .as_object()
-                .is_some_and(|b| b.is_empty())
-            {
-                exit_usage_error(
-                    &["monitors", "update"],
-                    clap::error::ErrorKind::MissingRequiredArgument,
-                    "nothing to change: pass at least one flag (see `keenable monitors update --help`)",
-                );
-            }
-            (m::update_call(&id, &fields), View::Monitor)
-        }
-        MonitorsAction::Pause { id } => (m::status_call(&id, "paused"), View::Monitor),
-        MonitorsAction::Resume { id } => (m::status_call(&id, "active"), View::Monitor),
-        MonitorsAction::Trigger { id } => (m::trigger_call(&id), View::Run),
-        MonitorsAction::Runs { id, limit, cursor } => {
-            (m::runs_call(&id, limit, cursor), View::Runs)
-        }
-        MonitorsAction::Run { id, run_id } => (m::run_call(&id, &run_id), View::Run),
-        MonitorsAction::Results {
-            id,
-            limit,
-            cursor,
-            min_importance,
-        } => (
-            m::results_call(&id, limit, cursor, min_importance),
-            View::Results,
-        ),
-        MonitorsAction::Deliveries { id, limit, cursor } => {
-            (m::deliveries_call(&id, limit, cursor), View::Deliveries)
-        }
-        MonitorsAction::Stats => (m::stats_call(), View::Plain),
-    };
-    m::run(call, view, output, api_key).await;
-}
-
 /// `-p` / `--json`, the output mode of the agent-facing commands (search,
 /// fetch, monitors), declared once and flattened into each. Global, so
 /// `monitors` takes them before or after its subcommand.
@@ -927,7 +573,7 @@ struct OutputArgs {
     #[arg(long, global = true, conflicts_with = "pretty")]
     json: bool,
 
-    /// Print only these keys of each result (search result, fetched page, monitor, run...) or of the one object, as JSON (comma-separated, repeatable; implies --json)
+    /// Print only these keys of each result (search result, fetched page, monitor, delivery...) or of the one object, as JSON (comma-separated, repeatable; implies --json)
     #[arg(long, value_name = "FIELDS", value_delimiter = ',', value_parser = filter::parse_field, global = true, conflicts_with = "pretty")]
     fields: Vec<String>,
 
@@ -991,7 +637,7 @@ fn tool_selection(command: &Commands, argv: &[String]) -> filter::Selection {
         // clap propagates a global flag given on `monitors` and on its
         // subcommand by keeping only the subcommand's values; read every
         // `--fields` from the command line instead, in order.
-        Some((_, args)) if matches!(command, Commands::Monitors(_) | Commands::LiveMonitors(_)) => {
+        Some((_, args)) if matches!(command, Commands::LiveMonitors(_)) => {
             filter::Selection::new(fields_in_argv(argv), args.jq.clone())
         }
         Some((_, args)) => args.selection(),
@@ -1026,7 +672,6 @@ fn tool_output_args(command: &Commands) -> Option<(&'static str, &OutputArgs)> {
         Commands::Search(args) => Some(("search", &args.output)),
         Commands::Fetch(args) => Some(("fetch", &args.output)),
         Commands::LiveMonitors(args) => Some(("monitors", &args.output)),
-        Commands::Monitors(args) => Some(("monitors", &args.output)),
         _ => None,
     }
 }
@@ -1044,6 +689,27 @@ fn exit_usage_error(path: &[&str], kind: clap::error::ErrorKind, message: &str) 
             .expect("the path names a subcommand");
     }
     command.error(kind, message).exit()
+}
+
+/// Exit with clap's error, or, when clap refused a v1 monitors subcommand
+/// or flag, with a usage error naming its v2 replacement. Help, version and
+/// every other error are clap's own.
+fn exit_parse_error(err: clap::Error) -> ! {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    let context = match err.kind() {
+        ErrorKind::InvalidSubcommand => ContextKind::InvalidSubcommand,
+        ErrorKind::UnknownArgument => ContextKind::InvalidArg,
+        _ => err.exit(),
+    };
+    if let Some(ContextValue::String(token)) = err.get(context) {
+        let argv: Vec<String> = std::env::args_os()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        if let Some((kind, message)) = commands::live_monitors::moved_from_v1(&argv, token) {
+            exit_usage_error(&["monitors"], kind, &message);
+        }
+    }
+    err.exit()
 }
 
 /// The fetch URL count, `-` twice and an argument that is not an http(s)
@@ -1157,7 +823,7 @@ fn main() {
         // writes the environment concurrently.
         unsafe { std::env::remove_var(name) };
     }
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|err| exit_parse_error(err));
     // Local generators: synchronous, no API, no update check (completion runs
     // from shell startup files), so skip building the runtime.
     match &cli.command {
@@ -1326,19 +992,6 @@ async fn run(mut cli: Cli) {
             .await;
         }
         Commands::LiveMonitors(args) => args.execute(mode.expect("monitor output")).await,
-        Commands::Monitors(args) => {
-            let MonitorsArgs {
-                action,
-                output: _,
-                api_key,
-            } = *args;
-            run_monitors(
-                action,
-                mode.expect("monitors has an output mode"),
-                api_key.as_deref(),
-            )
-            .await;
-        }
         Commands::Docs { topic, code, print } => {
             match commands::docs::resolve(topic, code.as_deref()) {
                 Ok(target) => commands::docs::docs(target, print),
@@ -1691,89 +1344,6 @@ mod tests {
                 "query_time": "2026-05-01T00:00:00Z",
             })
         );
-    }
-
-    fn monitors_action(args: &[&str]) -> MonitorsAction {
-        let argv = ["keenable", "monitors-v1"].iter().chain(args);
-        let Commands::Monitors(parsed) = Cli::try_parse_from(argv).expect("args parse").command
-        else {
-            panic!("expected the monitors subcommand");
-        };
-        parsed.action
-    }
-
-    #[test]
-    fn monitors_create_flags_become_the_v1_body() {
-        let MonitorsAction::Create {
-            query,
-            flags,
-            idempotency_key,
-        } = monitors_action(&[
-            "create",
-            "open-weights LLM releases",
-            "--every",
-            "1d",
-            "--max-results",
-            "5",
-            "--exclude-domain",
-            "a.com,b.com",
-            "--webhook",
-            "https://example.com/h",
-            "--event",
-            "monitor.result.found",
-            "--idempotency-key",
-            "k1",
-        ])
-        else {
-            panic!("expected create");
-        };
-        assert_eq!(idempotency_key.as_deref(), Some("k1"));
-        let body = commands::monitors::monitor_body(&flags.fields(Some(query), false, false), true);
-        assert_eq!(
-            body,
-            json!({
-                "search": {"query": "open-weights LLM releases", "max_results": 5, "exclude_domains": ["a.com", "b.com"]},
-                "schedule": {"type": "interval", "value": "1d"},
-                "webhook": {"url": "https://example.com/h", "events": ["monitor.result.found"]}
-            })
-        );
-    }
-
-    #[test]
-    fn monitors_schedule_flags_exclude_each_other() {
-        let argv = [
-            "keenable",
-            "monitors",
-            "create",
-            "q",
-            "--every",
-            "1d",
-            "--cron",
-            "0 9 * * *",
-        ];
-        assert!(Cli::try_parse_from(argv).is_err());
-        let argv = [
-            "keenable",
-            "monitors",
-            "create",
-            "q",
-            "--timezone",
-            "Europe/Paris",
-        ];
-        assert!(
-            Cli::try_parse_from(argv).is_err(),
-            "--timezone needs --cron"
-        );
-        let argv = [
-            "keenable",
-            "monitors",
-            "update",
-            "mon_1",
-            "--no-schedule",
-            "--every",
-            "1d",
-        ];
-        assert!(Cli::try_parse_from(argv).is_err());
     }
 
     #[test]

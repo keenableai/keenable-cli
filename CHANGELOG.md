@@ -10,17 +10,6 @@ that heading into the version number.
 
 ## Unreleased
 
-- **Breaking:** `keenable monitors` now calls Live Monitors v2 (`/v2/monitors`).
-  Commands: `create`, `list`, `get`, `update`, `pause`, `resume`, `trigger`,
-  `deliveries` (the deliveries and their `results`, `--after` to read on),
-  `delete` (restorable for 30 days) and the new `restore`; `results`, `runs`,
-  `run` and `stats` are gone (the v1 commands stay under the hidden
-  `keenable monitors-v1`). Flags: `--query` (or the topic), `--objective`,
-  `--exclude-domain`, `--moderation`, `--max-results N|unlimited`,
-  `--min-importance regular|notable|major`, `--interval` (one unit, from `5m`)
-  or `--cron` with `--timezone`, `--webhook` with `--event` and
-  `--webhook-header "Name: value"`, `--metadata`, `--idempotency-key`;
-  `--every`, `--once`, `--include-domain` and `--text` are gone.
 - `configure-mcp --codex` turns off Codex's built-in web search: it writes
   the top-level `web_search = "disabled"` to `~/.codex/config.toml`, lists
   that change in the plan, and prints it. Without it, Codex calls Keenable's
@@ -32,6 +21,84 @@ that heading into the version number.
   issue when it's on and wasn't kept by choice.
 - The Cursor hint names the current settings path, Cursor Settings → Agents
   → Context and Tools.
+
+## 0.13.1 - 2026-12-12
+
+- `keenable search --objective`: the `--help` text, the README and the agent
+  skills (keenable, keenable-search, keenable-research, keenable-docs-lookup)
+  now carry the standard objective description ("Strongly encouraged: always
+  fill this in. ...") that the Keenable MCP server and SDK tools use, and their
+  search examples pass `--objective`. The old text said to use it for
+  multi-step or ambiguous searches only, and few CLI searches carried one. No
+  change to the flag or the request.
+- The `keenable-monitors` skill now carries the Live Monitors steps of the docs
+  (https://docs.keenable.ai/monitors-setup.md) for the CLI route: reuse by name,
+  pick delivery, create once, prove a delivery arrived. Run `keenable setup
+  skills` again to get it.
+- **Breaking:** the hidden `keenable monitors-v1` command is removed. Use
+  `keenable monitors` (Live Monitors v2). Existing v1 monitors stay reachable
+  through the REST API at `/v1/monitors` until it is retired. The hints for
+  removed v1 commands and flags now point there instead of at `monitors-v1`.
+- `keenable monitors create|update --webhook ... -p` prints the one-time
+  `webhook.secret` on stderr too, so it isn't lost when stdout is discarded.
+- `keenable monitors get` (or any command) on a deleted monitor now hints
+  `keenable monitors restore <ID>` and `keenable monitors list --status
+  deleted`, instead of the API's REST call.
+- **Breaking:** a `keenable monitors` command on a monitor that isn't there
+  (exit 8, `not_found`) now hints `keenable monitors list` and `keenable
+  monitors restore <ID>`. The YAML/JSON `fix` the API sends for it ("Nothing
+  was found for this request: read "message", correct it and retry.") is
+  replaced by that same text (for a deleted monitor, the restore hint); no
+  `fix` is added when the API sent none. A
+  script that matched the old `fix` should read `code: not_found` instead. `restore` points at `keenable monitors list
+  --status deleted`, and `delivery-page` at `keenable monitors deliveries
+  <ID>`.
+- `keenable monitors create --help` leads with a Live Monitor (`--live`).
+- `keenable monitors list -p` prints the command for the next page, with
+  the same filters and `--cursor=<next_cursor>`, on a line of its own when
+  there are more pages. When `--api-key`, `KEENABLE_API_KEY`,
+  `KEENABLE_API_URL` or `KEENABLE_HOME` picked the account, or a value would
+  need quoting, it prints `--cursor=<next_cursor>` to put in place of the
+  current one. YAML and JSON output are unchanged.
+
+## 0.13.0 - 2026-12-09
+
+- **Breaking:** `keenable monitors` now calls Live Monitors v2 (`/v2/monitors`).
+  Commands: `create`, `list`, `get`, `update`, `pause`, `resume`, `trigger`,
+  `deliveries` (the deliveries and their `results`, `--after` to read on),
+  `delivery-page` (more results of one delivery, with `--cursor`),
+  `delete` (restorable for 30 days) and the new `restore`; `results`, `runs`,
+  `run` and `stats` are gone (the v1 commands stay under the hidden
+  `keenable monitors-v1`). Flags: `--query` (or the topic), `--name`,
+  `--objective`, `--exclude-domain`, `--moderation`,
+  `--max-results N|unlimited`, `--min-importance regular|notable|major`,
+  `--deduplicate true|false`, `--interval` (one unit, from `5m`) or `--cron`
+  with `--timezone`, `--webhook` with `--event`,
+  `--webhook-header "Name: value"` and `--webhook-header-env HEADER=VARIABLE`,
+  `--metadata`, `--idempotency-key`; `list` takes `--status`
+  (`active`, `paused` or `deleted`), `--name`, `--metadata`, `--limit` and
+  `--cursor`. `--every`, `--once`, `--include-domain` and `--text` are gone.
+  A removed command or flag exits 2 with its v2 replacement and the
+  `keenable monitors-v1` command, such as
+  `--every was a v1 flag …: use --interval`.
+- **Breaking:** an error response whose body names no error, such as a proxy's or
+  gateway's HTML page, now reads `Request failed (HTTP 502 Bad Gateway)` instead of
+  `Request failed` in `error`. A script that matched the exact text should check the
+  exit code (9 for a server error) or the new `status` instead.
+- `keenable monitors create` and `update` take `--live` (`"schedule": "live"`: each result
+  as soon as it is found). Without a schedule flag, `create` gets the API's default, a
+  delivery every 10 minutes. `update --no-schedule` sends `"live"` too, with a deprecation
+  warning: use `--live`.
+- `keenable monitors create` and `update` take `--snippet-max-length` (180 to 10000, or
+  `default`).
+- `keenable setup skills` includes `keenable-monitors`, a skill for watching topics and
+  reading Live Monitors deliveries.
+- Error objects (YAML and `--json`) of `search`, `fetch`, `monitors` and the agent
+  login steps end with `status`, the HTTP status code of the failed request. A network
+  error, or a refusal before any request (such as `monitors` without a key), has no
+  `status`. New keys go after the existing ones, so scripts that read the
+  other keys are unaffected.
+- Bodyless monitor trigger and restore requests send an explicit zero content length.
 
 ## 0.12.0 - 2026-11-30
 
