@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.13.1 - 2026-12-12
+
 - `keenable search --objective`: the `--help` text, the README and the agent
   skills (keenable, keenable-search, keenable-research, keenable-docs-lookup)
   now carry the standard objective description ("Strongly encouraged: always
