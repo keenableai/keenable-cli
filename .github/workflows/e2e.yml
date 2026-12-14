@@ -205,10 +205,14 @@ jobs:
           # exclude_domains takes a public suffix with a leading dot (.gov,
           # *.gov), documented 2026-11-17 and live in pro search since
           # 2026-11-21; tags up to v0.6.0 still expect these to be rejected.
+          #
+          # POST /v1/fetch accepts a URL sent twice since 2026-12-13 (KEE-2082);
+          # tags up to v0.13.1 still expect a 400 "send each URL once".
           RELEASE_DESELECT: |
             test_search.py::test_bad_exclude_entry_is_rejected_as_sent[.com]
             test_search.py::test_bad_exclude_entry_is_rejected_as_sent[.gov]
             test_search.py::test_bad_exclude_entry_is_rejected_as_sent[*.gov]
+            test_fetch.py::test_duplicate_urls_rejected
         run: |
           # The shell-installer test and daemon tests self-skip on Windows via
           # pytest skipif, so the same invocation works on every platform.

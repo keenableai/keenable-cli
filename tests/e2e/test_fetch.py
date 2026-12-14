@@ -210,10 +210,16 @@ def test_more_than_20_urls_rejected(kn):
     assert res.code == 2
 
 
-def test_duplicate_urls_rejected(kn):
+def test_duplicate_urls_accepted(kn):
+    # The API no longer refuses a URL sent twice (KEE-2082); the CLI passes
+    # duplicates through as given and never checked them itself.
     res = kn("fetch", "https://example.com", "https://example.com")
-    assert res.code == 8  # invalid request
-    assert "send each URL once" in res.yaml()["message"]
+    assert res.code == 0, res.err
+    results = res.yaml()["results"]
+    assert results
+    for page in results:
+        assert "error" not in page, page
+        assert urlparse(page["url"]).hostname == "example.com", page
 
 
 def test_fetch_links_and_max_age(kn):
