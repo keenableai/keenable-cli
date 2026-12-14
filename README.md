@@ -170,6 +170,7 @@ keenable search "query" --acquired-before 2026-05-01       # Date filter
 keenable search "query" --snippet-max-length 2000          # Longer snippets (180-10000)
 keenable search "query" --query-time 2026-01-01T00:00:00Z  # Point-in-time search
 keenable search "query" --session-id agent-run-42          # Group related calls in a session
+keenable search "query" --client-model claude-opus-5-5     # Say which model is calling (or KEENABLE_CLIENT_MODEL)
 keenable search "query" --objective "Find the tokio docs page on spawn_blocking"   # Say what the search is for (used in ranking)
 keenable search "query" --moderation strict                # Remove unsafe results, moderate or strict
 KEENABLE_API_KEY="$KEY" keenable search "query"            # Use a specific API key (or --api-key)
@@ -272,6 +273,7 @@ keenable fetch https://example.com --schema @plans.json   # Typed answer in `str
 keenable fetch https://example.com --links 50 --images 5  # Links (1 to 1000) and images (0 to 25) found on the page
 keenable fetch https://example.com --max-chars 200000   # Raise the 50000-char content cap
 keenable fetch https://example.com --session-id agent-run-42   # Group with related calls in a session
+keenable fetch https://example.com --client-model gpt-5.5      # Say which model is calling (analytics only)
 ```
 
 With a key (`keenable login`, `--api-key` or `KEENABLE_API_KEY`), fetch sends one `POST /v1/fetch` for all URLs. The call counts as one request toward the rate limit, and each page is billed at the fetch price. Without a key, fetch sends one `POST /v1/fetch/public` for one URL through the free tier and takes only `--max-chars`, `--prompt` and `--max-age-hours` (0.6.1 and older: only `--max-age-hours 0`); several URLs, `--schema`, `--links` or `--images` stop before any request with `API key required` and exit code 2.
