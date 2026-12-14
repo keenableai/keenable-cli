@@ -59,7 +59,7 @@ The output has `results`, each with `title`, `url`, `snippet`, and `published_at
   label.
 - `--client-model <ID>` names the model running you, by its exact, versioned id
   (`claude-opus-5-5`, `gpt-5.5`, `anthropic/claude-sonnet-4.5`). Leave it out if you are not
-  sure of the id; a family name such as `claude` is refused. It is used for analytics and
+  sure of the id; a family name such as `claude` is ignored. It is used for analytics and
   doesn't change the results.
 
 ## Keep output small

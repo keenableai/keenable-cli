@@ -13,8 +13,8 @@ that heading into the version number.
 - `keenable search` and `keenable fetch` take `--client-model <ID>`: the exact id of the model
   making the call, such as `claude-opus-5-5`. It is sent as the `X-Keenable-Client-Model` header,
   is also read from `KEENABLE_CLIENT_MODEL` (the flag wins), and is used for analytics only. A
-  value that can't be a model id (spaces, over 100 characters) is exit 2; a placeholder such as
-  `unknown` is refused by the API (exit 8). An unusable `KEENABLE_CLIENT_MODEL` is ignored with a
+  value that can't be a model id (spaces, over 100 characters) is exit 2; the API ignores a
+  placeholder such as `unknown` and still answers. An unusable `KEENABLE_CLIENT_MODEL` is ignored with a
   warning. The `keenable-search` and `keenable-fetch` skills mention it.
 
 ## 0.13.1 - 2026-12-12

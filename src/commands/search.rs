@@ -927,7 +927,7 @@ const CLIENT_MODEL_MAX_CHARS: usize = 100;
 /// Why `id` (already trimmed, not empty) can't be a model id, if it can't:
 /// at most 100 characters of letters, digits and `. _ : / @ + -`, starting
 /// with a letter or digit, as the API takes it. Placeholders such as
-/// `unknown` are left to the API, which refuses them with exit 8.
+/// `unknown` are left to the API, which ignores them.
 fn client_model_problem(id: &str) -> Option<String> {
     let allowed = |c: char| c.is_ascii_alphanumeric() || "._:/@+-".contains(c);
     if id.chars().count() > CLIENT_MODEL_MAX_CHARS {
