@@ -936,8 +936,9 @@ fn client_model_problem(id: &str) -> Option<String> {
         ))
     } else if !id.starts_with(|c: char| c.is_ascii_alphanumeric()) || !id.chars().all(allowed) {
         Some(
-            "must be a model id made of letters, digits and . _ : / @ + - with no spaces, \
-             such as claude-opus-5-5 or gpt-5.5"
+            "must be a model id that starts with a letter or digit, followed by letters, \
+             digits and . _ : / @ + - with no spaces, such as claude-opus-5-5 or gpt-5.5; \
+             leave it out when the model's id doesn't fit"
                 .into(),
         )
     } else {

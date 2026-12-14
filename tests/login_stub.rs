@@ -194,6 +194,7 @@ async fn keenable_with_env(
         // A hung login must not outlive the test that timed out on it.
         .kill_on_drop(true);
     for var in [
+        "KEENABLE_CLIENT_MODEL",
         "KEENABLE_API_KEY",
         "KEENABLE_YES",
         "KEENABLE_NON_INTERACTIVE",

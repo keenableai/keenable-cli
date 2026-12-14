@@ -4,18 +4,20 @@ A local stub API (plain HTTP on 127.0.0.1, through KEENABLE_API_URL) records
 the X-Keenable-Client-Model header and body of every request: the model id
 goes in the header, never the body (older servers refuse unknown body
 fields), through the daemon and on the direct path, and the flag wins over
-the variable.
+the variable. The stub keeps connections open, so the daemon's reuse of one
+connection across two CLI processes shows that it served both calls.
 """
 
 import http.server
 import json
+import os
 import threading
 
 import pytest
 
 pytestmark = pytest.mark.offline
 
-from conftest import PROXY_VARS, Runner
+from conftest import PROXY_VARS, Runner, seed_update_cache
 
 SEARCH_OK = {"query": "q", "results": []}
 FETCH_OK = {"status": "ok", "results": [
@@ -27,18 +29,21 @@ class _Stub(http.server.ThreadingHTTPServer):
 
     def __init__(self):
         self.seen = []
+        self.peers = []
         super().__init__(("127.0.0.1", 0), _Handler)
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
         self.server.seen.append((self.path, self.headers.get("X-Keenable-Client-Model"), body))
+        self.server.peers.append(self.client_address)
         raw = json.dumps(SEARCH_OK if "search" in self.path else FETCH_OK).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -48,6 +53,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture
 def stub(short_home):
+    seed_update_cache(short_home)
     server = _Stub()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
@@ -60,14 +66,14 @@ def stub(short_home):
         return runner(*args, key=False, env={**env, **extra_env})
 
     run.seen = server.seen
+    run.peers = server.peers
     yield run
     runner("logout", key=False, env={"KEENABLE_API_URL": base})
     server.shutdown()
     server.server_close()
 
 
-@pytest.mark.parametrize("extra", [[], ["-v"]], ids=["daemon", "direct"])
-def test_the_model_goes_in_the_header_not_the_body(stub, extra):
+def _search_then_fetch(stub, *extra):
     r = stub("search", "q", "--client-model", "claude-opus-5-5", *extra)
     assert r.code == 0, r.err
     path, header, body = stub.seen[-1]
@@ -79,6 +85,17 @@ def test_the_model_goes_in_the_header_not_the_body(stub, extra):
     path, header, body = stub.seen[-1]
     assert (path, header) == ("/v1/fetch/public", "gpt-5.5")
     assert "client_model" not in body
+
+
+def test_the_model_goes_in_the_header_on_the_direct_path(stub):
+    _search_then_fetch(stub, "-v")
+    assert stub.peers[0] != stub.peers[1]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the daemon runs on macOS and Linux only")
+def test_the_model_goes_in_the_header_through_the_daemon(stub):
+    _search_then_fetch(stub)
+    assert stub.peers[0] == stub.peers[1], "the daemon did not serve both calls"
 
 
 def test_no_header_without_the_flag_or_the_variable(stub):
