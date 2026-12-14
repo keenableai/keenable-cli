@@ -13,7 +13,7 @@ Install, keys and exit codes are in the keenable skill.
 ```text
 keenable fetch <URL>... [--prompt <PROMPT>] [--max-chars <N>] [--max-age-hours <HOURS>]
     [--schema <JSON|@FILE>] [--links <N>] [--images <N>] [--session-id <ID>]
-    [--fields <a,b>] [--jq <EXPR>] [--json | -p]
+    [--client-model <ID>] [--fields <a,b>] [--jq <EXPR>] [--json | -p]
 ```
 
 ## One URL or several

@@ -15,7 +15,7 @@ keenable search <QUERY> [--site <SITE>] [--exclude-domain <DOMAIN>]...
     [--published-after <DATE>] [--published-before <DATE>]
     [--acquired-after <DATE>] [--acquired-before <DATE>] [--query-time <DATE>]
     [--max-results 1-50] [--snippet-max-length 180-10000]
-    [--mode pro|realtime] [--objective <TEXT>] [--session-id <ID>]
+    [--mode pro|realtime] [--objective <TEXT>] [--session-id <ID>] [--client-model <ID>]
     [--moderation moderate|strict] [--fields <a,b>] [--jq <EXPR>] [--json | -p]
 ```
 
@@ -57,6 +57,10 @@ The output has `results`, each with `title`, `url`, `snippet`, and `published_at
   stderr says so). The `mode` key of the output shows which mode ran.
 - `--session-id research-1` groups the searches and fetches of one task. Use a neutral
   label.
+- `--client-model <ID>` names the model running you, by its exact, versioned id
+  (`claude-opus-5-5`, `gpt-5.5`, `anthropic/claude-sonnet-4.5`). Leave it out if you are not
+  sure of the id; a family name such as `claude` is refused. It is used for analytics and
+  doesn't change the results.
 
 ## Keep output small
 

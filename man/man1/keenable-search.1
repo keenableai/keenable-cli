@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-search \- Search the web (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH SYNOPSIS
-\fBkeenable search\fR [\fB\-\-mode\fR <\fIMODE\fR>] [\fB\-\-site\fR <\fISITE\fR>] [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-acquired\-after\fR <\fIACQUIRED_AFTER\fR>] [\fB\-\-acquired\-before\fR <\fIACQUIRED_BEFORE\fR>] [\fB\-\-published\-after\fR <\fIPUBLISHED_AFTER\fR>] [\fB\-\-published\-before\fR <\fIPUBLISHED_BEFORE\fR>] [\fB\-\-snippet\-max\-length\fR <\fISNIPPET_MAX_LENGTH\fR>] [\fB\-\-max\-results\fR <\fIMAX_RESULTS\fR>] [\fB\-\-query\-time\fR <\fIQUERY_TIME\fR>] [\fB\-\-session\-id\fR <\fIID\fR>] [\fB\-\-objective\fR <\fITEXT\fR>] [\fB\-\-moderation\fR <\fILEVEL\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIQUERY\fR>
+\fBkeenable search\fR [\fB\-\-mode\fR <\fIMODE\fR>] [\fB\-\-site\fR <\fISITE\fR>] [\fB\-\-exclude\-domain\fR <\fIDOMAIN\fR>]... [\fB\-\-acquired\-after\fR <\fIACQUIRED_AFTER\fR>] [\fB\-\-acquired\-before\fR <\fIACQUIRED_BEFORE\fR>] [\fB\-\-published\-after\fR <\fIPUBLISHED_AFTER\fR>] [\fB\-\-published\-before\fR <\fIPUBLISHED_BEFORE\fR>] [\fB\-\-snippet\-max\-length\fR <\fISNIPPET_MAX_LENGTH\fR>] [\fB\-\-max\-results\fR <\fIMAX_RESULTS\fR>] [\fB\-\-query\-time\fR <\fIQUERY_TIME\fR>] [\fB\-\-session\-id\fR <\fIID\fR>] [\fB\-\-client\-model\fR <\fIID\fR>] [\fB\-\-objective\fR <\fITEXT\fR>] [\fB\-\-moderation\fR <\fILEVEL\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIQUERY\fR>
 .SH DESCRIPTION
 Search the web (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH OPTIONS
@@ -54,6 +54,9 @@ Point\-in\-time search: only pages available on or before this timestamp (YYYY\-
 .TP
 \fB\-\-session\-id\fR \fI<ID>\fR
 Session ID that groups related searches and fetches (e.g. one agent run)
+.TP
+\fB\-\-client\-model\fR \fI<ID>\fR
+The exact, versioned id of the model making the call (e.g. claude\-opus\-5\-5, gpt\-5.5, anthropic/claude\-sonnet\-4.5). Leave it out if unsure. Used for analytics only; it doesn\*(Aqt change the results. Also read from KEENABLE_CLIENT_MODEL
 .TP
 \fB\-\-objective\fR \fI<TEXT>\fR
 Strongly encouraged: always fill this in. Write 2\-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters. It is sent to Keenable, so keep personal and confidential details out of it
@@ -105,6 +108,7 @@ Examples:
   keenable search "rust async" \-\-max\-results 25                   More results (1\-50, default 10)
   keenable search "AI news" \-\-query\-time 2026\-01\-01T00:00:00Z     Point\-in\-time search
   keenable search "rust async" \-\-session\-id agent\-run\-42           Group related calls in a session
+  keenable search "rust async" \-\-client\-model claude\-opus\-5\-5      Say which model is calling (analytics)
   keenable search "rust async" \-\-objective "Find the tokio docs page on spawn_blocking"   Say what the search is for (used in ranking)
   keenable search "query" \-\-moderation strict                     Remove unsafe results (moderate or strict)
   KEENABLE_API_KEY="$KEY" keenable search "rust async"          Use a specific API key (or \-\-api\-key)

@@ -14,6 +14,11 @@ pub struct DaemonRequest {
     /// Fetch only: groups the call with related searches and fetches.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Search and fetch: the model making the call, sent as the
+    /// `X-Keenable-Client-Model` header (never in the body: older servers
+    /// refuse unknown body fields, and ignore an unknown header).
+    #[serde(default)]
+    pub client_model: Option<String>,
     /// The client's resolved API base URL. Filled in by `daemon_request`;
     /// a daemon started against another base refuses the request.
     #[serde(default)]
@@ -35,8 +40,36 @@ pub struct DaemonRequest {
 }
 
 pub const SESSION_ID_HEADER: &str = "X-Keenable-Session-Id";
+pub const CLIENT_MODEL_HEADER: &str = "X-Keenable-Client-Model";
 
 impl DaemonRequest {
+    fn with_client_model(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.client_model {
+            Some(model) => request.header(CLIENT_MODEL_HEADER, model),
+            None => request,
+        }
+    }
+
+    /// The search call on `base`, shared by the daemon and the direct HTTP
+    /// path: POST /v1/search with `body` (/v1/search/public without a key).
+    /// None when `body` is missing.
+    pub fn search_request(
+        &self,
+        client: &reqwest::Client,
+        base: &str,
+        authenticated: bool,
+    ) -> Option<reqwest::RequestBuilder> {
+        let path = if authenticated {
+            "/v1/search"
+        } else {
+            "/v1/search/public"
+        };
+        let request = client
+            .post(crate::api::api_url_at(base, path))
+            .json(self.body.as_ref()?);
+        Some(self.with_client_model(request))
+    }
+
     /// The fetch call on `base`, shared by the daemon and the direct HTTP
     /// path: POST /v1/fetch with `body` (/v1/fetch/public without a key).
     /// None when `body` is missing.
@@ -54,10 +87,11 @@ impl DaemonRequest {
         let request = client
             .post(crate::api::api_url_at(base, path))
             .json(self.body.as_ref()?);
-        Some(match &self.session_id {
+        let request = match &self.session_id {
             Some(id) => request.header(SESSION_ID_HEADER, id),
             None => request,
-        })
+        };
+        Some(self.with_client_model(request))
     }
 }
 
@@ -601,14 +635,6 @@ mod platform {
         }
     }
 
-    fn endpoint(base: &str, path: &str, authenticated: bool) -> String {
-        if authenticated {
-            format!("{base}{path}")
-        } else {
-            format!("{base}{path}/public")
-        }
-    }
-
     async fn handle_request(
         client: &reqwest::Client,
         base: &str,
@@ -616,19 +642,10 @@ mod platform {
         req: DaemonRequest,
     ) -> DaemonResponse {
         match req.command.as_str() {
-            "search" => {
-                let body = match &req.body {
-                    Some(b) => b.clone(),
-                    None => return err_response("Missing body"),
-                };
-                send_api(
-                    client
-                        .post(endpoint(base, "/v1/search", authenticated))
-                        .json(&body),
-                    authenticated,
-                )
-                .await
-            }
+            "search" => match req.search_request(client, base, authenticated) {
+                Some(request) => send_api(request, authenticated).await,
+                None => err_response("Missing body"),
+            },
             "fetch" => match req.fetch_request(client, base, authenticated) {
                 Some(request) => send_api(request, authenticated).await,
                 None => err_response("Missing urls"),
@@ -1096,6 +1113,67 @@ mod tests {
         // An older CLI always means the default base.
         assert!(!refuses_base(None, DEFAULT_API_BASE_URL));
         assert!(refuses_base(None, "http://127.0.0.1:8080"));
+    }
+
+    #[test]
+    fn search_and_fetch_send_the_client_model_header_only_when_set() {
+        let client = reqwest::Client::new();
+        let body = Some(serde_json::json!({"query": "q", "urls": ["https://example.com"]}));
+        let with = DaemonRequest {
+            body: body.clone(),
+            client_model: Some("claude-opus-5-5".into()),
+            ..Default::default()
+        };
+        let without = DaemonRequest {
+            body,
+            ..Default::default()
+        };
+        for authenticated in [true, false] {
+            let built = [
+                with.search_request(&client, "https://api.example", authenticated),
+                with.fetch_request(&client, "https://api.example", authenticated),
+            ];
+            for request in built {
+                let request = request.unwrap().build().unwrap();
+                assert_eq!(request.headers()[CLIENT_MODEL_HEADER], "claude-opus-5-5");
+            }
+            let built = [
+                without.search_request(&client, "https://api.example", authenticated),
+                without.fetch_request(&client, "https://api.example", authenticated),
+            ];
+            for request in built {
+                let request = request.unwrap().build().unwrap();
+                assert!(request.headers().get(CLIENT_MODEL_HEADER).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn search_posts_its_body_to_the_keyed_or_public_route() {
+        let client = reqwest::Client::new();
+        let req = DaemonRequest {
+            command: "search".into(),
+            body: Some(serde_json::json!({"query": "q"})),
+            ..Default::default()
+        };
+        for (authenticated, path) in [(true, "/v1/search"), (false, "/v1/search/public")] {
+            let built = req
+                .search_request(&client, "https://api.example", authenticated)
+                .unwrap()
+                .build()
+                .unwrap();
+            assert_eq!(built.method(), reqwest::Method::POST);
+            assert_eq!(built.url().as_str(), format!("https://api.example{path}"));
+            let body: Value =
+                serde_json::from_slice(built.body().unwrap().as_bytes().unwrap()).unwrap();
+            assert_eq!(body, serde_json::json!({"query": "q"}));
+        }
+        let no_body = DaemonRequest::default();
+        assert!(
+            no_body
+                .search_request(&client, "https://api.example", true)
+                .is_none()
+        );
     }
 
     #[test]
