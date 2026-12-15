@@ -196,7 +196,7 @@ carries its `warnings` list and each warning also goes to stderr as a
 
 #### Picking fields and filtering with jq
 
-`--fields` and `--jq` work on `search`, `fetch` and `monitors`, and both print JSON:
+`--fields` and `--jq` work on `search`, `fetch`, `monitors` and `feedback`, and both print JSON:
 
 ```bash
 keenable search "rust async" --fields title,url                      # {"query":…,"results":[{"title":…,"url":…},…],…}
@@ -313,9 +313,28 @@ Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domai
 
 v1 monitors have no CLI command since 0.13.1. Existing ones stay reachable with direct HTTP calls to `https://api.keenable.ai/v1/monitors` (with your `X-API-Key`) until that API is retired; responses carry `Deprecation` and `Sunset` headers with the date.
 
+### Feedback
+
+Tell Keenable whether a search, fetch, agent session, monitor or delivery helped, and which results were good or bad. Name one target and one verdict:
+
+```sh
+keenable feedback --search 0193d0aa-5b21-7c3e-9f10-aa11bb22cc33 --negative \
+  --result 1:- --result 3:+ --comment "Asked for the last 7 days; #1 is from 2025."
+keenable feedback --session run-42 --positive            # once, at the end of the task
+keenable feedback --delivery dlv_42 --negative --result 2:-
+keenable feedback --monitor mon_123 --positive --jq .id  # only the id
+```
+
+- `--search` / `--fetch` take the call's `request_id` (`keenable search "query" --jq .request_id`), `--session` the `--session-id` the calls sent, `--monitor` a `mon_` id and `--delivery` a `dlv_` id.
+- `--positive` / `--negative` is the verdict on the target as a whole.
+- `--result POS:+` or `POS:-` (repeatable; search, fetch and delivery only) labels one result: the rank in the search (1 = first), the order of the URLs sent to the fetch, or the position in the whole delivery. A result left out is not judged.
+- `--comment` says what went right or wrong, in up to 2,000 characters. Never put keys, tokens or personal data in it: a comment that looks like a secret is refused (`feedback_contains_secret`, exit 8).
+
+It prints the feedback id (`id: fb_…` in YAML; `-p` prints `Feedback sent: fb_…`). The same feedback sent again within 24 hours gets the same id. It works with or without an API key. Zero-data-retention organizations and calls can't send feedback (`feedback_zdr_unsupported`, exit 3). A monitor or delivery that isn't yours is `feedback_target_not_found`. The API checks the ids, positions and comment; the CLI checks only the shape of each flag (a bad `--result` is exit 2). See [Feedback](https://docs.keenable.ai/api-reference/feedback).
+
 ### Errors and exit codes in scripts
 
-On a failed `search`, `fetch` or `monitors` call, YAML mode prints the structured
+On a failed `search`, `fetch`, `monitors` or `feedback` call, YAML mode prints the structured
 error on stdout (`error`, `type`, `code`, `message`, `fix`, `retry_after`, `hint`, ...)
 and a one-line summary on stderr; `--json` prints the same error object as one
 line of JSON. With `-p`, errors go only to stderr, and the results of a
@@ -554,7 +573,7 @@ keenable docs errors invalid_api_key              # Open one error code's sectio
 keenable docs errors invalid_api_key --print      # Print the URL instead (scripts, agents)
 ```
 
-`keenable docs` opens the page when stdout is a terminal. With `--print`, or when stdout is piped, it prints only the URL on stdout. Topics: `cli` (the default), `install`, `login`, `mcp`, `search`, `fetch`, `monitors`, `config`, `status`, `session`, `errors`, `exit-codes`, `update`, `proxy`, `api-url`, `api`, `rate-limits`; an unknown topic exits 2 and lists them. An error code this CLI doesn't know still gets a link, with a warning on stderr.
+`keenable docs` opens the page when stdout is a terminal. With `--print`, or when stdout is piped, it prints only the URL on stdout. Topics: `cli` (the default), `install`, `login`, `mcp`, `search`, `fetch`, `monitors`, `feedback`, `config`, `status`, `session`, `errors`, `exit-codes`, `update`, `proxy`, `api-url`, `api`, `rate-limits`; an unknown topic exits 2 and lists them. An error code this CLI doesn't know still gets a link, with a warning on stderr.
 
 ## Updating
 

@@ -4,6 +4,7 @@ pub mod config_cmd;
 pub mod configure_mcp;
 pub mod docs;
 pub mod doctor;
+pub mod feedback;
 pub mod ide;
 pub mod live_monitors;
 pub mod login;

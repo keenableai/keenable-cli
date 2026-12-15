@@ -441,7 +441,8 @@ impl ApiError {
     /// Codes whose cause is not what the CLI's status-based hint assumes:
     /// a fetch target refusing or failing (not the key, plan or request), a
     /// private URL (not the key), a pay-per-request payment (not account
-    /// credits), or a rate limit on Keenable's side (not the caller's key).
+    /// credits), a rate limit on Keenable's side (not the caller's key), or
+    /// feedback refused under zero data retention (not the key or plan).
     /// For these the server's `fix` is the right next step.
     fn status_hint_misleads(&self) -> bool {
         self.error_type.as_deref() == Some("target_error")
@@ -456,6 +457,7 @@ impl ApiError {
                         | "monitors_not_enabled"
                         | "monitor_limit_reached"
                         | "public_domain_requires_api_key"
+                        | "feedback_zdr_unsupported"
                 )
             )
     }
@@ -815,6 +817,18 @@ pub fn api_url(path: &str) -> String {
 /// this with the current base.
 pub fn api_url_at(base: &str, path: &str) -> String {
     format!("{}{}", base, path)
+}
+
+/// POST `body` as JSON to `path` on the current API base, once: a failed
+/// send is never retried here.
+pub async fn post_json(client: &Client, path: &str, body: &Value) -> Result<Value, Box<ApiError>> {
+    let resp = client
+        .post(api_url(path))
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| Box::new(ApiError::from_transport(&e)))?;
+    handle_response(resp).await
 }
 
 /// The error is boxed: it is only built on the error path, and keeps

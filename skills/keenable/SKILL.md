@@ -68,3 +68,17 @@ what to do for each are in [references/errors.md](references/errors.md). Exit 4 
 limit: wait `retry_after` seconds. Exit 5 is out of credits: stop and tell the user. When
 a flag is rejected (exit code 2), run `keenable <command> --help` and use what the
 installed version offers.
+
+## Feedback
+
+If a search or fetch result was wrong, stale, blocked or especially useful, you can tell
+Keenable with `keenable feedback`. Name one target (`--search` or `--fetch` with the call's
+`request_id`, `--session` with your `--session-id`, `--monitor`, `--delivery`) and
+`--positive` or `--negative`. `--result 2:-` labels one result by position (1 = first);
+label only results you opened or whose snippet made them clearly good or bad. `--comment`
+is optional: never put secrets or the user's personal data in it. If it returns
+`feedback_zdr_unsupported`, stop sending feedback for this session.
+
+```bash
+keenable feedback --search "$REQUEST_ID" --negative --result 1:- --comment "Asked for the last 7 days; #1 is from 2025."
+```

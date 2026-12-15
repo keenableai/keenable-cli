@@ -27,6 +27,7 @@ DOCS = "https://docs.keenable.ai"
     (("search",), f"{DOCS}/cli#search"),
     (("fetch",), f"{DOCS}/cli#fetch"),
     (("monitors",), f"{DOCS}/cli#monitors"),
+    (("feedback",), f"{DOCS}/api-reference/feedback"),
     (("login",), f"{DOCS}/cli#authentication"),
     (("auth",), f"{DOCS}/cli#authentication"),
     (("configure-mcp",), f"{DOCS}/cli#mcp-setup"),

@@ -10,6 +10,15 @@ that heading into the version number.
 
 ## Unreleased
 
+- New `keenable feedback`: tell Keenable whether a search, fetch, agent session, monitor or
+  delivery helped (`POST /v1/feedback`). Name one target (`--search`, `--fetch`, `--session`,
+  `--monitor` or `--delivery` with its id) and `--positive` or `--negative`; `--result POS:+` /
+  `POS:-` (repeatable) labels single results by position, and `--comment` says what went wrong.
+  It prints the feedback id (`id: fb_…`), works with or without an API key, and takes
+  `--json`, `--fields`, `--jq` and `-p` like search. A malformed `--result` is exit 2; the API
+  checks everything else. `keenable docs feedback` opens its page, and the `keenable` skill
+  mentions it.
+
 - `keenable search` and `keenable fetch` take `--client-model <ID>`: the exact id of the model
   making the call, such as `claude-opus-5-5`. It is sent as the `X-Keenable-Client-Model` header,
   is also read from `KEENABLE_CLIENT_MODEL` (the flag wins), and is used for analytics only. A

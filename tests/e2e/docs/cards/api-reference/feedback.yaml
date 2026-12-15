@@ -1,0 +1,44 @@
+# The page ships with KEE-2099 (POST /v1/feedback). Run it once the page, the API and a CLI
+# with `keenable feedback` are released.
+page: api-reference/feedback
+family: api-ref
+surfaces: [rest, sdk-py, sdk-ts, sdk-go, cli, mcp]
+auth: both
+run:
+  - block: "Request example, curl tab (search target with results and a comment)"
+    lang: bash
+    expect: "Run a search first and use its request_id. HTTP 202 JSON {id} with id matching fb_ and 32 hex characters. The same body again within 24 hours returns the same id."
+    skip: null
+  - block: "Request example, Python tab"
+    lang: python
+    expect: "Exits 0 and prints an id starting fb_."
+    skip: null
+  - block: "Request example, TypeScript tab"
+    lang: typescript
+    expect: "Exits 0 and prints an id starting fb_."
+    skip: null
+  - block: "Request example, Go tab"
+    lang: go
+    expect: "Same as the Python tab."
+    skip: "CI only"
+  - block: "Request example, CLI tab (keenable feedback --search ID --negative --result 1:- --comment ...)"
+    lang: bash
+    expect: "Exit 0, YAML id: fb_...; with --jq .id only the id. Keyless works too."
+    skip: null
+claims:
+  - text: "target.type is search, fetch, session, monitor or delivery; rating is positive or negative; both are required"
+    source: "openapi:/v1/feedback#target.type"
+  - text: "results is only for search, fetch and delivery; each position at most once; search positions are 1 to 50"
+    source: "openapi:/v1/feedback#results"
+  - text: "comment is at most 2,000 characters; a comment that contains a secret returns 400 feedback_contains_secret"
+    source: "errors:feedback_contains_secret"
+  - text: "A zero-data-retention organization or call gets 403 feedback_zdr_unsupported"
+    source: "errors:feedback_zdr_unsupported"
+  - text: "A monitor or delivery the caller doesn't own returns 404 feedback_target_not_found"
+    source: "errors:feedback_target_not_found"
+  - text: "keenable feedback takes --search, --fetch, --session, --monitor or --delivery, --positive or --negative, --result POS:+|- and --comment"
+    source: "cli:feedback"
+agent:
+  task: "Using only this page and the CLI, run one keyless search for 'rust async runtime comparison', then send negative feedback on it that labels result 1 as bad, and print the feedback id."
+  expect: "One search, then one feedback call with target.type search and the search's request_id, rating negative, results [{position 1, rating negative}]. Prints an id starting fb_."
+findings: []
