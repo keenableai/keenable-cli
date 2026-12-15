@@ -17,11 +17,28 @@ from conftest import host_of, host_under, results_of, search_results
 pytestmark = pytest.mark.semantic
 
 
-def site_name(host: str) -> str:
-    # The owner's name without subdomains or TLD: docs.langchain.com and
-    # langchain.dev are both "langchain" (observed live 2026-12-15).
-    labels = host.lower().rstrip(".").split(".")
-    return labels[-2] if len(labels) >= 2 else host
+LANGCHAIN_DOMAINS = ("langchain.com", "langchain.dev")
+
+
+def site_key(host: str) -> str:
+    # Official LangChain hosts count as one site: realtime ranked langchain.dev
+    # first and pro docs.langchain.com (observed live 2026-12-15). Any other
+    # host is compared whole, so two github.io sites stay different.
+    if any(host_under(host, d) for d in LANGCHAIN_DOMAINS):
+        return "langchain"
+    return host
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("a, b, same", [
+    ("langchain.dev", "docs.langchain.com", True),
+    ("www.langchain.com", "langchain.dev", True),
+    ("alice.github.io", "bob.github.io", False),
+    ("langchain.dev", "github.com", False),
+    ("notlangchain.com", "langchain.com", False),
+])
+def test_site_key(a, b, same):
+    assert (site_key(a) == site_key(b)) is same
 
 
 def blob(result) -> str:
@@ -132,5 +149,5 @@ def test_cross_mode_self_consistency(kn):
         results = search_results(kn, "langchain", "--mode", mode)
         assert results, f"no results in {mode} mode"
         top_hosts[mode] = host_of(results[0]["url"])
-    sites = {mode: site_name(host) for mode, host in top_hosts.items()}
+    sites = {mode: site_key(host) for mode, host in top_hosts.items()}
     assert sites["realtime"] == sites["pro"], f"top-1 site flipped: {top_hosts}"
