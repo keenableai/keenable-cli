@@ -19,10 +19,10 @@ that heading into the version number.
   checks everything else. `keenable docs feedback` opens its page, and the `keenable` skill
   mentions it.
 
-- `keenable search` and `keenable fetch` show the call's `request_id` (the id `keenable feedback`
+- `keenable search` and `keenable fetch` show the call's `id` (the id `keenable feedback`
   takes) when the API sends one: a single-URL fetch, keyed or keyless, now keeps it on the printed
-  page in YAML and JSON (`--jq .request_id`), and `-p` prints `Request ID: …` on stderr under the
-  results of a search or fetch.
+  page in YAML and JSON (`--jq .id`), and `-p` prints `id: …` on stderr under the results of a
+  search or fetch.
 
 - `keenable search` and `keenable fetch` take `--client-model <ID>`: the exact id of the model
   making the call, such as `claude-opus-5-5`. It is sent as the `X-Keenable-Client-Model` header,

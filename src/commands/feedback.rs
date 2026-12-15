@@ -29,11 +29,11 @@ const PATH: &str = "/v1/feedback";
 ))]
 #[command(group(ArgGroup::new("rating").required(true).args(["positive", "negative"])))]
 pub struct FeedbackArgs {
-    /// Rate a search: its request_id
+    /// Rate a search: its id
     #[arg(long, value_name = "ID", value_parser = parse_id)]
     search: Option<String>,
 
-    /// Rate a fetch: its request_id
+    /// Rate a fetch: its id
     #[arg(long, value_name = "ID", value_parser = parse_id)]
     fetch: Option<String>,
 

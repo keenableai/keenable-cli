@@ -685,11 +685,11 @@ fn balance_line(data: &Value) -> Option<String> {
     ))
 }
 
-/// Pretty-mode footer line with the call's `request_id`, the id
+/// Pretty-mode footer line with the call's `id`, the id
 /// `keenable feedback --search/--fetch` takes.
-fn request_id_line(data: &Value) -> Option<String> {
-    let id = data["request_id"].as_str().map(str::trim)?;
-    (!id.is_empty()).then(|| format!("Request ID: {}", ui::one_line(id)))
+fn call_id_line(data: &Value) -> Option<String> {
+    let id = data["id"].as_str().map(str::trim)?;
+    (!id.is_empty()).then(|| format!("id: {}", ui::one_line(id)))
 }
 
 /// Display an ApiError according to output mode (pretty, YAML or JSON).
@@ -1344,7 +1344,7 @@ fn print_single_page(page: &Value, output: Output) {
 
 /// The balance and request id under a pretty-mode answer, on stderr.
 fn print_footer(balance: Option<String>, data: &Value) {
-    let lines: Vec<String> = [balance, request_id_line(data)]
+    let lines: Vec<String> = [balance, call_id_line(data)]
         .into_iter()
         .flatten()
         .collect();
@@ -1358,7 +1358,7 @@ fn print_footer(balance: Option<String>, data: &Value) {
 
 /// The only page of a single-URL fetch answer, with the call-level `usage`
 /// (backend #951 on) added when the page has none of its own (older servers
-/// sent one per page) and the call's `request_id`, so YAML and `-p` still
+/// sent one per page) and the call's `id`, so YAML and `-p` still
 /// show both when only the page is printed. None when that result is not a
 /// page object.
 fn single_page_with_call_usage(mut data: Value) -> Option<Value> {
@@ -1368,15 +1368,15 @@ fn single_page_with_call_usage(mut data: Value) -> Option<Value> {
     if !fields.contains_key("usage") && call_usage.is_object() {
         fields.insert("usage".into(), call_usage);
     }
-    add_request_id(fields, &mut data);
+    add_call_id(fields, &mut data);
     Some(page)
 }
 
-/// Copies the call's top-level `request_id` onto a page that has none.
-fn add_request_id(page: &mut serde_json::Map<String, Value>, data: &mut Value) {
-    let id = data["request_id"].take();
-    if !page.contains_key("request_id") && id.is_string() {
-        page.insert("request_id".into(), id);
+/// Copies the call's top-level `id` onto a page that has none.
+fn add_call_id(page: &mut serde_json::Map<String, Value>, data: &mut Value) {
+    let id = data["id"].take();
+    if !page.contains_key("id") && id.is_string() {
+        page.insert("id".into(), id);
     }
 }
 
@@ -1430,7 +1430,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
         let Some(fields) = page.as_object_mut() else {
             handle_api_error((not_a_page(), false), output);
         };
-        add_request_id(fields, &mut data);
+        add_call_id(fields, &mut data);
         normalize_page(&mut page);
         print_single_page(&page, output);
         return;

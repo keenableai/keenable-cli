@@ -73,12 +73,12 @@ installed version offers.
 
 If a search or fetch result was wrong, stale, blocked or especially useful, you can tell
 Keenable with `keenable feedback`. Name one target (`--search` or `--fetch` with the call's
-`request_id`, the `request_id` key in its output, `--session` with your `--session-id`, `--monitor`, `--delivery`) and
+`id`, the top-level `id` key in its output, `--session` with your `--session-id`, `--monitor`, `--delivery`) and
 `--positive` or `--negative`. `--result 2:-` labels one result by position (1 = first);
 label only results you opened or whose snippet made them clearly good or bad. `--comment`
 is optional: never put secrets or the user's personal data in it. If it returns
 `feedback_zdr_unsupported`, stop sending feedback for this session.
 
 ```bash
-keenable feedback --search "$REQUEST_ID" --negative --result 1:- --comment "Asked for the last 7 days; #1 is from 2025."
+keenable feedback --search "$SEARCH_ID" --negative --result 1:- --comment "Asked for the last 7 days; #1 is from 2025."
 ```

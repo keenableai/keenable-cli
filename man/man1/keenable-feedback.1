@@ -10,13 +10,13 @@ Tell Keenable whether a search, fetch, session, monitor or delivery helped (outp
 .SH OPTIONS
 .TP
 \fB\-\-search\fR \fI<ID>\fR
-Rate a search: its request_id
+Rate a search: its id
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
 .TP
 \fB\-\-fetch\fR \fI<ID>\fR
-Rate a fetch: its request_id
+Rate a fetch: its id
 .TP
 \fB\-\-session\fR \fI<ID>\fR
 Rate an agent session: the \-\-session\-id it sent (once, at the end of the task)
@@ -59,7 +59,7 @@ Print help
 .SH EXTRA
 .nf
 Name one target and one verdict:
-  \-\-search ID / \-\-fetch ID   the request_id in that call\*(Aqs output
+  \-\-search ID / \-\-fetch ID   the id in that call\*(Aqs output
   \-\-session ID               the \-\-session\-id the calls sent (rate it once, at the end of the task)
   \-\-monitor ID               a monitor (mon_…): is it useful overall
   \-\-delivery ID              a delivery (dlv_…): was it relevant as a whole
@@ -76,14 +76,14 @@ Works with or without an API key. Zero\-data\-retention organizations and calls 
 feedback (feedback_zdr_unsupported): stop sending it for that session.
 
 Examples:
-  keenable feedback \-\-search "$REQUEST_ID" \-\-negative \-\-result 1:\- \-\-result 3:+ \\
+  keenable feedback \-\-search "$SEARCH_ID" \-\-negative \-\-result 1:\- \-\-result 3:+ \\
     \-\-comment "Asked for the last 7 days; #1 is from 2025."
   keenable feedback \-\-session run\-42 \-\-positive            YAML: id: fb_…
   keenable feedback \-\-delivery dlv_42 \-\-negative \-\-result 2:\- \-p
   keenable feedback \-\-monitor mon_123 \-\-positive \-\-jq .id   Only the id
 
-The request_id of a call: keenable search "query" \-\-jq .request_id (fetch the same;
-\-p prints it as "Request ID: …" on stderr). Servers that send none print none.
+The id of a call: keenable search "query" \-\-jq .id (fetch the same; \-p prints it
+as "id: …" on stderr). Servers that send none print none.
 
 Exit codes:
   0 accepted   1 other error   2 invalid arguments   3 key rejected, or not allowed (zero data

@@ -7,7 +7,7 @@ auth: both
 run:
   - block: "Request example, curl tab (search target with results and a comment)"
     lang: bash
-    expect: "Run a search first and use its request_id. HTTP 202 JSON {id} with id matching fb_ and 32 hex characters. The same body again within 24 hours returns the same id."
+    expect: "Run a search first and use its top-level id (the same value as X-Request-Id). HTTP 202 JSON {id} with id matching fb_ and 32 hex characters. The same body again within 24 hours returns the same id."
     skip: null
   - block: "Request example, Python tab"
     lang: python
