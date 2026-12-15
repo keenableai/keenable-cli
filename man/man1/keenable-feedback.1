@@ -82,7 +82,8 @@ Examples:
   keenable feedback \-\-delivery dlv_42 \-\-negative \-\-result 2:\- \-p
   keenable feedback \-\-monitor mon_123 \-\-positive \-\-jq .id   Only the id
 
-The request_id of a search: keenable search "query" \-\-jq .request_id
+The request_id of a call: keenable search "query" \-\-jq .request_id (fetch the same;
+\-p prints it as "Request ID: …" on stderr). Servers that send none print none.
 
 Exit codes:
   0 accepted   1 other error   2 invalid arguments   3 key rejected, or not allowed (zero data

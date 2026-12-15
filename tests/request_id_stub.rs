@@ -1,0 +1,156 @@
+//! The `request_id` that `keenable feedback --search/--fetch` takes, in the
+//! output of `keenable search` and `keenable fetch`: YAML, JSON and `-p`.
+//! The built binary against a loopback stub. No request leaves the machine.
+
+mod common;
+
+use serde_json::{Value, json};
+
+use common::{KEY, json_out, run_keenable, spawn_stub, temp_home, text};
+
+const REQ: &str = "0193b6f4-7c2a-7d10-9a3e-5c1f2b8e4d61";
+
+fn page(url: &str) -> Value {
+    json!({"url": url, "title": "T", "content": "body"})
+}
+
+async fn stub(fetch_pages: Vec<Value>) -> String {
+    let search = json!({
+        "query": "q",
+        "results": [{"url": "https://a.example/", "title": "A", "snippet": "s"}],
+        "request_id": REQ,
+        "usage": {"balance": {"amount": "9.5", "currency": "usd"}},
+    });
+    let fetch = json!({"results": fetch_pages, "request_id": REQ});
+    let (port, _) = spawn_stub(vec![
+        ("/v1/search", 200, search.to_string()),
+        ("/v1/fetch", 200, fetch.to_string()),
+        ("/v1/fetch/public", 200, fetch.to_string()),
+    ])
+    .await;
+    format!("http://127.0.0.1:{port}")
+}
+
+#[tokio::test]
+async fn search_shows_the_request_id_in_every_mode() {
+    let base = stub(vec![]).await;
+    let home = temp_home("rid", "search");
+
+    let out = run_keenable(&home, &base, &["search", "q", "--json"], Some(KEY), &[]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(json_out(&out)["request_id"], REQ);
+
+    let out = run_keenable(&home, &base, &["search", "q", "-p"], Some(KEY), &[]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains(&format!("Request ID: {REQ}")), "{stderr}");
+    assert!(stderr.contains("Balance left: $9.5"), "{stderr}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn single_url_fetch_keeps_the_call_request_id() {
+    let base = stub(vec![page("https://a.example/")]).await;
+    let home = temp_home("rid", "fetch1");
+    let url = "https://a.example/";
+
+    let out = run_keenable(&home, &base, &["fetch", url, "--json"], Some(KEY), &[]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let data = json_out(&out);
+    assert_eq!(data["url"], url);
+    assert_eq!(data["request_id"], REQ);
+
+    let out = run_keenable(
+        &home,
+        &base,
+        &["fetch", url, "--jq", ".request_id"],
+        Some(KEY),
+        &[],
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), format!("{REQ}\n"));
+
+    let out = run_keenable(&home, &base, &["fetch", url, "-p"], Some(KEY), &[]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains(&format!("Request ID: {REQ}")), "{stderr}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn keyless_fetch_keeps_the_call_request_id() {
+    let base = stub(vec![page("https://a.example/")]).await;
+    let home = temp_home("rid", "keyless");
+    let url = "https://a.example/";
+
+    let out = run_keenable(&home, &base, &["fetch", url, "--json"], None, &[]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(json_out(&out)["request_id"], REQ);
+
+    let out = run_keenable(&home, &base, &["fetch", url, "-p"], None, &[]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains(&format!("Request ID: {REQ}")), "{stderr}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn multi_url_fetch_shows_the_request_id() {
+    let base = stub(vec![page("https://a.example/"), page("https://b.example/")]).await;
+    let home = temp_home("rid", "fetch2");
+    let args = ["fetch", "https://a.example/", "https://b.example/"];
+
+    let mut json_args = args.to_vec();
+    json_args.push("--json");
+    let out = run_keenable(&home, &base, &json_args, Some(KEY), &[]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(json_out(&out)["request_id"], REQ);
+
+    let mut pretty_args = args.to_vec();
+    pretty_args.push("-p");
+    let out = run_keenable(&home, &base, &pretty_args, Some(KEY), &[]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains(&format!("Request ID: {REQ}")), "{stderr}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn no_request_id_line_when_the_server_sends_none() {
+    let (port, _) = spawn_stub(vec![(
+        "/v1/fetch",
+        200,
+        json!({"results": [page("https://a.example/")]}).to_string(),
+    )])
+    .await;
+    let base = format!("http://127.0.0.1:{port}");
+    let home = temp_home("rid", "none");
+
+    let out = run_keenable(
+        &home,
+        &base,
+        &["fetch", "https://a.example/", "--json"],
+        Some(KEY),
+        &[],
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(json_out(&out).get("request_id").is_none());
+
+    let out = run_keenable(
+        &home,
+        &base,
+        &["fetch", "https://a.example/", "-p"],
+        Some(KEY),
+        &[],
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        !text(&out.stderr).contains("Request ID"),
+        "{}",
+        text(&out.stderr)
+    );
+    std::fs::remove_dir_all(&home).ok();
+}

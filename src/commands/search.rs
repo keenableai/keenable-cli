@@ -685,6 +685,13 @@ fn balance_line(data: &Value) -> Option<String> {
     ))
 }
 
+/// Pretty-mode footer line with the call's `request_id`, the id
+/// `keenable feedback --search/--fetch` takes.
+fn request_id_line(data: &Value) -> Option<String> {
+    let id = data["request_id"].as_str().map(str::trim)?;
+    (!id.is_empty()).then(|| format!("Request ID: {}", ui::one_line(id)))
+}
+
 /// Display an ApiError according to output mode (pretty, YAML or JSON).
 /// The next step comes from `ApiError::hint`, worded for the auth state the
 /// request was sent with (a structured `hint` field in YAML and JSON mode).
@@ -904,10 +911,7 @@ pub async fn search(
                     ui::info("No results found.");
                     eprintln!();
                 }
-                if let Some(line) = balance_line(&data) {
-                    ui::hint(&line);
-                    eprintln!();
-                }
+                print_footer(balance_line(&data), &data);
                 return;
             }
             for warning in response_warnings(&data) {
@@ -1335,16 +1339,28 @@ fn print_single_page(page: &Value, output: Output) {
     }
     ui::header("keenable fetch");
     print_page(page);
-    if let Some(line) = balance_line(page) {
-        ui::hint(&line);
+    print_footer(balance_line(page), page);
+}
+
+/// The balance and request id under a pretty-mode answer, on stderr.
+fn print_footer(balance: Option<String>, data: &Value) {
+    let lines: Vec<String> = [balance, request_id_line(data)]
+        .into_iter()
+        .flatten()
+        .collect();
+    for line in &lines {
+        ui::hint(line);
+    }
+    if !lines.is_empty() {
         eprintln!();
     }
 }
 
 /// The only page of a single-URL fetch answer, with the call-level `usage`
 /// (backend #951 on) added when the page has none of its own (older servers
-/// sent one per page), so YAML and `-p` still show the usage when only the
-/// page is printed. None when that result is not a page object.
+/// sent one per page) and the call's `request_id`, so YAML and `-p` still
+/// show both when only the page is printed. None when that result is not a
+/// page object.
 fn single_page_with_call_usage(mut data: Value) -> Option<Value> {
     let mut page = data["results"][0].take();
     let call_usage = data["usage"].take();
@@ -1352,7 +1368,16 @@ fn single_page_with_call_usage(mut data: Value) -> Option<Value> {
     if !fields.contains_key("usage") && call_usage.is_object() {
         fields.insert("usage".into(), call_usage);
     }
+    add_request_id(fields, &mut data);
     Some(page)
+}
+
+/// Copies the call's top-level `request_id` onto a page that has none.
+fn add_request_id(page: &mut serde_json::Map<String, Value>, data: &mut Value) {
+    let id = data["request_id"].take();
+    if !page.contains_key("request_id") && id.is_string() {
+        page.insert("request_id".into(), id);
+    }
 }
 
 fn malformed_response(message: &str) -> ApiError {
@@ -1391,21 +1416,23 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
             Ok(data) => data,
             Err(e) => handle_api_error(*e, output),
         };
-        let Some(page) = data
+        let Some(mut page) = data
             .get_mut("results")
             .and_then(Value::as_array_mut)
             .and_then(|r| r.first_mut())
+            .map(Value::take)
         else {
             handle_api_error((missing_results(), false), output);
         };
-        if is_page_error(page) {
-            handle_api_error((page_error(page), false), output);
+        if is_page_error(&page) {
+            handle_api_error((page_error(&page), false), output);
         }
-        if !page.is_object() {
+        let Some(fields) = page.as_object_mut() else {
             handle_api_error((not_a_page(), false), output);
-        }
-        normalize_page(page);
-        print_single_page(page, output);
+        };
+        add_request_id(fields, &mut data);
+        normalize_page(&mut page);
+        print_single_page(&page, output);
         return;
     }
 
@@ -1461,10 +1488,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
                 print_page(entry);
             }
         }
-        if let Some(line) = batch_balance_line(&data, results) {
-            ui::hint(&line);
-            eprintln!();
-        }
+        print_footer(batch_balance_line(&data, results), &data);
         if all_failed {
             ui::error(&format!("All {} URLs failed.", results.len()));
             eprintln!();

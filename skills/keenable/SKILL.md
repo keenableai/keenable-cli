@@ -73,7 +73,7 @@ installed version offers.
 
 If a search or fetch result was wrong, stale, blocked or especially useful, you can tell
 Keenable with `keenable feedback`. Name one target (`--search` or `--fetch` with the call's
-`request_id`, `--session` with your `--session-id`, `--monitor`, `--delivery`) and
+`request_id`, the `request_id` key in its output, `--session` with your `--session-id`, `--monitor`, `--delivery`) and
 `--positive` or `--negative`. `--result 2:-` labels one result by position (1 = first);
 label only results you opened or whose snippet made them clearly good or bad. `--comment`
 is optional: never put secrets or the user's personal data in it. If it returns

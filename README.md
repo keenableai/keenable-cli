@@ -325,7 +325,8 @@ keenable feedback --delivery dlv_42 --negative --result 2:-
 keenable feedback --monitor mon_123 --positive --jq .id  # only the id
 ```
 
-- `--search` / `--fetch` take the call's `request_id` (`keenable search "query" --jq .request_id`), `--session` the `--session-id` the calls sent, `--monitor` a `mon_` id and `--delivery` a `dlv_` id.
+- `--search` / `--fetch` take the call's `request_id`: a top-level key in the YAML and JSON of `keenable search` and `keenable fetch` (`keenable search "query" --jq .request_id`; a single-URL fetch prints it on the page), and a `Request ID: …` line on stderr with `-p`. A server that sends no `request_id` gets none printed.
+- `--session` takes the `--session-id` the calls sent, `--monitor` a `mon_` id and `--delivery` a `dlv_` id.
 - `--positive` / `--negative` is the verdict on the target as a whole.
 - `--result POS:+` or `POS:-` (repeatable; search, fetch and delivery only) labels one result: the rank in the search (1 = first), the order of the URLs sent to the fetch, or the position in the whole delivery. A result left out is not judged.
 - `--comment` says what went right or wrong, in up to 2,000 characters. Never put keys, tokens or personal data in it: a comment that looks like a secret is refused (`feedback_contains_secret`, exit 8).
