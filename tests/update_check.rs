@@ -102,6 +102,7 @@ async fn keenable(args: &[&str], home: &Path, proxy: &str, ca_file: Option<&Path
     // case, so removing `https_proxy` after setting `HTTPS_PROXY` would
     // remove the test's own proxy.
     for var in [
+        "KEENABLE_CLIENT_MODEL",
         "HTTPS_PROXY",
         "https_proxy",
         "HTTP_PROXY",
@@ -377,6 +378,7 @@ async fn verbose_check_ignores_the_keenable_api_url() {
     let (proxy, home, ca) = setup("verbose", "200 OK", release("v99.0.0")).await;
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
     for var in [
+        "KEENABLE_CLIENT_MODEL",
         "HTTPS_PROXY",
         "https_proxy",
         "NO_PROXY",

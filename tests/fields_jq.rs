@@ -132,6 +132,7 @@ async fn keenable(home: &Path, port: u16, args: &[&str]) -> Output {
         .env("KEENABLE_APP_TITLE", "keenable-cli-test")
         .stdin(std::process::Stdio::null());
     for var in [
+        "KEENABLE_CLIENT_MODEL",
         "HTTPS_PROXY",
         "https_proxy",
         "HTTP_PROXY",

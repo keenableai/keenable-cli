@@ -171,6 +171,7 @@ async fn keenable_via_proxy(
         .env("HTTPS_PROXY", proxy)
         .env("KEENABLE_APP_TITLE", "keenable-cli-test");
     for var in [
+        "KEENABLE_CLIENT_MODEL",
         "https_proxy",
         "HTTP_PROXY",
         "http_proxy",

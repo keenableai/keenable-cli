@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-fetch \- Fetch pages as markdown (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH SYNOPSIS
-\fBkeenable fetch\fR [\fB\-\-max\-chars\fR <\fIMAX_CHARS\fR>] [\fB\-\-prompt\fR <\fIPROMPT\fR>] [\fB\-\-max\-age\-hours\fR <\fIHOURS\fR>] [\fB\-\-schema\fR <\fIJSON|@FILE\fR>] [\fB\-\-links\fR <\fIN\fR>] [\fB\-\-images\fR <\fIN\fR>] [\fB\-\-session\-id\fR <\fIID\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIURL\fR>...
+\fBkeenable fetch\fR [\fB\-\-max\-chars\fR <\fIMAX_CHARS\fR>] [\fB\-\-prompt\fR <\fIPROMPT\fR>] [\fB\-\-max\-age\-hours\fR <\fIHOURS\fR>] [\fB\-\-schema\fR <\fIJSON|@FILE\fR>] [\fB\-\-links\fR <\fIN\fR>] [\fB\-\-images\fR <\fIN\fR>] [\fB\-\-session\-id\fR <\fIID\fR>] [\fB\-\-client\-model\fR <\fIID\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIURL\fR>...
 .SH DESCRIPTION
 Fetch pages as markdown (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
 .SH OPTIONS
@@ -32,6 +32,9 @@ Return up to N images from the page (0 to 25). Needs an API key
 .TP
 \fB\-\-session\-id\fR \fI<ID>\fR
 Session ID that groups related searches and fetches (e.g. one agent run)
+.TP
+\fB\-\-client\-model\fR \fI<ID>\fR
+The exact, versioned id of the model making the call (e.g. claude\-opus\-5\-5, gpt\-5.5, anthropic/claude\-sonnet\-4.5). Leave it out if unsure. Used for analytics only; it doesn\*(Aqt change the results. Also read from KEENABLE_CLIENT_MODEL
 .TP
 \fB\-p\fR, \fB\-\-pretty\fR
 Pretty\-print output for humans instead of YAML
@@ -78,6 +81,7 @@ Examples:
   keenable fetch https://example.com \-\-links 50 \-\-images 5   Links and images found on the page
   keenable fetch https://example.com \-\-max\-chars 200000      Raise the 50000\-char content cap
   keenable fetch https://example.com \-\-session\-id agent\-run\-42   Group with related calls in a session
+  keenable fetch https://example.com \-\-client\-model gpt\-5.5      Say which model is calling (analytics)
   KEENABLE_API_KEY="$KEY" keenable fetch https://example.com   Use a specific API key (or \-\-api\-key)
   keenable fetch https://example.com \-p \-v                   Show proxy, trusted CAs and full errors
 

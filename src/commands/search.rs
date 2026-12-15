@@ -1,9 +1,7 @@
 use colored::Colorize;
 use serde_json::{Value, json};
 
-use crate::api::{
-    ApiError, CAUSE_SEPARATOR, api_key_client, api_url, bare_client, handle_response,
-};
+use crate::api::{ApiError, CAUSE_SEPARATOR, api_key_client, bare_client, handle_response};
 use crate::config;
 use crate::constants::{LEGACY_STANDARD_MODE, SEARCH_MODES};
 use crate::daemon::{self, DaemonRequest};
@@ -139,6 +137,8 @@ pub struct SearchOptions {
     pub objective: Option<String>,
     /// Sent only when given; omitted means no moderation.
     pub moderation: Option<Moderation>,
+    /// The model making the call (`--client-model`), sent as a header.
+    pub client_model: Option<String>,
 }
 
 impl SearchOptions {
@@ -239,14 +239,6 @@ fn blank_flag_key() -> ApiError {
             "Pass the key itself, or leave --api-key out to use the stored key.".into(),
         ),
         ..Default::default()
-    }
-}
-
-fn endpoint(path: &str, authenticated: bool) -> String {
-    if authenticated {
-        api_url(path)
-    } else {
-        api_url(&format!("{}/public", path))
     }
 }
 
@@ -531,14 +523,10 @@ async fn send_direct(
 
     match req.command.as_str() {
         "search" => {
-            let body = req.body.as_ref().ok_or_else(|| missing("body"))?;
-            let resp = client
-                .post(endpoint("/v1/search", authenticated))
-                .json(body)
-                .send()
-                .await
-                .map_err(send_err)?;
-            handle_response(resp).await
+            let request = req
+                .search_request(client, crate::api::api_base(), authenticated)
+                .ok_or_else(|| missing("body"))?;
+            handle_response(request.send().await.map_err(send_err)?).await
         }
         "fetch" => {
             let request = req
@@ -865,6 +853,7 @@ pub async fn search(
     let req = DaemonRequest {
         command: "search".to_string(),
         body: Some(body),
+        client_model: resolve_client_model(options.client_model, output),
         ..Default::default()
     };
 
@@ -931,6 +920,73 @@ pub async fn search(
 }
 
 pub const MAX_FETCH_URLS: usize = 20;
+
+pub const CLIENT_MODEL_ENV: &str = "KEENABLE_CLIENT_MODEL";
+const CLIENT_MODEL_MAX_CHARS: usize = 100;
+
+/// Why `id` (already trimmed, not empty) can't be a model id, if it can't:
+/// at most 100 characters of letters, digits and `. _ : / @ + -`, starting
+/// with a letter or digit, as the API takes it. Placeholders such as
+/// `unknown` are left to the API, which ignores them.
+fn client_model_problem(id: &str) -> Option<String> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "._:/@+-".contains(c);
+    if id.chars().count() > CLIENT_MODEL_MAX_CHARS {
+        Some(format!(
+            "must be at most {CLIENT_MODEL_MAX_CHARS} characters"
+        ))
+    } else if !id.starts_with(|c: char| c.is_ascii_alphanumeric()) || !id.chars().all(allowed) {
+        Some(
+            "must be a model id that starts with a letter or digit, followed by letters, \
+             digits and . _ : / @ + - with no spaces, such as claude-opus-5-5 or gpt-5.5; \
+             leave it out when the model's id doesn't fit"
+                .into(),
+        )
+    } else {
+        None
+    }
+}
+
+/// clap value parser for `--client-model`: a value that can't be a model id
+/// is a usage error (exit 2).
+pub fn parse_client_model(raw: &str) -> Result<String, String> {
+    let id = raw.trim();
+    if id.is_empty() {
+        return Err(
+            "is empty; leave --client-model out when you don't know the exact model id".into(),
+        );
+    }
+    match client_model_problem(id) {
+        Some(problem) => Err(problem),
+        None => Ok(id.to_string()),
+    }
+}
+
+/// The model id to send: `--client-model`, else `KEENABLE_CLIENT_MODEL`.
+/// A blank variable counts as unset; one that can't be a model id is
+/// ignored with a warning, so a bad setting never fails every call.
+pub(crate) fn resolve_client_model(flag: Option<String>, output: Output) -> Option<String> {
+    if flag.is_some() {
+        return flag;
+    }
+    let raw = std::env::var_os(CLIENT_MODEL_ENV)?;
+    let raw = raw.to_string_lossy();
+    let id = raw.trim();
+    if id.is_empty() {
+        return None;
+    }
+    match client_model_problem(id) {
+        None => Some(id.to_string()),
+        Some(problem) => {
+            let warning = format!("ignoring {CLIENT_MODEL_ENV}: it {problem}");
+            if output.is_human() {
+                ui::warning(&warning);
+            } else {
+                ui::warning_line(&warning);
+            }
+            None
+        }
+    }
+}
 
 /// clap value parser for the search query: one that is empty after
 /// trimming is a usage error (exit 2) instead of a round trip to the API.
@@ -1048,6 +1104,8 @@ pub struct FetchOptions {
     pub links: Option<u64>,
     pub images: Option<u64>,
     pub session_id: Option<String>,
+    /// The model making the call (`--client-model`), sent as a header.
+    pub client_model: Option<String>,
 }
 
 fn hours_json(hours: f64) -> Value {
@@ -1112,6 +1170,7 @@ impl FetchOptions {
             body: Some(body),
             keyless: true,
             session_id: self.session_id,
+            client_model: self.client_model,
             ..Default::default()
         }
     }
@@ -1121,6 +1180,7 @@ impl FetchOptions {
             command: "fetch".to_string(),
             body: Some(self.post_body(urls)),
             session_id: self.session_id,
+            client_model: self.client_model,
             ..Default::default()
         }
     }
@@ -1312,6 +1372,8 @@ fn not_a_page() -> ApiError {
 }
 
 pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_key: Option<&str>) {
+    let mut options = options;
+    options.client_model = resolve_client_model(options.client_model.take(), output);
     let api_key = key_override_or_exit(api_key, output);
     let keyed = api_key.is_some() || !matches!(config::stored_key(), config::StoredKey::None);
     let api_key = api_key.as_deref();
@@ -1429,6 +1491,76 @@ mod tests {
 
     const CONSOLE: &str = "(https://keenable.ai/console)";
 
+    #[test]
+    fn client_model_takes_real_model_ids_trimmed() {
+        for id in [
+            "claude-opus-5-5",
+            "gpt-5.5",
+            "anthropic/claude-sonnet-4.5",
+            "us.anthropic.claude-opus-4-5-20251101-v1:0",
+            "claude-opus-4-5@20251101",
+            "llama3.1:8b",
+        ] {
+            assert_eq!(parse_client_model(&format!(" {id} ")).as_deref(), Ok(id));
+        }
+        assert!(parse_client_model(&"a".repeat(100)).is_ok());
+    }
+
+    #[test]
+    fn client_model_refuses_what_cannot_be_a_model_id() {
+        assert!(
+            parse_client_model("  ")
+                .unwrap_err()
+                .contains("leave --client-model out")
+        );
+        assert!(
+            parse_client_model(&"a".repeat(101))
+                .unwrap_err()
+                .contains("at most 100")
+        );
+        for bad in [
+            "Claude Opus 4.5",
+            "-gpt-5",
+            "\"gpt-5\"",
+            "gpt-5\tmini",
+            "gpt-5é",
+        ] {
+            assert!(
+                parse_client_model(bad).unwrap_err().contains("no spaces"),
+                "{bad:?} should be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn the_client_model_flag_wins_over_the_environment() {
+        assert_eq!(
+            resolve_client_model(Some("gpt-5.5".into()), Output::Json).as_deref(),
+            Some("gpt-5.5")
+        );
+    }
+
+    #[test]
+    fn fetch_requests_carry_the_client_model() {
+        let options = || FetchOptions {
+            client_model: Some("gpt-5.5".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            options()
+                .keyed_request(&["https://a.example/".into()])
+                .client_model
+                .as_deref(),
+            Some("gpt-5.5")
+        );
+        assert_eq!(
+            options()
+                .keyless_request("https://a.example/")
+                .client_model
+                .as_deref(),
+            Some("gpt-5.5")
+        );
+    }
     #[test]
     fn an_empty_query_is_refused_and_any_other_kept_as_given() {
         for q in ["", " ", "\t\n"] {
@@ -2263,6 +2395,7 @@ mod tests {
             session_id: None,
             objective: None,
             moderation: None,
+            client_model: Some("gpt-5.5".into()),
         };
         let body = build_search_body("rust async", Some("pro"), &f, &options);
         assert_eq!(
@@ -2403,6 +2536,7 @@ mod tests {
             links: Some(10),
             images: Some(0),
             session_id: Some("sess-1".into()),
+            client_model: Some("gpt-5.5".into()),
         };
         assert_eq!(
             options.post_body(&urls(1)),

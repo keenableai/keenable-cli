@@ -165,6 +165,7 @@ async fn keenable(home: &Path, api_url: &str, args: &[&str], envs: &[(&str, &str
         // A hung command must not outlive the test that timed out on it.
         .kill_on_drop(true);
     for var in [
+        "KEENABLE_CLIENT_MODEL",
         "KEENABLE_API_KEY",
         "KEENABLE_YES",
         "KEENABLE_NON_INTERACTIVE",

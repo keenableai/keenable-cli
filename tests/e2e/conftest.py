@@ -151,6 +151,9 @@ class Runner:
         # tests that want them pass them per call.
         env.pop("KEENABLE_YES", None)
         env.pop("KEENABLE_NON_INTERACTIVE", None)
+        # An exported model id would attribute live calls to it, and an
+        # unusable one adds a warning to stderr; tests that want it pass it.
+        env.pop("KEENABLE_CLIENT_MODEL", None)
         # Set when the suite itself runs inside Claude Code; it makes
         # configure-mcp insist on an explicit --yes for Claude Code changes.
         env.pop("CLAUDECODE", None)
