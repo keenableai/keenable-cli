@@ -1,0 +1,93 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH keenable-feedback 1 "" keenable "Keenable CLI"
+.SH NAME
+keenable\-feedback \- Tell Keenable whether a search, fetch, session, monitor or delivery helped (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
+.SH SYNOPSIS
+\fBkeenable feedback\fR [\fB\-\-search\fR <\fIID\fR>] [\fB\-\-fetch\fR <\fIID\fR>] [\fB\-\-session\fR <\fIID\fR>] [\fB\-\-monitor\fR <\fIID\fR>] [\fB\-\-delivery\fR <\fIID\fR>] [\fB\-\-positive\fR] [\fB\-\-negative\fR] [\fB\-\-result\fR <\fIPOS:+|\-\fR>]... [\fB\-\-comment\fR <\fITEXT\fR>] [\fB\-p\fR|\fB\-\-pretty\fR] [\fB\-\-json\fR] [\fB\-\-fields\fR <\fIFIELDS\fR>]... [\fB\-\-jq\fR <\fIEXPR\fR>] [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+.SH DESCRIPTION
+Tell Keenable whether a search, fetch, session, monitor or delivery helped (outputs YAML by default, use \-p for pretty output or \-\-json for JSON)
+.SH OPTIONS
+.TP
+\fB\-\-search\fR \fI<ID>\fR
+Rate a search: its request_id
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
+.TP
+\fB\-\-fetch\fR \fI<ID>\fR
+Rate a fetch: its request_id
+.TP
+\fB\-\-session\fR \fI<ID>\fR
+Rate an agent session: the \-\-session\-id it sent (once, at the end of the task)
+.TP
+\fB\-\-monitor\fR \fI<ID>\fR
+Rate a monitor as a whole (mon_…)
+.TP
+\fB\-\-delivery\fR \fI<ID>\fR
+Rate a monitor delivery (dlv_…)
+.TP
+\fB\-\-positive\fR
+It helped: the target, taken as a whole, gave what was needed
+.TP
+\fB\-\-negative\fR
+It didn\*(Aqt help
+.TP
+\fB\-\-result\fR \fI<POS:+|\->\fR
+Label one result: POS:+ (good) or POS:\- (bad), POS counting from 1 (repeatable; search, fetch and delivery only)
+.TP
+\fB\-\-comment\fR \fI<TEXT>\fR
+What went right or wrong, in a sentence or two (at most 2,000 characters; never keys, tokens or personal data)
+.TP
+\fB\-p\fR, \fB\-\-pretty\fR
+Pretty\-print output for humans instead of YAML
+.TP
+\fB\-\-json\fR
+Print compact JSON on stdout instead of YAML
+.TP
+\fB\-\-fields\fR \fI<FIELDS>\fR
+Print only these keys of each result (search result, fetched page, monitor, delivery...) or of the one object, as JSON (comma\-separated, repeatable; implies \-\-json)
+.TP
+\fB\-\-jq\fR \fI<EXPR>\fR
+Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
+.TP
+\fB\-\-api\-key\fR \fI<API_KEY>\fR
+API key (overrides stored key)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH EXTRA
+.nf
+Name one target and one verdict:
+  \-\-search ID / \-\-fetch ID   the request_id in that call\*(Aqs output
+  \-\-session ID               the \-\-session\-id the calls sent (rate it once, at the end of the task)
+  \-\-monitor ID               a monitor (mon_…): is it useful overall
+  \-\-delivery ID              a delivery (dlv_…): was it relevant as a whole
+  \-\-positive / \-\-negative    the verdict on the target as a whole
+
+\-\-result POS:+ or POS:\- labels one result (repeatable; search, fetch and delivery only):
+the rank in the search (1 = first), the order of the URLs sent to the fetch, or the
+position in the whole delivery, counting across pages. A result left out is not judged.
+\-\-comment says what went right or wrong. Never put API keys, tokens or personal data in it:
+a comment that looks like a secret is refused.
+
+Prints the feedback id (fb_…). The same feedback sent again within 24 hours gets the same id.
+Works with or without an API key. Zero\-data\-retention organizations and calls can\*(Aqt send
+feedback (feedback_zdr_unsupported): stop sending it for that session.
+
+Examples:
+  keenable feedback \-\-search "$REQUEST_ID" \-\-negative \-\-result 1:\- \-\-result 3:+ \\
+    \-\-comment "Asked for the last 7 days; #1 is from 2025."
+  keenable feedback \-\-session run\-42 \-\-positive            YAML: id: fb_…
+  keenable feedback \-\-delivery dlv_42 \-\-negative \-\-result 2:\- \-p
+  keenable feedback \-\-monitor mon_123 \-\-positive \-\-jq .id   Only the id
+
+The request_id of a search: keenable search "query" \-\-jq .request_id
+
+Exit codes:
+  0 accepted   1 other error   2 invalid arguments   3 key rejected, or not allowed (zero data
+  retention)   4 rate limited   7 network   8 invalid request (an id, position or comment the
+  API refused, or a monitor or delivery that isn\*(Aqt yours)   9 server error (retry later)
+On failure, YAML/JSON print the error on stdout and a one\-line summary on stderr.
+Docs: https://docs.keenable.ai/api\-reference/feedback
+.fi

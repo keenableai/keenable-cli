@@ -150,15 +150,15 @@ const TARGET_NOT_FOUND_HINT: &str = "Check the id: `keenable monitors list` list
 
 /// The key to send: the override, else the one stored for this API base,
 /// else none (keyless). Errors like search does without an override.
-fn resolve_key(override_key: Option<String>) -> Result<Option<String>, ApiError> {
+fn resolve_key(override_key: Option<String>) -> Result<Option<String>, Box<ApiError>> {
     if override_key.is_some() {
         return Ok(override_key);
     }
     if config::home_dir().is_none() {
-        return Err(ApiError::no_home());
+        return Err(Box::new(ApiError::no_home()));
     }
     if let config::StoredKey::OtherBase { saved_for } = config::stored_key() {
-        return Err(stored_key_not_used(&saved_for));
+        return Err(Box::new(stored_key_not_used(&saved_for)));
     }
     Ok(config::get_api_key())
 }
@@ -175,7 +175,7 @@ async fn send(body: &Value, key: Option<&str>) -> Result<Value, Box<ApiError>> {
 
 pub async fn feedback(args: FeedbackArgs, output: Output) {
     let key = resolve_key(key_override_or_exit(args.api_key.as_deref(), output))
-        .unwrap_or_else(|e| handle_api_error((e, false), output));
+        .unwrap_or_else(|e| handle_api_error((*e, false), output));
     let authenticated = key.is_some();
     match send(&args.body(), key.as_deref()).await {
         Ok(data) if output.is_human() => {
