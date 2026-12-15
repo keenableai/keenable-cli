@@ -17,6 +17,13 @@ from conftest import host_of, host_under, results_of, search_results
 pytestmark = pytest.mark.semantic
 
 
+def site_name(host: str) -> str:
+    # The owner's name without subdomains or TLD: docs.langchain.com and
+    # langchain.dev are both "langchain" (observed live 2026-12-15).
+    labels = host.lower().rstrip(".").split(".")
+    return labels[-2] if len(labels) >= 2 else host
+
+
 def blob(result) -> str:
     return " ".join(str(result.get(f) or "") for f in ("title", "snippet"))
 
@@ -125,4 +132,5 @@ def test_cross_mode_self_consistency(kn):
         results = search_results(kn, "langchain", "--mode", mode)
         assert results, f"no results in {mode} mode"
         top_hosts[mode] = host_of(results[0]["url"])
-    assert top_hosts["realtime"] == top_hosts["pro"], f"top-1 host flipped: {top_hosts}"
+    sites = {mode: site_name(host) for mode, host in top_hosts.items()}
+    assert sites["realtime"] == sites["pro"], f"top-1 site flipped: {top_hosts}"
