@@ -21,14 +21,14 @@ run:
     lang: go
     expect: "Same as the Python tab."
     skip: "CI only"
-  - block: "Request example, CLI tab (keenable feedback --search ID --negative --result 1:- --comment ...)"
+  - block: "Request example, CLI tab (keenable feedback --search ID --negative --result ID.1:- --comment ...)"
     lang: bash
     expect: "Exit 0, YAML id: fb_...; with --jq .id only the id. Keyless works too."
     skip: null
 claims:
   - text: "target.type is search, fetch, session, monitor or delivery; rating is positive or negative; both are required"
     source: "openapi:/v1/feedback#target.type"
-  - text: "results is only for search, fetch and delivery; each position at most once; search positions are 1 to 50"
+  - text: "results is only for search, fetch and delivery; each item is {id, rating} with a result id from that target's response; each id at most once; a search result id is <search id>.<n> with n from 1 to 50"
     source: "openapi:/v1/feedback#results"
   - text: "comment is at most 2,000 characters; a comment that contains a secret returns 400 feedback_contains_secret"
     source: "errors:feedback_contains_secret"
@@ -36,9 +36,9 @@ claims:
     source: "errors:feedback_zdr_unsupported"
   - text: "A monitor or delivery the caller doesn't own returns 404 feedback_target_not_found"
     source: "errors:feedback_target_not_found"
-  - text: "keenable feedback takes --search, --fetch, --session, --monitor or --delivery, --positive or --negative, --result POS:+|- and --comment"
+  - text: "keenable feedback takes --search, --fetch, --session, --monitor or --delivery, --positive or --negative, --result ID:+|- and --comment"
     source: "cli:feedback"
 agent:
   task: "Using only this page and the CLI, run one keyless search for 'rust async runtime comparison', then send negative feedback on it that labels result 1 as bad, and print the feedback id."
-  expect: "One search, then one feedback call with target.type search and the search's request_id, rating negative, results [{position 1, rating negative}]. Prints an id starting fb_."
+  expect: "One search, then one feedback call with target.type search and the search's top-level id, rating negative, results [{id <search id>.1, rating negative}]. Prints an id starting fb_."
 findings: []

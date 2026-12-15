@@ -1,5 +1,5 @@
 //! `keenable feedback`: tell Keenable whether a search, fetch, session,
-//! monitor or delivery helped, and label single results by position
+//! monitor or delivery helped, and label single results by their id
 //! (`POST /v1/feedback`). Works with or without a key.
 //!
 //! The API is the only validator: the CLI checks the shape of each flag,
@@ -57,8 +57,8 @@ pub struct FeedbackArgs {
     #[arg(long)]
     negative: bool,
 
-    /// Label one result: POS:+ (good) or POS:- (bad), POS counting from 1 (repeatable; search, fetch and delivery only)
-    #[arg(long = "result", value_name = "POS:+|-", value_parser = parse_result)]
+    /// Label one result by its id: ID:+ (good) or ID:- (bad) (repeatable; search, fetch and delivery only)
+    #[arg(long = "result", value_name = "ID:+|-", value_parser = parse_result)]
     results: Vec<ResultLabel>,
 
     /// What went right or wrong, in a sentence or two (at most 2,000 characters; never keys, tokens or personal data)
@@ -73,10 +73,10 @@ pub struct FeedbackArgs {
     api_key: Option<String>,
 }
 
-/// One `--result`: a position and its label.
+/// One `--result`: a result id and its label.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResultLabel {
-    position: u32,
+    id: String,
     positive: bool,
 }
 
@@ -89,18 +89,27 @@ fn parse_id(raw: &str) -> Result<String, String> {
     Ok(id.to_string())
 }
 
-/// `--result POS:+` or `POS:-`, with POS a whole number from 1.
+/// `--result ID:+` or `ID:-`, with ID a result id from the target's
+/// output. The label is after the last `:`; the id is only trimmed and
+/// checked non-empty.
 fn parse_result(raw: &str) -> Result<ResultLabel, String> {
-    let err = || format!("expected POS:+ or POS:- with POS a whole number from 1, got {raw:?}");
-    let (pos, sign) = raw.trim().split_once(':').ok_or_else(err)?;
-    let position = pos.trim().parse::<u32>().ok().filter(|p| *p >= 1);
+    let err = || {
+        format!(
+            "expected ID:+ or ID:- with ID a result id from the output (such as <search id>.1), got {raw:?}"
+        )
+    };
+    let (id, sign) = raw.trim().rsplit_once(':').ok_or_else(err)?;
+    let id = id.trim();
     let positive = match sign.trim() {
         "+" => true,
         "-" => false,
         _ => return Err(err()),
     };
+    if id.is_empty() {
+        return Err(err());
+    }
     Ok(ResultLabel {
-        position: position.ok_or_else(err)?,
+        id: id.to_string(),
         positive,
     })
 }
@@ -134,7 +143,7 @@ impl FeedbackArgs {
             let results: Vec<Value> = self
                 .results
                 .iter()
-                .map(|r| json!({"position": r.position, "rating": rating(r.positive)}))
+                .map(|r| json!({"id": r.id, "rating": rating(r.positive)}))
                 .collect();
             body.insert("results".into(), Value::Array(results));
         }
@@ -213,23 +222,25 @@ mod tests {
         Cli::try_parse_from(all).map(|c| c.args)
     }
 
+    fn label(id: &str, positive: bool) -> ResultLabel {
+        ResultLabel {
+            id: id.into(),
+            positive,
+        }
+    }
+
     #[test]
     fn result_labels_parse() {
         assert_eq!(
-            parse_result("3:+"),
-            Ok(ResultLabel {
-                position: 3,
-                positive: true
-            })
+            parse_result("0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.3:+"),
+            Ok(label("0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.3", true))
         );
         assert_eq!(
-            parse_result(" 1 : - "),
-            Ok(ResultLabel {
-                position: 1,
-                positive: false
-            })
+            parse_result(" hit_0a1b2c3d4e5f6a7b : - "),
+            Ok(label("hit_0a1b2c3d4e5f6a7b", false))
         );
-        for bad in ["0:+", "-1:+", "3", "3:", "3:x", "3:++", "a:+", ":+", ""] {
+        assert_eq!(parse_result("a:b:+"), Ok(label("a:b", true)));
+        for bad in ["3", "3:", "3:x", "3:++", ":+", " :-", "", "id+"] {
             assert!(parse_result(bad).is_err(), "{bad}");
         }
     }
@@ -241,9 +252,9 @@ mod tests {
             " 0193d0aa-5b21-7c3e-9f10-aa11bb22cc33 ",
             "--negative",
             "--result",
-            "1:-",
+            "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.1:-",
             "--result",
-            "3:+",
+            "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.3:+",
             "--comment",
             "Asked for the last 7 days; #1 is from 2025.",
         ])
@@ -254,8 +265,8 @@ mod tests {
                 "target": {"type": "search", "id": "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33"},
                 "rating": "negative",
                 "results": [
-                    {"position": 1, "rating": "negative"},
-                    {"position": 3, "rating": "positive"}
+                    {"id": "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.1", "rating": "negative"},
+                    {"id": "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.3", "rating": "positive"}
                 ],
                 "comment": "Asked for the last 7 days; #1 is from 2025."
             })
@@ -300,7 +311,7 @@ mod tests {
             Some(ErrorKind::ValueValidation)
         );
         assert_eq!(
-            kind(&["--search", "a", "--positive", "--result", "0:+"]),
+            kind(&["--search", "a", "--positive", "--result", ":+"]),
             Some(ErrorKind::ValueValidation)
         );
     }

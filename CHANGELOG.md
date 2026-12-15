@@ -12,8 +12,8 @@ that heading into the version number.
 
 - New `keenable feedback`: tell Keenable whether a search, fetch, agent session, monitor or
   delivery helped (`POST /v1/feedback`). Name one target (`--search`, `--fetch`, `--session`,
-  `--monitor` or `--delivery` with its id) and `--positive` or `--negative`; `--result POS:+` /
-  `POS:-` (repeatable) labels single results by position, and `--comment` says what went wrong.
+  `--monitor` or `--delivery` with its id) and `--positive` or `--negative`; `--result ID:+` /
+  `ID:-` (repeatable) labels single results by their id, and `--comment` says what went wrong.
   It prints the feedback id (`id: fb_…`), works with or without an API key, and takes
   `--json`, `--fields`, `--jq` and `-p` like search. A malformed `--result` is exit 2; the API
   checks everything else. `keenable docs feedback` opens its page, and the `keenable` skill
@@ -22,7 +22,10 @@ that heading into the version number.
 - `keenable search` and `keenable fetch` show the call's `id` (the id `keenable feedback`
   takes) when the API sends one: a single-URL fetch, keyed or keyless, now keeps it on the printed
   page in YAML and JSON (`--jq .id`), and `-p` prints `id: …` on stderr under the results of a
-  search or fetch.
+  search or fetch. Each search result and each page of a multi-URL fetch carries its own `id`
+  (`<call id>.<n>`, the id `--result` takes) when the API sends one: passed through in YAML and
+  JSON, and printed by `-p` under each search result and on each `[i/n]` page label. A
+  single-URL fetch prints the call's `id` in place of its one page's.
 
 - `keenable search` and `keenable fetch` take `--client-model <ID>`: the exact id of the model
   making the call, such as `claude-opus-5-5`. It is sent as the `X-Keenable-Client-Model` header,

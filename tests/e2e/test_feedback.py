@@ -33,8 +33,8 @@ def test_top_level_help_lists_feedback(kn_offline):
     ("--search", "a", "--positive", "--negative"),
     ("--search", "", "--positive"),
     ("--search", "a", "--positive", "--result", "2"),
-    ("--search", "a", "--positive", "--result", "0:+"),
-    ("--search", "a", "--positive", "--result", "2:x"),
+    ("--search", "a", "--positive", "--result", ":+"),
+    ("--search", "a", "--positive", "--result", "a.2:x"),
     ("--search", "a", "--positive", "-p", "--json"),
 ])
 def test_usage_errors_exit_2_without_a_request(kn_offline, args):

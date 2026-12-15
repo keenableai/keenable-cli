@@ -98,9 +98,9 @@ async fn keyed_search_feedback_posts_the_body_and_prints_the_id() {
             "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33",
             "--negative",
             "--result",
-            "1:-",
+            "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.1:-",
             "--result",
-            "3:+",
+            "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.3:+",
             "--comment",
             "Asked for the last 7 days; #1 is from 2025.",
         ],
@@ -130,8 +130,8 @@ async fn keyed_search_feedback_posts_the_body_and_prints_the_id() {
             "target": {"type": "search", "id": "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33"},
             "rating": "negative",
             "results": [
-                {"position": 1, "rating": "negative"},
-                {"position": 3, "rating": "positive"}
+                {"id": "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.1", "rating": "negative"},
+                {"id": "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.3", "rating": "positive"}
             ],
             "comment": "Asked for the last 7 days; #1 is from 2025."
         }))
@@ -271,7 +271,7 @@ async fn usage_errors_exit_2_before_any_request() {
         &["feedback", "--search", "a", "--fetch", "b", "--positive"],
         &["feedback", "--search", "a", "--positive", "--negative"],
         &["feedback", "--search", "a", "--positive", "--result", "2"],
-        &["feedback", "--search", "a", "--positive", "--result", "0:+"],
+        &["feedback", "--search", "a", "--positive", "--result", ":+"],
         &["feedback", "--search", "a", "--positive", "-p", "--json"],
     ] {
         let out = run_keenable(&home, &base, args, Some(KEY), &[]).await;

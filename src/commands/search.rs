@@ -688,8 +688,14 @@ fn balance_line(data: &Value) -> Option<String> {
 /// Pretty-mode footer line with the call's `id`, the id
 /// `keenable feedback --search/--fetch` takes.
 fn call_id_line(data: &Value) -> Option<String> {
+    id_text(data).map(|id| format!("id: {id}"))
+}
+
+/// A response's or result's `id`, printable on one line; None when absent
+/// or blank.
+fn id_text(data: &Value) -> Option<String> {
     let id = data["id"].as_str().map(str::trim)?;
-    (!id.is_empty()).then(|| format!("id: {}", ui::one_line(id)))
+    (!id.is_empty()).then(|| ui::one_line(id))
 }
 
 /// Display an ApiError according to output mode (pretty, YAML or JSON).
@@ -904,6 +910,9 @@ pub async fn search(
                         }
                         if let Some(dates) = dates_line(result) {
                             outln!("      {}", ui::one_line(&dates).dimmed());
+                        }
+                        if let Some(id) = id_text(result) {
+                            outln!("      {}", format!("id: {id}").dimmed());
                         }
                         outln!();
                     }
@@ -1342,7 +1351,7 @@ fn print_single_page(page: &Value, output: Output) {
     print_footer(balance_line(page), page);
 }
 
-/// The balance and request id under a pretty-mode answer, on stderr.
+/// The balance and the call's `id` under a pretty-mode answer, on stderr.
 fn print_footer(balance: Option<String>, data: &Value) {
     let lines: Vec<String> = [balance, call_id_line(data)]
         .into_iter()
@@ -1372,10 +1381,13 @@ fn single_page_with_call_usage(mut data: Value) -> Option<Value> {
     Some(page)
 }
 
-/// Copies the call's top-level `id` onto a page that has none.
+/// Puts the call's top-level `id` on the printed page, in place of the
+/// page's own result id (`<call id>.1`): `keenable feedback --fetch` takes
+/// the call's id, and one page needs no result label. A page keeps its own
+/// `id` when the call sent none.
 fn add_call_id(page: &mut serde_json::Map<String, Value>, data: &mut Value) {
     let id = data["id"].take();
-    if !page.contains_key("id") && id.is_string() {
+    if id.is_string() {
         page.insert("id".into(), id);
     }
 }
@@ -1469,7 +1481,11 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
     if output.is_human() {
         ui::header(&format!("keenable fetch ({} URLs)", results.len()));
         for (i, entry) in results.iter().enumerate() {
-            outln!("   {}", format!("[{}/{}]", i + 1, results.len()).dimmed());
+            let label = match id_text(entry) {
+                Some(id) => format!("[{}/{}] id: {id}", i + 1, results.len()),
+                None => format!("[{}/{}]", i + 1, results.len()),
+            };
+            outln!("   {}", label.dimmed());
             if is_page_error(entry) {
                 let err = page_error(entry);
                 let url = ui::one_line(entry["url"].as_str().unwrap_or(""));
@@ -2812,6 +2828,14 @@ mod tests {
         assert_eq!(
             single_page_with_call_usage(json!({"results": [page]})),
             Some(page)
+        );
+        // The call's id replaces the page's result id; without one, the page's stays.
+        let numbered = json!({"url": "u", "id": "c.1"});
+        let shown = single_page_with_call_usage(json!({"results": [numbered], "id": "c"}));
+        assert_eq!(shown, Some(json!({"url": "u", "id": "c"})));
+        assert_eq!(
+            single_page_with_call_usage(json!({"results": [numbered]})),
+            Some(numbered)
         );
         // A result that isn't a page object is a malformed answer, not a panic.
         for bad in [json!("invalid page"), json!(null), json!([1])] {
