@@ -335,6 +335,8 @@ keenable feedback --monitor mon_123 --positive --jq .id  # only the id
 
 It prints the feedback id (`id: fb_…` in YAML; `-p` prints `Feedback sent: fb_…`). The same feedback sent again within 24 hours gets the same id. It works with or without an API key. Zero-data-retention organizations and calls can't send feedback (`feedback_zdr_unsupported`, exit 3). A monitor or delivery that isn't yours is `feedback_target_not_found`. The API checks the ids, result ids and comment; the CLI checks only the shape of each flag (a bad `--result` is exit 2). See [Feedback](https://docs.keenable.ai/api-reference/feedback).
 
+When a fetched page fails because of the page or Keenable's fetching (`page_not_found`, any `target_…` code, `content_not_extracted`, `not_stored`), or a search finds nothing, `-p` ends that error (or "No results found.") with the matching command on stderr, on one line, for example `If this page should have worked, tell Keenable: keenable feedback --fetch <id> --negative --result <id>.2:- --comment "<what you expected>"` (no `--result` for a single URL). Replace `<what you expected>` before running it. It is printed only when the response carried an `id`, and never in YAML or JSON output.
+
 ### Errors and exit codes in scripts
 
 On a failed `search`, `fetch`, `monitors` or `feedback` call, YAML mode prints the structured

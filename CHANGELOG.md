@@ -19,6 +19,12 @@ that heading into the version number.
   checks everything else. `keenable docs feedback` opens its page, and the `keenable` skill
   mentions it.
 
+- `keenable fetch -p` and `keenable search -p` suggest feedback at the point of failure: when a
+  page fails because of the page or Keenable's fetching (`page_not_found`, any `target_…` code,
+  `content_not_extracted`, `not_stored`), or a search finds nothing, a hint on stderr gives the
+  `keenable feedback … --negative` command for it, with the result id for a page of a batch. Only
+  when the response carried an `id`; YAML and JSON output are unchanged.
+
 - `keenable search` and `keenable fetch` show the call's `id` (the id `keenable feedback`
   takes) when the API sends one: a single-URL fetch, keyed or keyless, now keeps it on the printed
   page in YAML and JSON (`--jq .id`), and `-p` prints `id: …` on stderr under the results of a

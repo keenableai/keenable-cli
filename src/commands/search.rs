@@ -698,6 +698,79 @@ fn id_text(data: &Value) -> Option<String> {
     (!id.is_empty()).then(|| ui::one_line(id))
 }
 
+/// Fetch error codes caused by the page or by Keenable's fetching and
+/// coverage, where `-p` suggests `keenable feedback --negative`: every
+/// `target_error` of the catalog, plus `not_stored` (no indexed copy). The
+/// caller's own input errors, rate limits, auth, billing and keyless
+/// refusals, and Keenable's 5xx errors get none.
+pub const FEEDBACK_NUDGE_ERRORS: &[&str] = &[
+    "page_not_found",
+    "target_unreachable",
+    "target_timeout",
+    "target_blocked",
+    "target_rate_limited",
+    "target_paywalled",
+    "target_wrong_page",
+    "content_not_extracted",
+    "target_http_error",
+    "not_stored",
+];
+
+/// The call's top-level `id` when it can be pasted into a command as is.
+/// The API sends it only when feedback is on for the caller, so a missing
+/// id means no nudge.
+fn nudge_id(data: &Value) -> Option<&str> {
+    data["id"].as_str().filter(|id| {
+        !id.is_empty()
+            && !id.starts_with('-')
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    })
+}
+
+/// The `keenable feedback` command for a failed fetch, when the failure is
+/// one of `FEEDBACK_NUDGE_ERRORS`. `position` is the URL's 1-based place in
+/// a batch; None for a single URL.
+fn fetch_nudge(err: &ApiError, call_id: Option<&str>, position: Option<usize>) -> Option<String> {
+    let id = call_id?;
+    let code = err.code.as_deref()?;
+    if !FEEDBACK_NUDGE_ERRORS.contains(&code) {
+        return None;
+    }
+    let result = position
+        .map(|n| format!(" --result {id}.{n}:-"))
+        .unwrap_or_default();
+    Some(format!(
+        "If this page should have worked, tell Keenable: keenable feedback --fetch {id} --negative{result} --comment \"<what you expected>\""
+    ))
+}
+
+/// The `keenable feedback` command for a search that found nothing.
+fn search_nudge(data: &Value) -> Option<String> {
+    nudge_id(data).map(|id| {
+        format!(
+            "If you expected results, tell Keenable: keenable feedback --search {id} --negative --comment \"<what you expected>\""
+        )
+    })
+}
+
+/// A single-URL fetch whose page failed: the error, then in `-p` the
+/// feedback command when the failure calls for one, then the exit.
+fn exit_page_error(entry: &Value, call_id: Option<&str>, authenticated: bool, output: Output) -> ! {
+    let err = page_error(entry);
+    match fetch_nudge(&err, call_id, None).filter(|_| output.is_human()) {
+        Some(nudge) => {
+            ui::error(&err.display());
+            print_error_hints(&err, authenticated);
+            ui::command_hint(&nudge);
+            eprintln!();
+            std::process::exit(err.exit_code());
+        }
+        None => handle_api_error((err, authenticated), output),
+    }
+}
+
 /// Display an ApiError according to output mode (pretty, YAML or JSON).
 /// The next step comes from `ApiError::hint`, worded for the auth state the
 /// request was sent with (a structured `hint` field in YAML and JSON mode).
@@ -918,6 +991,9 @@ pub async fn search(
                     }
                 } else {
                     ui::info("No results found.");
+                    if let Some(nudge) = search_nudge(&data) {
+                        ui::command_hint(&nudge);
+                    }
                     eprintln!();
                 }
                 print_footer(balance_line(&data), &data);
@@ -1437,7 +1513,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
             handle_api_error((missing_results(), false), output);
         };
         if is_page_error(&page) {
-            handle_api_error((page_error(&page), false), output);
+            exit_page_error(&page, nudge_id(&data), false, output);
         }
         let Some(fields) = page.as_object_mut() else {
             handle_api_error((not_a_page(), false), output);
@@ -1462,7 +1538,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
 
     if let [only] = results {
         if is_page_error(only) {
-            handle_api_error((page_error(only), true), output);
+            exit_page_error(only, nudge_id(&data), true, output);
         }
         let Some(page) = single_page_with_call_usage(data) else {
             handle_api_error((not_a_page(), true), output);
@@ -1498,6 +1574,9 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
                 ui::error(&format!("{url}: {}", err.display()));
                 if let Some(hint) = err.hint(true) {
                     ui::hint(&ui::printable(&hint));
+                }
+                if let Some(nudge) = fetch_nudge(&err, nudge_id(&data), Some(i + 1)) {
+                    ui::command_hint(&nudge);
                 }
                 eprintln!();
             } else {
@@ -2715,6 +2794,94 @@ mod tests {
         assert_eq!(limited.exit_code(), crate::api::exit_code::RATE_LIMITED);
 
         assert!(!is_page_error(&json!({"url": "u", "content": "c"})));
+    }
+
+    fn failed_with(code: &str) -> ApiError {
+        page_error(&json!({"url": "u", "error": {"status": 404, "error": "x", "code": code}}))
+    }
+
+    #[test]
+    fn a_page_failure_names_the_feedback_command() {
+        let id = Some("abc-1");
+        assert_eq!(
+            fetch_nudge(&failed_with("page_not_found"), id, Some(2)).unwrap(),
+            "If this page should have worked, tell Keenable: keenable feedback --fetch abc-1 --negative --result abc-1.2:- --comment \"<what you expected>\""
+        );
+        assert_eq!(
+            fetch_nudge(&failed_with("content_not_extracted"), id, None).unwrap(),
+            "If this page should have worked, tell Keenable: keenable feedback --fetch abc-1 --negative --comment \"<what you expected>\""
+        );
+        for code in FEEDBACK_NUDGE_ERRORS {
+            assert!(
+                fetch_nudge(&failed_with(code), id, None).is_some(),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_feedback_command_for_the_callers_own_errors_or_without_an_id() {
+        for code in [
+            "invalid_parameter",
+            "private_url_not_allowed",
+            "rate_limit_per_second",
+            "insufficient_credits",
+            "public_domain_requires_api_key",
+            "fetcher_unavailable",
+        ] {
+            assert!(
+                fetch_nudge(&failed_with(code), Some("abc"), None).is_none(),
+                "{code}"
+            );
+        }
+        assert!(fetch_nudge(&failed_with("page_not_found"), None, Some(1)).is_none());
+        let no_code = page_error(&json!({"url": "u", "error": {"status": 404, "error": "x"}}));
+        assert!(fetch_nudge(&no_code, Some("abc"), None).is_none());
+    }
+
+    #[test]
+    fn the_nudge_id_must_paste_as_is() {
+        assert_eq!(
+            nudge_id(&json!({"id": "0193b6f4-7c2a.x_1"})),
+            Some("0193b6f4-7c2a.x_1")
+        );
+        for bad in [
+            json!({}),
+            json!({"id": ""}),
+            json!({"id": "a b"}),
+            json!({"id": "-x"}),
+            json!({"id": "a;b"}),
+            json!({"id": 7}),
+        ] {
+            assert_eq!(nudge_id(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_empty_search_names_the_feedback_command() {
+        assert_eq!(
+            search_nudge(&json!({"id": "s1", "results": []})).unwrap(),
+            "If you expected results, tell Keenable: keenable feedback --search s1 --negative --comment \"<what you expected>\""
+        );
+        assert!(search_nudge(&json!({"results": []})).is_none());
+    }
+
+    #[test]
+    fn the_nudge_commands_parse() {
+        use clap::Parser;
+        for line in [
+            fetch_nudge(&failed_with("page_not_found"), Some("f1"), Some(3)).unwrap(),
+            fetch_nudge(&failed_with("page_not_found"), Some("f1"), None).unwrap(),
+            search_nudge(&json!({"id": "s1"})).unwrap(),
+        ] {
+            let cmd = line.split_once(": ").unwrap().1;
+            let mut args: Vec<String> = Vec::new();
+            let (head, comment) = cmd.split_once(" --comment ").unwrap();
+            args.extend(head.split(' ').map(str::to_string));
+            args.push("--comment".into());
+            args.push(comment.trim_matches('"').to_string());
+            crate::Cli::try_parse_from(&args).unwrap_or_else(|e| panic!("{line}: {e}"));
+        }
     }
 
     #[test]

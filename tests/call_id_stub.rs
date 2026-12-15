@@ -168,3 +168,159 @@ async fn no_id_line_when_the_server_sends_none() {
     assert!(!text(&out.stderr).contains("id: "), "{}", text(&out.stderr));
     std::fs::remove_dir_all(&home).ok();
 }
+
+const FETCH_NUDGE: &str =
+    "If this page should have worked, tell Keenable: keenable feedback --fetch";
+const SEARCH_NUDGE: &str = "If you expected results, tell Keenable: keenable feedback --search";
+
+fn failed(url: &str, code: &str) -> Value {
+    json!({"url": url, "error": {"error": "Not found", "status": 404, "type": "target_error", "code": code}})
+}
+
+async fn failing_stub(fetch: Value) -> String {
+    let search = json!({"query": "q", "results": [], "id": ID});
+    let (port, _) = spawn_stub(vec![
+        ("/v1/search", 200, search.to_string()),
+        ("/v1/search/public", 200, search.to_string()),
+        ("/v1/fetch", 200, fetch.to_string()),
+        ("/v1/fetch/public", 200, fetch.to_string()),
+    ])
+    .await;
+    format!("http://127.0.0.1:{port}")
+}
+
+#[tokio::test]
+async fn a_failed_page_in_a_batch_names_the_feedback_command_in_pretty_mode_only() {
+    let fetch = json!({"id": ID, "results": [
+        numbered("https://a.example/", 1),
+        failed("https://b.example/", "page_not_found"),
+        failed("https://c.example/", "invalid_parameter"),
+    ]});
+    let base = failing_stub(fetch).await;
+    let home = temp_home("nudge", "batch");
+    let urls = [
+        "fetch",
+        "https://a.example/",
+        "https://b.example/",
+        "https://c.example/",
+    ];
+
+    let mut args = urls.to_vec();
+    args.push("-p");
+    let out = run_keenable(&home, &base, &args, Some(KEY), &[]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    let expected = format!(
+        "{FETCH_NUDGE} {ID} --negative --result {ID}.2:- --comment \"<what you expected>\"\n"
+    );
+    assert!(stderr.contains(&expected), "{stderr}");
+    assert_eq!(stderr.matches(FETCH_NUDGE).count(), 1, "{stderr}");
+    assert!(!text(&out.stdout).contains(FETCH_NUDGE));
+
+    for extra in [&["--json"][..], &["--fields", "url"][..], &[][..]] {
+        let mut args = urls.to_vec();
+        args.extend_from_slice(extra);
+        let out = run_keenable(&home, &base, &args, Some(KEY), &[]).await;
+        assert!(
+            !text(&out.stderr).contains("tell Keenable"),
+            "{}",
+            text(&out.stderr)
+        );
+        assert!(!text(&out.stdout).contains("tell Keenable"));
+    }
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn a_failed_single_url_names_the_feedback_command_without_result() {
+    let fetch = json!({"id": ID, "results": [failed("https://b.example/", "target_blocked")]});
+    let base = failing_stub(fetch).await;
+    let home = temp_home("nudge", "single");
+
+    for key in [Some(KEY), None] {
+        let out = run_keenable(
+            &home,
+            &base,
+            &["fetch", "https://b.example/", "-p"],
+            key,
+            &[],
+        )
+        .await;
+        assert_eq!(out.status.code(), Some(6), "{}", text(&out.stderr));
+        let stderr = text(&out.stderr);
+        let expected = format!("{FETCH_NUDGE} {ID} --negative --comment \"<what you expected>\"\n");
+        assert!(stderr.contains(&expected), "{stderr}");
+
+        let out = run_keenable(&home, &base, &["fetch", "https://b.example/"], key, &[]).await;
+        assert_eq!(out.status.code(), Some(6));
+        assert!(
+            !text(&out.stderr).contains("tell Keenable"),
+            "{}",
+            text(&out.stderr)
+        );
+        assert!(!text(&out.stdout).contains("tell Keenable"));
+    }
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn no_feedback_command_without_an_id() {
+    let fetch = json!({"results": [failed("https://b.example/", "page_not_found")]});
+    let (port, _) = spawn_stub(vec![
+        (
+            "/v1/search",
+            200,
+            json!({"query": "q", "results": []}).to_string(),
+        ),
+        ("/v1/fetch", 200, fetch.to_string()),
+    ])
+    .await;
+    let base = format!("http://127.0.0.1:{port}");
+    let home = temp_home("nudge", "noid");
+
+    let out = run_keenable(
+        &home,
+        &base,
+        &["fetch", "https://b.example/", "-p"],
+        Some(KEY),
+        &[],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(6));
+    assert!(
+        !text(&out.stderr).contains("tell Keenable"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    let out = run_keenable(&home, &base, &["search", "q", "-p"], Some(KEY), &[]).await;
+    assert!(out.status.success());
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("No results found."), "{stderr}");
+    assert!(!stderr.contains("tell Keenable"), "{stderr}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn an_empty_search_names_the_feedback_command_in_pretty_mode_only() {
+    let base = failing_stub(json!({"results": []})).await;
+    let home = temp_home("nudge", "search");
+
+    let out = run_keenable(&home, &base, &["search", "q", "-p"], Some(KEY), &[]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    let expected = format!("{SEARCH_NUDGE} {ID} --negative --comment \"<what you expected>\"\n");
+    assert!(stderr.contains(&expected), "{stderr}");
+
+    for args in [vec!["search", "q"], vec!["search", "q", "--json"]] {
+        let out = run_keenable(&home, &base, &args, Some(KEY), &[]).await;
+        assert!(out.status.success());
+        assert!(
+            !text(&out.stderr).contains("tell Keenable"),
+            "{}",
+            text(&out.stderr)
+        );
+        assert!(!text(&out.stdout).contains("tell Keenable"));
+    }
+    std::fs::remove_dir_all(&home).ok();
+}

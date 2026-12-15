@@ -330,6 +330,12 @@ pub fn hint(msg: &str) {
     print_wrapped("\n    ", msg, |s| s.dimmed());
 }
 
+/// Print a hint holding a command to paste, like `hint` but never wrapped,
+/// so the command stays on one line however narrow the terminal is.
+pub fn command_hint(msg: &str) {
+    eprintln!("\n    {}", one_line(msg).dimmed());
+}
+
 /// Print an indented info line.
 pub fn info(msg: &str) {
     print_wrapped("    ", msg, |s| s.normal());
