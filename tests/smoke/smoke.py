@@ -204,7 +204,7 @@ def mcp_post(url: str, headers: dict, msg: dict) -> tuple[dict | None, dict]:
         return json.loads(res.read(MCP_MAX_BYTES)), resp_headers
 
 
-def mcp_call(key: bool, tool: str, arguments: dict) -> str:
+def mcp_call(key: bool, tool: str, arguments: dict) -> list[str]:
     url = f"{MCP_BASE}/mcp" if key else f"{MCP_BASE}/mcp-public"
     headers = {"X-API-Key": API_KEY} if key else {}
     init, resp_headers = mcp_post(url, headers, {
@@ -221,18 +221,21 @@ def mcp_call(key: bool, tool: str, arguments: dict) -> str:
         "params": {"name": tool, "arguments": arguments},
     })
     assert res and "result" in res, f"JSON-RPC error: {res}"
-    text = "".join(c.get("text", "") for c in res["result"].get("content", []))
+    blocks = [c.get("text", "") for c in res["result"].get("content", [])]
+    text = "".join(blocks)
     if res["result"].get("isError"):
         if not key:
             for code in SHARED_IP_LIMITS:
                 if code in text:
                     raise Note(f"{code} on the shared runner IP")
         raise AssertionError(f"tool error: {text[:300]}")
-    return text
+    return blocks
 
 
 def mcp_search(key: bool) -> str:
-    text = mcp_call(key, "search_web_pages", {"query": QUERY, "output_format": "json"})
+    # The first block is the response; a later one carries the session_id hint.
+    blocks = mcp_call(key, "search_web_pages", {"query": QUERY, "output_format": "json"})
+    text = blocks[0] if blocks else ""
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
@@ -244,7 +247,8 @@ def mcp_search(key: bool) -> str:
 
 
 def mcp_fetch() -> str:
-    assert FETCH_BODY in mcp_call(True, "fetch_page_content", {"urls": [FETCH_URL]}), "page body missing"
+    assert FETCH_BODY in "".join(mcp_call(True, "fetch_page_content", {"urls": [FETCH_URL]})), \
+        "page body missing"
     return "page read"
 
 
