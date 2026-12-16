@@ -210,8 +210,12 @@ fn accepted_id(data: &Value) -> Option<&str> {
     data["id"].as_str().filter(|id| !id.trim().is_empty())
 }
 
-fn missing_feedback_id() -> ApiError {
+/// A success without a feedback id, with the status and request id it
+/// came with.
+fn missing_feedback_id(status: u16, request_id: Option<String>) -> ApiError {
     ApiError {
+        status,
+        request_id,
         error: "Unexpected answer from the API".into(),
         message: Some(format!(
             "POST {PATH} answered without a feedback id, so the feedback was not confirmed"
@@ -221,14 +225,18 @@ fn missing_feedback_id() -> ApiError {
     }
 }
 
-async fn send(body: &Value, key: Option<HeaderValue>) -> Result<Value, Box<ApiError>> {
+/// Send the feedback once; the answer and its feedback id.
+async fn send(body: &Value, key: Option<HeaderValue>) -> Result<(Value, String), Box<ApiError>> {
     net::check_cert_file().map_err(|e| Box::new(ApiError::from(e)))?;
     let client = single_send_client(key).map_err(|e| Box::new(ApiError::from(e)))?;
-    let data = api::post_json(&client, PATH, body).await?;
-    if accepted_id(&data).is_none() {
-        return Err(Box::new(missing_feedback_id()));
+    let answer = api::post_json(&client, PATH, body).await?;
+    match accepted_id(&answer.data).map(str::to_string) {
+        Some(id) => Ok((answer.data, id)),
+        None => Err(Box::new(missing_feedback_id(
+            answer.status,
+            answer.request_id,
+        ))),
     }
-    Ok(data)
 }
 
 pub async fn feedback(args: FeedbackArgs, output: Output) {
@@ -238,13 +246,12 @@ pub async fn feedback(args: FeedbackArgs, output: Output) {
     let header = key_header(key.as_deref())
         .unwrap_or_else(|e| handle_api_error((*e, authenticated), output));
     match send(&args.body(), header).await {
-        Ok(data) if output.is_human() => {
+        Ok((_, id)) if output.is_human() => {
             ui::header("keenable feedback");
-            let id = accepted_id(&data).unwrap_or_default();
-            outln!("   Feedback sent: {}", ui::one_line(id));
+            outln!("   Feedback sent: {}", ui::one_line(&id));
             eprintln!();
         }
-        Ok(data) => print_result(&data, output, Shape::Object),
+        Ok((data, _)) => print_result(&data, output, Shape::Object),
         Err(mut e) => {
             if e.code.as_deref() == Some("feedback_target_not_found") {
                 e.command_hint = Some(TARGET_NOT_FOUND_HINT.into());

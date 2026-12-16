@@ -260,6 +260,17 @@ async fn an_answer_without_a_feedback_id_is_an_error() {
                 "{}",
                 text(&out.stdout)
             );
+            if mode == "--json" {
+                let err = json_out(&out);
+                assert_eq!(err["status"], 202, "{err}");
+                assert_eq!(err["request_id"], "req_stub", "{err}");
+            } else {
+                assert!(
+                    text(&out.stderr).contains("req_stub"),
+                    "{}",
+                    text(&out.stderr)
+                );
+            }
         }
         let _ = std::fs::remove_dir_all(home);
     }
@@ -313,5 +324,46 @@ async fn an_unreadable_config_is_an_error_not_keyless_feedback() {
     .await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(log.lock().unwrap()[0].api_key.is_none());
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn the_key_stored_for_this_base_is_sent() {
+    let (base, log) = stub(202, accepted()).await;
+    let home = temp_home("feedback", "stored");
+    write_config(&home, &json!({"api_keys": {&base: KEY}}));
+    let out = run_keenable(
+        &home,
+        &base,
+        &["feedback", "--session", "s1", "--positive", "--json"],
+        None,
+        &[],
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].api_key.as_deref(), Some(KEY));
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn only_a_production_key_under_another_base_sends_nothing() {
+    let (base, log) = stub(202, accepted()).await;
+    let home = temp_home("feedback", "otherbase");
+    write_config(&home, &json!({"api_key": KEY}));
+    let out = run_keenable(
+        &home,
+        &base,
+        &["feedback", "--session", "s1", "--positive", "--json"],
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(log.lock().unwrap().is_empty());
+    for stream in [&out.stdout, &out.stderr] {
+        assert!(!text(stream).contains(KEY));
+    }
     let _ = std::fs::remove_dir_all(home);
 }

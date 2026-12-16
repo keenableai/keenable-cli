@@ -665,6 +665,17 @@ pub fn api_key_header(api_key: &str) -> Option<reqwest::header::HeaderValue> {
     key.parse().ok()
 }
 
+/// The builder every API client starts from: the user agent, `headers`
+/// and the 60 s timeout.
+fn api_client_builder(
+    headers: reqwest::header::HeaderMap,
+) -> Result<reqwest::ClientBuilder, net::CertFileError> {
+    Ok(net::client_builder()?
+        .user_agent(USER_AGENT)
+        .default_headers(headers)
+        .timeout(std::time::Duration::from_secs(60)))
+}
+
 pub fn api_key_client(api_key: &str) -> Result<Client, net::CertFileError> {
     let mut headers = base_headers();
     // Keys from --api-key or a hand-edited config may carry stray whitespace
@@ -673,10 +684,7 @@ pub fn api_key_client(api_key: &str) -> Result<Client, net::CertFileError> {
     if let Some(value) = api_key_header(api_key) {
         headers.insert("X-API-Key", value);
     }
-    Ok(net::client_builder()?
-        .user_agent(USER_AGENT)
-        .default_headers(headers)
-        .timeout(std::time::Duration::from_secs(60))
+    Ok(api_client_builder(headers)?
         .build()
         .expect("HTTP client config is valid"))
 }
@@ -691,10 +699,7 @@ pub fn single_send_client(
     if let Some(value) = key {
         headers.insert("X-API-Key", value);
     }
-    Ok(net::client_builder()?
-        .user_agent(USER_AGENT)
-        .default_headers(headers)
-        .timeout(std::time::Duration::from_secs(60))
+    Ok(api_client_builder(headers)?
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .build()
@@ -702,10 +707,7 @@ pub fn single_send_client(
 }
 
 pub fn bare_client() -> Result<Client, net::CertFileError> {
-    Ok(net::client_builder()?
-        .user_agent(USER_AGENT)
-        .default_headers(base_headers())
-        .timeout(std::time::Duration::from_secs(60))
+    Ok(api_client_builder(base_headers())?
         .build()
         .expect("HTTP client config is valid"))
 }
@@ -839,16 +841,31 @@ pub fn api_url_at(base: &str, path: &str) -> String {
     format!("{}{}", base, path)
 }
 
+/// A successful answer, with the HTTP status and `X-Request-Id` it came
+/// with, for a caller that still checks the body.
+pub struct Answer {
+    pub data: Value,
+    pub status: u16,
+    pub request_id: Option<String>,
+}
+
 /// POST `body` as JSON to `path` on the current API base, once: a failed
 /// send is never retried here.
-pub async fn post_json(client: &Client, path: &str, body: &Value) -> Result<Value, Box<ApiError>> {
+pub async fn post_json(client: &Client, path: &str, body: &Value) -> Result<Answer, Box<ApiError>> {
     let resp = client
         .post(api_url(path))
         .json(body)
         .send()
         .await
         .map_err(|e| Box::new(ApiError::from_transport(&e)))?;
-    handle_response(resp).await
+    let status = resp.status().as_u16();
+    let request_id = request_id(&resp);
+    let data = handle_response(resp).await?;
+    Ok(Answer {
+        data,
+        status,
+        request_id,
+    })
 }
 
 /// The error is boxed: it is only built on the error path, and keeps
