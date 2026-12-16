@@ -367,9 +367,11 @@ mod tests {
 
     #[test]
     fn a_key_that_cannot_be_a_header_is_refused_not_dropped() {
-        assert!(key_header(None).unwrap().is_none());
-        assert!(key_header(Some("keen_x")).unwrap().is_some());
-        let err = key_header(Some("keen_x\nkeen_y")).unwrap_err();
+        assert!(matches!(key_header(None), Ok(None)));
+        assert!(matches!(key_header(Some("keen_x")), Ok(Some(_))));
+        let Err(err) = key_header(Some("keen_x\nkeen_y")) else {
+            panic!("a key with a line break must be refused");
+        };
         assert_eq!(err.error, "Invalid API key");
         assert!(!err.display().contains("keen_"), "{}", err.display());
     }
