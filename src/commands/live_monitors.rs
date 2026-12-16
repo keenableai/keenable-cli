@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 use super::monitors::{self, Call, View};
+use super::search::account_overridden;
 use crate::{OutputArgs, output::Output};
 
 #[derive(Args)]
@@ -404,22 +405,6 @@ fn list_filters(
         });
     }
     filters
-}
-
-/// Variables that pick the key, the API or the stored config. A one-shot
-/// `VAR=… keenable …` can't be told from an exported one, so a printed
-/// command could page another organization's list.
-const ACCOUNT_ENV: [&str; 3] = [
-    "KEENABLE_API_KEY",
-    crate::constants::API_URL_ENV,
-    "KEENABLE_HOME",
-];
-
-fn account_overridden(api_key_flag: bool) -> bool {
-    api_key_flag
-        || ACCOUNT_ENV
-            .iter()
-            .any(|var| std::env::var_os(var).is_some_and(|v| !v.is_empty()))
 }
 
 /// `keenable monitors list` with these filters, for the next-page hint;

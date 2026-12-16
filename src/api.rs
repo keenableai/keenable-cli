@@ -657,7 +657,7 @@ pub async fn get_json_at(
 
 /// The `X-API-Key` header value for `api_key`; None for a blank key or one
 /// that is not a valid header value.
-fn api_key_header(api_key: &str) -> Option<reqwest::header::HeaderValue> {
+pub fn api_key_header(api_key: &str) -> Option<reqwest::header::HeaderValue> {
     let key = api_key.trim();
     if key.is_empty() {
         return None;
@@ -677,6 +677,26 @@ pub fn api_key_client(api_key: &str) -> Result<Client, net::CertFileError> {
         .user_agent(USER_AGENT)
         .default_headers(headers)
         .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .expect("HTTP client config is valid"))
+}
+
+/// A client whose request reaches the API at most once: redirects are
+/// never followed (a 307/308 would send the body again) and nothing is
+/// retried. `key` is the `X-API-Key` header, or None for a keyless call.
+pub fn single_send_client(
+    key: Option<reqwest::header::HeaderValue>,
+) -> Result<Client, net::CertFileError> {
+    let mut headers = base_headers();
+    if let Some(value) = key {
+        headers.insert("X-API-Key", value);
+    }
+    Ok(net::client_builder()?
+        .user_agent(USER_AGENT)
+        .default_headers(headers)
+        .timeout(std::time::Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .build()
         .expect("HTTP client config is valid"))
 }

@@ -95,11 +95,12 @@ async fn keyless_fetch_keeps_the_call_id() {
     let home = temp_home("rid", "keyless");
     let url = "https://a.example/";
 
-    let out = run_keenable(&home, &base, &["fetch", url, "--json"], None, &[]).await;
+    // -v: the direct path, so no daemon outlives the removed home.
+    let out = run_keenable(&home, &base, &["fetch", url, "--json", "-v"], None, &[]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(json_out(&out)["id"], FETCH_ID);
 
-    let out = run_keenable(&home, &base, &["fetch", url, "-p"], None, &[]).await;
+    let out = run_keenable(&home, &base, &["fetch", url, "-p", "-v"], None, &[]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stderr = text(&out.stderr);
     assert!(stderr.contains(&format!("id: {FETCH_ID}")), "{stderr}");
@@ -177,9 +178,10 @@ async fn no_id_line_when_the_server_sends_none() {
     std::fs::remove_dir_all(&home).ok();
 }
 
-const FETCH_NUDGE: &str =
-    "If this page should have worked, tell Keenable: keenable feedback --fetch";
-const SEARCH_NUDGE: &str = "If you expected results, tell Keenable: keenable feedback --search";
+// Every run here sets KEENABLE_HOME and KEENABLE_API_URL: an account
+// override, so the nudge asks to repeat those settings.
+const FETCH_NUDGE: &str = "If this page should have worked, tell Keenable with this call's --api-key and KEENABLE_* settings: keenable feedback --fetch";
+const SEARCH_NUDGE: &str = "If you expected results, tell Keenable with this call's --api-key and KEENABLE_* settings: keenable feedback --search";
 
 fn failed(url: &str, code: &str) -> Value {
     json!({"url": url, "error": {"error": "Not found", "status": 404, "type": "target_error", "code": code}})
@@ -246,11 +248,13 @@ async fn a_failed_single_url_names_the_feedback_command_without_result() {
     let base = failing_stub(fetch).await;
     let home = temp_home("nudge", "single");
 
+    // -v: the direct path, so the keyless runs start no daemon that would
+    // outlive the removed home.
     for key in [Some(KEY), None] {
         let out = run_keenable(
             &home,
             &base,
-            &["fetch", "https://b.example/", "-p"],
+            &["fetch", "https://b.example/", "-p", "-v"],
             key,
             &[],
         )
@@ -261,7 +265,14 @@ async fn a_failed_single_url_names_the_feedback_command_without_result() {
             format!("{FETCH_NUDGE} {FETCH_ID} --negative --comment \"<what you expected>\"\n");
         assert!(stderr.contains(&expected), "{stderr}");
 
-        let out = run_keenable(&home, &base, &["fetch", "https://b.example/"], key, &[]).await;
+        let out = run_keenable(
+            &home,
+            &base,
+            &["fetch", "https://b.example/", "-v"],
+            key,
+            &[],
+        )
+        .await;
         assert_eq!(out.status.code(), Some(6));
         assert!(
             !text(&out.stderr).contains("tell Keenable"),

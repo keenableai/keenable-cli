@@ -79,12 +79,15 @@ pub fn temp_dir(prefix: &str, name: &str) -> PathBuf {
     dir
 }
 
-/// One request the stub received: method, path and `X-API-Key`.
+/// One request the stub received: method, path, `X-API-Key`, every header
+/// (names lowercased) and the JSON body, if any.
 #[derive(Clone, Debug)]
 pub struct Seen {
     pub method: String,
     pub path: String,
     pub api_key: Option<String>,
+    pub headers: HashMap<String, String>,
+    pub body: Option<Value>,
 }
 
 pub type Log = Arc<Mutex<Vec<Seen>>>;
@@ -133,33 +136,42 @@ async fn serve(stream: TcpStream, seen: Log, routes: Routes) -> std::io::Result<
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_string();
     let path = parts.next().unwrap_or_default().to_string();
-    let (mut content_length, mut api_key) = (0usize, None);
+    let mut headers = HashMap::new();
     loop {
         line.clear();
         if stream.read_line(&mut line).await? == 0 || line == "\r\n" {
             break;
         }
         if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse().unwrap_or(0);
-            } else if name.eq_ignore_ascii_case("x-api-key") {
-                api_key = Some(value.trim().to_string());
-            }
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
         }
     }
+    let content_length = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let mut body = vec![0; content_length];
     stream.read_exact(&mut body).await?;
     let (status, payload) = routes
         .get(path.as_str())
         .cloned()
         .unwrap_or((404, r#"{"error":"Not found"}"#.into()));
+    // A 3xx sends the client back to the same path, same origin: a client
+    // that follows it shows up as a second request.
+    let location = if (300..400).contains(&status) {
+        format!("location: {path}\r\n")
+    } else {
+        String::new()
+    };
     seen.lock().unwrap().push(Seen {
         method,
         path,
-        api_key,
+        api_key: headers.get("x-api-key").cloned(),
+        body: serde_json::from_slice(&body).ok(),
+        headers,
     });
     let response = format!(
-        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nx-request-id: req_stub\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
+        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nx-request-id: req_stub\r\n{location}content-length: {}\r\nconnection: close\r\n\r\n{payload}",
         payload.len(),
     );
     stream.get_mut().write_all(response.as_bytes()).await?;

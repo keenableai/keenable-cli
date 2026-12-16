@@ -8,11 +8,13 @@
 //! knows search and fetch.
 
 use clap::{ArgGroup, Args};
+use reqwest::header::HeaderValue;
 use serde_json::{Map, Value, json};
 
 use crate::OutputArgs;
-use crate::api::{self, ApiError, api_key_client, bare_client};
+use crate::api::{self, ApiError, api_key_header, single_send_client};
 use crate::commands::search::{handle_api_error, key_override_or_exit, stored_key_not_used};
+use crate::commands::status::unreadable_config;
 use crate::config;
 use crate::filter::Shape;
 use crate::net;
@@ -158,7 +160,8 @@ impl FeedbackArgs {
 const TARGET_NOT_FOUND_HINT: &str = "Check the id: `keenable monitors list` lists your monitors, and `keenable monitors deliveries <ID>` a monitor's deliveries.";
 
 /// The key to send: the override, else the one stored for this API base,
-/// else none (keyless). Errors like search does without an override.
+/// else none (keyless). A config that can't be read is an error, never
+/// "no key": the feedback must not go out anonymously by accident.
 fn resolve_key(override_key: Option<String>) -> Result<Option<String>, Box<ApiError>> {
     if override_key.is_some() {
         return Ok(override_key);
@@ -166,33 +169,79 @@ fn resolve_key(override_key: Option<String>) -> Result<Option<String>, Box<ApiEr
     if config::home_dir().is_none() {
         return Err(Box::new(ApiError::no_home()));
     }
-    if let config::StoredKey::OtherBase { saved_for } = config::stored_key() {
-        return Err(Box::new(stored_key_not_used(&saved_for)));
+    let cfg = config::read_config_checked()
+        .map_err(|(path, why)| Box::new(unreadable_config(&path, &why)))?;
+    match config::stored_key_in(&cfg) {
+        config::StoredKey::Usable(key) => Ok(Some(key)),
+        config::StoredKey::None => Ok(None),
+        config::StoredKey::OtherBase { saved_for } => {
+            Err(Box::new(stored_key_not_used(&saved_for)))
+        }
     }
-    Ok(config::get_api_key())
 }
 
-async fn send(body: &Value, key: Option<&str>) -> Result<Value, Box<ApiError>> {
-    net::check_cert_file().map_err(|e| Box::new(ApiError::from(e)))?;
-    let client = match key {
-        Some(key) => api_key_client(key),
-        None => bare_client(),
+/// The `X-API-Key` header for `key`. A key that can't be sent as a header
+/// (a line break inside it) is an error: dropping the header would send
+/// the feedback keyless.
+fn key_header(key: Option<&str>) -> Result<Option<HeaderValue>, Box<ApiError>> {
+    match key {
+        None => Ok(None),
+        Some(key) => api_key_header(key)
+            .map(Some)
+            .ok_or_else(|| Box::new(unsendable_key())),
     }
-    .map_err(|e| Box::new(ApiError::from(e)))?;
-    api::post_json(&client, PATH, body).await
+}
+
+fn unsendable_key() -> ApiError {
+    ApiError {
+        error: "Invalid API key".into(),
+        message: Some(
+            "The API key holds characters an HTTP header can't carry (such as a line break); nothing was sent.".into(),
+        ),
+        transport_hint: Some(
+            "Check --api-key, KEENABLE_API_KEY or the stored key (`keenable status`).".into(),
+        ),
+        ..Default::default()
+    }
+}
+
+/// The feedback id of an accepted answer: a non-blank string `id`.
+fn accepted_id(data: &Value) -> Option<&str> {
+    data["id"].as_str().filter(|id| !id.trim().is_empty())
+}
+
+fn missing_feedback_id() -> ApiError {
+    ApiError {
+        error: "Unexpected answer from the API".into(),
+        message: Some(format!(
+            "POST {PATH} answered without a feedback id, so the feedback was not confirmed"
+        )),
+        transport_hint: Some("Check KEENABLE_API_URL: it must point at the Keenable API.".into()),
+        ..Default::default()
+    }
+}
+
+async fn send(body: &Value, key: Option<HeaderValue>) -> Result<Value, Box<ApiError>> {
+    net::check_cert_file().map_err(|e| Box::new(ApiError::from(e)))?;
+    let client = single_send_client(key).map_err(|e| Box::new(ApiError::from(e)))?;
+    let data = api::post_json(&client, PATH, body).await?;
+    if accepted_id(&data).is_none() {
+        return Err(Box::new(missing_feedback_id()));
+    }
+    Ok(data)
 }
 
 pub async fn feedback(args: FeedbackArgs, output: Output) {
     let key = resolve_key(key_override_or_exit(args.api_key.as_deref(), output))
         .unwrap_or_else(|e| handle_api_error((*e, false), output));
     let authenticated = key.is_some();
-    match send(&args.body(), key.as_deref()).await {
+    let header = key_header(key.as_deref())
+        .unwrap_or_else(|e| handle_api_error((*e, authenticated), output));
+    match send(&args.body(), header).await {
         Ok(data) if output.is_human() => {
             ui::header("keenable feedback");
-            match data["id"].as_str() {
-                Some(id) => outln!("   Feedback sent: {}", ui::one_line(id)),
-                None => outln!("   Feedback sent."),
-            }
+            let id = accepted_id(&data).unwrap_or_default();
+            outln!("   Feedback sent: {}", ui::one_line(id));
             eprintln!();
         }
         Ok(data) => print_result(&data, output, Shape::Object),
@@ -314,6 +363,29 @@ mod tests {
             kind(&["--search", "a", "--positive", "--result", ":+"]),
             Some(ErrorKind::ValueValidation)
         );
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_a_header_is_refused_not_dropped() {
+        assert!(key_header(None).unwrap().is_none());
+        assert!(key_header(Some("keen_x")).unwrap().is_some());
+        let err = key_header(Some("keen_x\nkeen_y")).unwrap_err();
+        assert_eq!(err.error, "Invalid API key");
+        assert!(!err.display().contains("keen_"), "{}", err.display());
+    }
+
+    #[test]
+    fn only_a_non_blank_string_id_is_an_accepted_answer() {
+        assert_eq!(accepted_id(&json!({"id": "fbk_a", "x": 1})), Some("fbk_a"));
+        for bad in [
+            json!({}),
+            json!({"id": ""}),
+            json!({"id": "  "}),
+            json!({"id": 7}),
+            json!(null),
+        ] {
+            assert_eq!(accepted_id(&bad), None, "{bad}");
+        }
     }
 
     #[test]

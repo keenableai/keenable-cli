@@ -4,79 +4,14 @@
 
 mod common;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
 
-use common::{KEY, json_out, run_keenable, temp_home, text};
+use common::{KEY, Log, json_out, run_keenable, spawn_stub, temp_home, text, write_config};
 
-/// One request the stub received.
-#[derive(Clone, Debug)]
-struct Seen {
-    method: String,
-    path: String,
-    headers: HashMap<String, String>,
-    body: Option<Value>,
-}
-
-type Log = Arc<Mutex<Vec<Seen>>>;
-
-/// Answer every request with `status` and `body`; returns the base URL.
+/// Answer `POST /v1/feedback` with `status` and `body`; returns the base URL.
 async fn stub(status: u16, body: Value) -> (String, Log) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let log = Log::default();
-    let seen = log.clone();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let (seen, body) = (seen.clone(), body.clone());
-            tokio::spawn(async move {
-                let _ = serve(stream, seen, status, body).await;
-            });
-        }
-    });
+    let (port, log) = spawn_stub(vec![("/v1/feedback", status, body.to_string())]).await;
     (format!("http://127.0.0.1:{port}"), log)
-}
-
-async fn serve(stream: TcpStream, seen: Log, status: u16, payload: Value) -> std::io::Result<()> {
-    let mut stream = BufReader::new(stream);
-    let mut line = String::new();
-    stream.read_line(&mut line).await?;
-    let mut parts = line.split_whitespace();
-    let method = parts.next().unwrap_or_default().to_string();
-    let path = parts.next().unwrap_or_default().to_string();
-    let mut headers = HashMap::new();
-    loop {
-        line.clear();
-        if stream.read_line(&mut line).await? == 0 || line == "\r\n" {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
-        }
-    }
-    let len = headers
-        .get("content-length")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let mut raw = vec![0; len];
-    stream.read_exact(&mut raw).await?;
-    seen.lock().unwrap().push(Seen {
-        method,
-        path,
-        headers,
-        body: serde_json::from_slice(&raw).ok(),
-    });
-    let payload = payload.to_string();
-    let response = format!(
-        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nx-request-id: req_stub\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
-        payload.len()
-    );
-    stream.get_mut().write_all(response.as_bytes()).await?;
-    stream.get_mut().shutdown().await
 }
 
 const ACCEPTED: &str = "fbk_tide-pear-lunar-bolt-moss-ink-dove-elm";
@@ -283,5 +218,100 @@ async fn usage_errors_exit_2_before_any_request() {
         );
     }
     assert!(log.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn a_redirect_is_not_followed_so_the_feedback_is_posted_once() {
+    for status in [307, 308] {
+        let (base, log) = stub(status, accepted()).await;
+        let home = temp_home("feedback", "redirect");
+        let out = run_keenable(
+            &home,
+            &base,
+            &["feedback", "--session", "s1", "--positive", "--json"],
+            Some(KEY),
+            &[],
+        )
+        .await;
+        assert_ne!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(log.lock().unwrap().len(), 1, "{status}");
+        let _ = std::fs::remove_dir_all(home);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_without_a_feedback_id_is_an_error() {
+    for body in [json!({}), json!({"id": ""}), json!({"id": 7})] {
+        let (base, _log) = stub(202, body.clone()).await;
+        let home = temp_home("feedback", "noid");
+        for mode in ["-p", "--json"] {
+            let out = run_keenable(
+                &home,
+                &base,
+                &["feedback", "--session", "s1", "--positive", mode],
+                Some(KEY),
+                &[],
+            )
+            .await;
+            assert_eq!(out.status.code(), Some(1), "{body} {mode}");
+            assert!(
+                !text(&out.stdout).contains("Feedback sent"),
+                "{}",
+                text(&out.stdout)
+            );
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_a_header_is_never_sent_keyless() {
+    let (base, log) = stub(202, accepted()).await;
+    let home = temp_home("feedback", "badkey");
+    let out = run_keenable(
+        &home,
+        &base,
+        &["feedback", "--session", "s1", "--positive", "--json"],
+        Some("keen_test_abc\nkeen_test_def"),
+        &[],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(json_out(&out)["error"], "Invalid API key");
+    assert!(!text(&out.stdout).contains("keen_test_abc"));
+    assert!(!text(&out.stderr).contains("keen_test_abc"));
+    assert!(log.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn an_unreadable_config_is_an_error_not_keyless_feedback() {
+    let (base, log) = stub(202, accepted()).await;
+    let home = temp_home("feedback", "badconfig");
+    std::fs::write(home.join(".keenable/config.json"), "{not json").unwrap();
+    let out = run_keenable(
+        &home,
+        &base,
+        &["feedback", "--session", "s1", "--positive", "--json"],
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(json_out(&out)["error"], "Could not read the config");
+    assert!(log.lock().unwrap().is_empty());
+
+    write_config(&home, &json!({}));
+    let out = run_keenable(
+        &home,
+        &base,
+        &["feedback", "--session", "s1", "--positive", "--json"],
+        None,
+        &[],
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(log.lock().unwrap()[0].api_key.is_none());
     let _ = std::fs::remove_dir_all(home);
 }
