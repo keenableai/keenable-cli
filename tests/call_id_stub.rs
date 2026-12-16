@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 
 use common::{KEY, json_out, run_keenable, spawn_stub, temp_home, text};
 
-const ID: &str = "0193b6f4-7c2a-7d10-9a3e-5c1f2b8e4d61";
+const SEARCH_ID: &str = "srh_pawn-sip-vector-sad-agua-bower-low-kou";
+const FETCH_ID: &str = "fch_lamp-oak-river-mint-cove-dusk-reed-fig";
 
 fn page(url: &str) -> Value {
     json!({"url": url, "title": "T", "content": "body"})
@@ -17,7 +18,7 @@ fn page(url: &str) -> Value {
 
 fn numbered(url: &str, n: u32) -> Value {
     let mut page = page(url);
-    page["id"] = json!(format!("{ID}.{n}"));
+    page["id"] = json!(format!("{FETCH_ID}.{n}"));
     page
 }
 
@@ -25,13 +26,13 @@ async fn stub(fetch_pages: Vec<Value>) -> String {
     let search = json!({
         "query": "q",
         "results": [
-            {"url": "https://a.example/", "title": "A", "snippet": "s", "id": format!("{ID}.1")},
-            {"url": "https://b.example/", "title": "B", "snippet": "s", "id": format!("{ID}.2")},
+            {"url": "https://a.example/", "title": "A", "snippet": "s", "id": format!("{SEARCH_ID}.1")},
+            {"url": "https://b.example/", "title": "B", "snippet": "s", "id": format!("{SEARCH_ID}.2")},
         ],
-        "id": ID,
+        "id": SEARCH_ID,
         "usage": {"balance": {"amount": "9.5", "currency": "usd"}},
     });
-    let fetch = json!({"results": fetch_pages, "id": ID});
+    let fetch = json!({"results": fetch_pages, "id": FETCH_ID});
     let (port, _) = spawn_stub(vec![
         ("/v1/search", 200, search.to_string()),
         ("/v1/fetch", 200, fetch.to_string()),
@@ -49,17 +50,18 @@ async fn search_shows_the_id_in_every_mode() {
     let out = run_keenable(&home, &base, &["search", "q", "--json"], Some(KEY), &[]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     let data = json_out(&out);
-    assert_eq!(data["id"], ID);
-    assert_eq!(data["results"][1]["id"], format!("{ID}.2"));
+    assert_eq!(data["id"], SEARCH_ID);
+    assert_eq!(data["results"][1]["id"], format!("{SEARCH_ID}.2"));
 
     let out = run_keenable(&home, &base, &["search", "q", "-p"], Some(KEY), &[]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stderr = text(&out.stderr);
-    assert!(stderr.contains(&format!("id: {ID}")), "{stderr}");
+    assert!(stderr.contains(&format!("id: {SEARCH_ID}")), "{stderr}");
     assert!(stderr.contains("Balance left: $9.5"), "{stderr}");
+    assert!(!stderr.contains("req_stub"), "{stderr}");
     let stdout = text(&out.stdout);
     for n in [1, 2] {
-        assert!(stdout.contains(&format!("id: {ID}.{n}")), "{stdout}");
+        assert!(stdout.contains(&format!("id: {SEARCH_ID}.{n}")), "{stdout}");
     }
     std::fs::remove_dir_all(&home).ok();
 }
@@ -74,16 +76,16 @@ async fn single_url_fetch_keeps_the_call_id() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let data = json_out(&out);
     assert_eq!(data["url"], url);
-    assert_eq!(data["id"], ID);
+    assert_eq!(data["id"], FETCH_ID);
 
     let out = run_keenable(&home, &base, &["fetch", url, "--jq", ".id"], Some(KEY), &[]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), format!("{ID}\n"));
+    assert_eq!(text(&out.stdout), format!("{FETCH_ID}\n"));
 
     let out = run_keenable(&home, &base, &["fetch", url, "-p"], Some(KEY), &[]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stderr = text(&out.stderr);
-    assert!(stderr.contains(&format!("id: {ID}")), "{stderr}");
+    assert!(stderr.contains(&format!("id: {FETCH_ID}")), "{stderr}");
     std::fs::remove_dir_all(&home).ok();
 }
 
@@ -95,12 +97,12 @@ async fn keyless_fetch_keeps_the_call_id() {
 
     let out = run_keenable(&home, &base, &["fetch", url, "--json"], None, &[]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(json_out(&out)["id"], ID);
+    assert_eq!(json_out(&out)["id"], FETCH_ID);
 
     let out = run_keenable(&home, &base, &["fetch", url, "-p"], None, &[]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stderr = text(&out.stderr);
-    assert!(stderr.contains(&format!("id: {ID}")), "{stderr}");
+    assert!(stderr.contains(&format!("id: {FETCH_ID}")), "{stderr}");
     std::fs::remove_dir_all(&home).ok();
 }
 
@@ -119,18 +121,24 @@ async fn multi_url_fetch_shows_the_id() {
     let out = run_keenable(&home, &base, &json_args, Some(KEY), &[]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     let data = json_out(&out);
-    assert_eq!(data["id"], ID);
-    assert_eq!(data["results"][0]["id"], format!("{ID}.1"));
+    assert_eq!(data["id"], FETCH_ID);
+    assert_eq!(data["results"][0]["id"], format!("{FETCH_ID}.1"));
 
     let mut pretty_args = args.to_vec();
     pretty_args.push("-p");
     let out = run_keenable(&home, &base, &pretty_args, Some(KEY), &[]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stderr = text(&out.stderr);
-    assert!(stderr.contains(&format!("id: {ID}")), "{stderr}");
+    assert!(stderr.contains(&format!("id: {FETCH_ID}")), "{stderr}");
     let stdout = text(&out.stdout);
-    assert!(stdout.contains(&format!("[1/2] id: {ID}.1")), "{stdout}");
-    assert!(stdout.contains(&format!("[2/2] id: {ID}.2")), "{stdout}");
+    assert!(
+        stdout.contains(&format!("[1/2] id: {FETCH_ID}.1")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("[2/2] id: {FETCH_ID}.2")),
+        "{stdout}"
+    );
     std::fs::remove_dir_all(&home).ok();
 }
 
@@ -178,7 +186,7 @@ fn failed(url: &str, code: &str) -> Value {
 }
 
 async fn failing_stub(fetch: Value) -> String {
-    let search = json!({"query": "q", "results": [], "id": ID});
+    let search = json!({"query": "q", "results": [], "id": SEARCH_ID});
     let (port, _) = spawn_stub(vec![
         ("/v1/search", 200, search.to_string()),
         ("/v1/search/public", 200, search.to_string()),
@@ -191,7 +199,7 @@ async fn failing_stub(fetch: Value) -> String {
 
 #[tokio::test]
 async fn a_failed_page_in_a_batch_names_the_feedback_command_in_pretty_mode_only() {
-    let fetch = json!({"id": ID, "results": [
+    let fetch = json!({"id": FETCH_ID, "results": [
         numbered("https://a.example/", 1),
         failed("https://b.example/", "page_not_found"),
         failed("https://c.example/", "invalid_parameter"),
@@ -211,7 +219,7 @@ async fn a_failed_page_in_a_batch_names_the_feedback_command_in_pretty_mode_only
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stderr = text(&out.stderr);
     let expected = format!(
-        "{FETCH_NUDGE} {ID} --negative --result {ID}.2:- --comment \"<what you expected>\"\n"
+        "{FETCH_NUDGE} {FETCH_ID} --negative --result {FETCH_ID}.2:- --comment \"<what you expected>\"\n"
     );
     assert!(stderr.contains(&expected), "{stderr}");
     assert_eq!(stderr.matches(FETCH_NUDGE).count(), 1, "{stderr}");
@@ -233,7 +241,8 @@ async fn a_failed_page_in_a_batch_names_the_feedback_command_in_pretty_mode_only
 
 #[tokio::test]
 async fn a_failed_single_url_names_the_feedback_command_without_result() {
-    let fetch = json!({"id": ID, "results": [failed("https://b.example/", "target_blocked")]});
+    let fetch =
+        json!({"id": FETCH_ID, "results": [failed("https://b.example/", "target_blocked")]});
     let base = failing_stub(fetch).await;
     let home = temp_home("nudge", "single");
 
@@ -248,7 +257,8 @@ async fn a_failed_single_url_names_the_feedback_command_without_result() {
         .await;
         assert_eq!(out.status.code(), Some(6), "{}", text(&out.stderr));
         let stderr = text(&out.stderr);
-        let expected = format!("{FETCH_NUDGE} {ID} --negative --comment \"<what you expected>\"\n");
+        let expected =
+            format!("{FETCH_NUDGE} {FETCH_ID} --negative --comment \"<what you expected>\"\n");
         assert!(stderr.contains(&expected), "{stderr}");
 
         let out = run_keenable(&home, &base, &["fetch", "https://b.example/"], key, &[]).await;
@@ -309,7 +319,8 @@ async fn an_empty_search_names_the_feedback_command_in_pretty_mode_only() {
     let out = run_keenable(&home, &base, &["search", "q", "-p"], Some(KEY), &[]).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stderr = text(&out.stderr);
-    let expected = format!("{SEARCH_NUDGE} {ID} --negative --comment \"<what you expected>\"\n");
+    let expected =
+        format!("{SEARCH_NUDGE} {SEARCH_ID} --negative --comment \"<what you expected>\"\n");
     assert!(stderr.contains(&expected), "{stderr}");
 
     for args in [vec!["search", "q"], vec!["search", "q", "--json"]] {

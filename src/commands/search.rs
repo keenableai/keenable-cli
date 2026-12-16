@@ -2842,8 +2842,8 @@ mod tests {
     #[test]
     fn the_nudge_id_must_paste_as_is() {
         assert_eq!(
-            nudge_id(&json!({"id": "0193b6f4-7c2a.x_1"})),
-            Some("0193b6f4-7c2a.x_1")
+            nudge_id(&json!({"id": "fch_lamp-oak-river-mint-cove-dusk-reed-fig.2"})),
+            Some("fch_lamp-oak-river-mint-cove-dusk-reed-fig.2")
         );
         for bad in [
             json!({}),

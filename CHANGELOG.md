@@ -14,7 +14,7 @@ that heading into the version number.
   delivery helped (`POST /v1/feedback`). Name one target (`--search`, `--fetch`, `--session`,
   `--monitor` or `--delivery` with its id) and `--positive` or `--negative`; `--result ID:+` /
   `ID:-` (repeatable) labels single results by their id, and `--comment` says what went wrong.
-  It prints the feedback id (`id: fb_…`), works with or without an API key, and takes
+  It prints the feedback id (`id: fbk_…`), works with or without an API key, and takes
   `--json`, `--fields`, `--jq` and `-p` like search. A malformed `--result` is exit 2; the API
   checks everything else. `keenable docs feedback` opens its page, and the `keenable` skill
   mentions it.

@@ -59,7 +59,7 @@ Print help
 .SH EXTRA
 .nf
 Name one target and one verdict:
-  \-\-search ID / \-\-fetch ID   the id in that call\*(Aqs output
+  \-\-search ID / \-\-fetch ID   the id in that call\*(Aqs output (srh_…, fch_…, tmc_…)
   \-\-session ID               the \-\-session\-id the calls sent (rate it once, at the end of the task)
   \-\-monitor ID               a monitor (mon_…): is it useful overall
   \-\-delivery ID              a delivery (dlv_…): was it relevant as a whole
@@ -74,14 +74,14 @@ not judged.
 \-\-comment says what went right or wrong. Never put API keys, tokens or personal data in it:
 a comment that looks like a secret is refused.
 
-Prints the feedback id (fb_…). The same feedback sent again within 24 hours gets the same id.
+Prints the feedback id (fbk_…). The same feedback sent again within 24 hours gets the same id.
 Works with or without an API key. Zero\-data\-retention organizations and calls can\*(Aqt send
 feedback (feedback_zdr_unsupported): stop sending it for that session.
 
 Examples:
   keenable feedback \-\-search "$SEARCH_ID" \-\-negative \-\-result "$SEARCH_ID.1:\-" \\
     \-\-result "$SEARCH_ID.3:+" \-\-comment "Asked for the last 7 days; #1 is from 2025."
-  keenable feedback \-\-session run\-42 \-\-positive            YAML: id: fb_…
+  keenable feedback \-\-session run\-42 \-\-positive            YAML: id: fbk_…
   keenable feedback \-\-delivery dlv_42 \-\-negative \-\-result hit_9f2c:\- \-p
   keenable feedback \-\-monitor mon_123 \-\-positive \-\-jq .id   Only the id
 

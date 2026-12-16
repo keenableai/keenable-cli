@@ -79,7 +79,7 @@ async fn serve(stream: TcpStream, seen: Log, status: u16, payload: Value) -> std
     stream.get_mut().shutdown().await
 }
 
-const ACCEPTED: &str = "fb_0123456789abcdef0123456789abcdef";
+const ACCEPTED: &str = "fbk_tide-pear-lunar-bolt-moss-ink-dove-elm";
 
 fn accepted() -> Value {
     json!({"id": ACCEPTED})
@@ -95,12 +95,12 @@ async fn keyed_search_feedback_posts_the_body_and_prints_the_id() {
         &[
             "feedback",
             "--search",
-            "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33",
+            "srh_pawn-sip-vector-sad-agua-bower-low-kou",
             "--negative",
             "--result",
-            "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.1:-",
+            "srh_pawn-sip-vector-sad-agua-bower-low-kou.1:-",
             "--result",
-            "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.3:+",
+            "srh_pawn-sip-vector-sad-agua-bower-low-kou.3:+",
             "--comment",
             "Asked for the last 7 days; #1 is from 2025.",
         ],
@@ -127,11 +127,11 @@ async fn keyed_search_feedback_posts_the_body_and_prints_the_id() {
     assert_eq!(
         req.body,
         Some(json!({
-            "target": {"type": "search", "id": "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33"},
+            "target": {"type": "search", "id": "srh_pawn-sip-vector-sad-agua-bower-low-kou"},
             "rating": "negative",
             "results": [
-                {"id": "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.1", "rating": "negative"},
-                {"id": "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.3", "rating": "positive"}
+                {"id": "srh_pawn-sip-vector-sad-agua-bower-low-kou.1", "rating": "negative"},
+                {"id": "srh_pawn-sip-vector-sad-agua-bower-low-kou.3", "rating": "positive"}
             ],
             "comment": "Asked for the last 7 days; #1 is from 2025."
         }))

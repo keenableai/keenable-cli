@@ -17,7 +17,7 @@ def test_help_names_the_targets_the_verdict_and_the_result_labels(kn_offline):
                  "--positive", "--negative", "--result", "--comment",
                  "--json", "--jq", "--pretty", "--api-key"):
         assert flag in res.out, f"{flag} missing from --help"
-    assert "fb_" in res.out
+    assert "fbk_" in res.out
 
 
 def test_top_level_help_lists_feedback(kn_offline):

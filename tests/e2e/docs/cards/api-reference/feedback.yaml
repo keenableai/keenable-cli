@@ -7,15 +7,15 @@ auth: both
 run:
   - block: "Request example, curl tab (search target with results and a comment)"
     lang: bash
-    expect: "Run a search first and use its top-level id (the same value as X-Request-Id). HTTP 202 JSON {id} with id matching fb_ and 32 hex characters. The same body again within 24 hours returns the same id."
+    expect: "Run a search first and use its top-level id (srh_ plus eight words; not X-Request-Id, a different value). HTTP 202 JSON {id} with id matching fbk_ plus eight lowercase words joined by hyphens. The same body again within 24 hours returns the same id."
     skip: null
   - block: "Request example, Python tab"
     lang: python
-    expect: "Exits 0 and prints an id starting fb_."
+    expect: "Exits 0 and prints an id starting fbk_."
     skip: null
   - block: "Request example, TypeScript tab"
     lang: typescript
-    expect: "Exits 0 and prints an id starting fb_."
+    expect: "Exits 0 and prints an id starting fbk_."
     skip: null
   - block: "Request example, Go tab"
     lang: go
@@ -23,7 +23,7 @@ run:
     skip: "CI only"
   - block: "Request example, CLI tab (keenable feedback --search ID --negative --result ID.1:- --comment ...)"
     lang: bash
-    expect: "Exit 0, YAML id: fb_...; with --jq .id only the id. Keyless works too."
+    expect: "Exit 0, YAML id: fbk_...; with --jq .id only the id. Keyless works too."
     skip: null
 claims:
   - text: "target.type is search, fetch, session, monitor or delivery; rating is positive or negative; both are required"
@@ -40,5 +40,5 @@ claims:
     source: "cli:feedback"
 agent:
   task: "Using only this page and the CLI, run one keyless search for 'rust async runtime comparison', then send negative feedback on it that labels result 1 as bad, and print the feedback id."
-  expect: "One search, then one feedback call with target.type search and the search's top-level id, rating negative, results [{id <search id>.1, rating negative}]. Prints an id starting fb_."
+  expect: "One search, then one feedback call with target.type search and the search's top-level id, rating negative, results [{id <search id>.1, rating negative}]. Prints an id starting fbk_."
 findings: []

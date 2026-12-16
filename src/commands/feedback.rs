@@ -232,8 +232,8 @@ mod tests {
     #[test]
     fn result_labels_parse() {
         assert_eq!(
-            parse_result("0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.3:+"),
-            Ok(label("0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.3", true))
+            parse_result("srh_pawn-sip-vector-sad-agua-bower-low-kou.3:+"),
+            Ok(label("srh_pawn-sip-vector-sad-agua-bower-low-kou.3", true))
         );
         assert_eq!(
             parse_result(" hit_0a1b2c3d4e5f6a7b : - "),
@@ -249,12 +249,12 @@ mod tests {
     fn search_feedback_body_has_target_rating_results_and_comment() {
         let args = parse(&[
             "--search",
-            " 0193d0aa-5b21-7c3e-9f10-aa11bb22cc33 ",
+            " srh_pawn-sip-vector-sad-agua-bower-low-kou ",
             "--negative",
             "--result",
-            "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.1:-",
+            "srh_pawn-sip-vector-sad-agua-bower-low-kou.1:-",
             "--result",
-            "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.3:+",
+            "srh_pawn-sip-vector-sad-agua-bower-low-kou.3:+",
             "--comment",
             "Asked for the last 7 days; #1 is from 2025.",
         ])
@@ -262,11 +262,11 @@ mod tests {
         assert_eq!(
             args.body(),
             json!({
-                "target": {"type": "search", "id": "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33"},
+                "target": {"type": "search", "id": "srh_pawn-sip-vector-sad-agua-bower-low-kou"},
                 "rating": "negative",
                 "results": [
-                    {"id": "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.1", "rating": "negative"},
-                    {"id": "0193d0aa-5b21-7c3e-9f10-aa11bb22cc33.3", "rating": "positive"}
+                    {"id": "srh_pawn-sip-vector-sad-agua-bower-low-kou.1", "rating": "negative"},
+                    {"id": "srh_pawn-sip-vector-sad-agua-bower-low-kou.3", "rating": "positive"}
                 ],
                 "comment": "Asked for the last 7 days; #1 is from 2025."
             })
