@@ -219,7 +219,7 @@ pub(crate) fn redact(mut err: ApiError, key: &str) -> ApiError {
 }
 
 /// The error when the config can't be read: its key, if any, is unknown.
-fn unreadable_config(path: &std::path::Path, why: &str) -> ApiError {
+pub(crate) fn unreadable_config(path: &std::path::Path, why: &str) -> ApiError {
     ApiError {
         error: "Could not read the config".into(),
         message: Some(format!("{}: {why}", path.display())),

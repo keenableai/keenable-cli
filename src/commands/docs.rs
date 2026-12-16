@@ -29,6 +29,8 @@ pub enum Topic {
     Fetch,
     /// keenable monitors
     Monitors,
+    /// keenable feedback: tell Keenable what helped
+    Feedback,
     /// keenable config (default and forced search mode)
     Config,
     /// keenable status: the account, key and balance in use
@@ -66,6 +68,7 @@ impl Topic {
             Topic::Search => "/cli#search",
             Topic::Fetch => "/cli#fetch",
             Topic::Monitors => "/cli#monitors",
+            Topic::Feedback => "/api-reference/feedback",
             Topic::Config => "/cli#search-mode",
             Topic::Status => "/cli#check-your-login",
             Topic::Session => "/cli#session-ids",
@@ -109,6 +112,10 @@ const ERROR_CODES: &[&str] = &[
     "domain_record_missing",
     "domain_taken",
     "endpoint_moved",
+    "feedback_contains_secret",
+    "feedback_target_not_found",
+    "feedback_unavailable",
+    "feedback_zdr_unsupported",
     "fetch_mode_unavailable",
     "fetch_rate_limited",
     "fetcher_unavailable",

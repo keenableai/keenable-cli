@@ -441,7 +441,8 @@ impl ApiError {
     /// Codes whose cause is not what the CLI's status-based hint assumes:
     /// a fetch target refusing or failing (not the key, plan or request), a
     /// private URL (not the key), a pay-per-request payment (not account
-    /// credits), or a rate limit on Keenable's side (not the caller's key).
+    /// credits), a rate limit on Keenable's side (not the caller's key), or
+    /// feedback refused under zero data retention (not the key or plan).
     /// For these the server's `fix` is the right next step.
     fn status_hint_misleads(&self) -> bool {
         self.error_type.as_deref() == Some("target_error")
@@ -456,6 +457,7 @@ impl ApiError {
                         | "monitors_not_enabled"
                         | "monitor_limit_reached"
                         | "public_domain_requires_api_key"
+                        | "feedback_zdr_unsupported"
                 )
             )
     }
@@ -655,12 +657,23 @@ pub async fn get_json_at(
 
 /// The `X-API-Key` header value for `api_key`; None for a blank key or one
 /// that is not a valid header value.
-fn api_key_header(api_key: &str) -> Option<reqwest::header::HeaderValue> {
+pub fn api_key_header(api_key: &str) -> Option<reqwest::header::HeaderValue> {
     let key = api_key.trim();
     if key.is_empty() {
         return None;
     }
     key.parse().ok()
+}
+
+/// The builder every API client starts from: the user agent, `headers`
+/// and the 60 s timeout.
+fn api_client_builder(
+    headers: reqwest::header::HeaderMap,
+) -> Result<reqwest::ClientBuilder, net::CertFileError> {
+    Ok(net::client_builder()?
+        .user_agent(USER_AGENT)
+        .default_headers(headers)
+        .timeout(std::time::Duration::from_secs(60)))
 }
 
 pub fn api_key_client(api_key: &str) -> Result<Client, net::CertFileError> {
@@ -671,19 +684,30 @@ pub fn api_key_client(api_key: &str) -> Result<Client, net::CertFileError> {
     if let Some(value) = api_key_header(api_key) {
         headers.insert("X-API-Key", value);
     }
-    Ok(net::client_builder()?
-        .user_agent(USER_AGENT)
-        .default_headers(headers)
-        .timeout(std::time::Duration::from_secs(60))
+    Ok(api_client_builder(headers)?
+        .build()
+        .expect("HTTP client config is valid"))
+}
+
+/// A client whose request reaches the API at most once: redirects are
+/// never followed (a 307/308 would send the body again) and nothing is
+/// retried. `key` is the `X-API-Key` header, or None for a keyless call.
+pub fn single_send_client(
+    key: Option<reqwest::header::HeaderValue>,
+) -> Result<Client, net::CertFileError> {
+    let mut headers = base_headers();
+    if let Some(value) = key {
+        headers.insert("X-API-Key", value);
+    }
+    Ok(api_client_builder(headers)?
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .build()
         .expect("HTTP client config is valid"))
 }
 
 pub fn bare_client() -> Result<Client, net::CertFileError> {
-    Ok(net::client_builder()?
-        .user_agent(USER_AGENT)
-        .default_headers(base_headers())
-        .timeout(std::time::Duration::from_secs(60))
+    Ok(api_client_builder(base_headers())?
         .build()
         .expect("HTTP client config is valid"))
 }
@@ -815,6 +839,33 @@ pub fn api_url(path: &str) -> String {
 /// this with the current base.
 pub fn api_url_at(base: &str, path: &str) -> String {
     format!("{}{}", base, path)
+}
+
+/// A successful answer, with the HTTP status and `X-Request-Id` it came
+/// with, for a caller that still checks the body.
+pub struct Answer {
+    pub data: Value,
+    pub status: u16,
+    pub request_id: Option<String>,
+}
+
+/// POST `body` as JSON to `path` on the current API base, once: a failed
+/// send is never retried here.
+pub async fn post_json(client: &Client, path: &str, body: &Value) -> Result<Answer, Box<ApiError>> {
+    let resp = client
+        .post(api_url(path))
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| Box::new(ApiError::from_transport(&e)))?;
+    let status = resp.status().as_u16();
+    let request_id = request_id(&resp);
+    let data = handle_response(resp).await?;
+    Ok(Answer {
+        data,
+        status,
+        request_id,
+    })
 }
 
 /// The error is boxed: it is only built on the error path, and keeps
@@ -1829,6 +1880,10 @@ pub(crate) mod tests {
         ("domain_record_missing", exit_code::INVALID_REQUEST),
         ("domain_taken", exit_code::INVALID_REQUEST),
         ("endpoint_moved", exit_code::INVALID_REQUEST),
+        ("feedback_contains_secret", exit_code::INVALID_REQUEST),
+        ("feedback_target_not_found", exit_code::INVALID_REQUEST),
+        ("feedback_unavailable", exit_code::SERVER),
+        ("feedback_zdr_unsupported", exit_code::AUTH),
         ("fetch_mode_unavailable", exit_code::SERVER),
         ("fetch_rate_limited", exit_code::RATE_LIMITED),
         ("fetcher_unavailable", exit_code::SERVER),

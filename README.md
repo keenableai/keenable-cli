@@ -196,7 +196,7 @@ carries its `warnings` list and each warning also goes to stderr as a
 
 #### Picking fields and filtering with jq
 
-`--fields` and `--jq` work on `search`, `fetch` and `monitors`, and both print JSON:
+`--fields` and `--jq` work on `search`, `fetch`, `monitors` and `feedback`, and both print JSON:
 
 ```bash
 keenable search "rust async" --fields title,url                      # {"query":…,"results":[{"title":…,"url":…},…],…}
@@ -313,9 +313,33 @@ Flags map to the `/v2/monitors` body: `--query`, `--objective`, `--exclude-domai
 
 v1 monitors have no CLI command since 0.13.1. Existing ones stay reachable with direct HTTP calls to `https://api.keenable.ai/v1/monitors` (with your `X-API-Key`) until that API is retired; responses carry `Deprecation` and `Sunset` headers with the date.
 
+### Feedback
+
+Tell Keenable whether a search, fetch, agent session, monitor or delivery helped, and which results were good or bad. Name one target and one verdict:
+
+```sh
+keenable feedback --search srh_pawn-sip-vector-sad-agua-bower-low-kou --negative \
+  --result srh_pawn-sip-vector-sad-agua-bower-low-kou.1:- \
+  --result srh_pawn-sip-vector-sad-agua-bower-low-kou.3:+ \
+  --comment "Asked for the last 7 days; #1 is from 2025."
+keenable feedback --session run-42 --positive            # once, at the end of the task
+keenable feedback --delivery dlv_42 --negative --result hit_9f2c0a1b:-
+keenable feedback --monitor mon_123 --positive --jq .id  # only the id
+```
+
+- `--search` / `--fetch` take the call's `id`: a top-level key in the YAML and JSON of `keenable search` and `keenable fetch` (`keenable search "query" --jq .id`; a single-URL fetch prints it on the page), and an `id: …` line on stderr with `-p`. It starts with `srh_` (search), `fch_` (fetch) or `tmc_` (Time Machine), followed by eight words, such as `srh_pawn-sip-vector-sad-agua-bower-low-kou`. It is not the `X-Request-Id` header or an error's `request_id`, which are a different value. A server that sends no `id` gets none printed.
+- `--session` takes the `--session-id` the calls sent, `--monitor` a `mon_` id and `--delivery` a `dlv_` id.
+- `--positive` / `--negative` is the verdict on the target as a whole.
+- `--result ID:+` or `ID:-` (repeatable; search, fetch and delivery only) labels one result by its `id`. Every search result has one, `<search id>.<rank>` (1 = first), and so does every page of a multi-URL fetch, `<fetch id>.<n>` in the order of the URLs sent: `--jq '.results[].id'`, or the dimmed `id: …` line under each result (`[i/n] id: …` on each page) with `-p`. A single-URL fetch prints only the call's `id`. A delivery result's id is its `id` in `keenable monitors deliveries`. A result rating judges the result as shown: was the page relevant at that rank, and were its title and snippet right (say which in `--comment`). A result left out is not judged.
+- `--comment` says what went right or wrong, in up to 2,000 characters. Never put keys, tokens or personal data in it: a comment that looks like a secret is refused (`feedback_contains_secret`, exit 8).
+
+It prints the feedback id (`id: fbk_…` in YAML; `-p` prints `Feedback sent: fbk_…`). The same feedback sent again within 24 hours gets the same id. It works with or without an API key. Zero-data-retention organizations and calls can't send feedback (`feedback_zdr_unsupported`, exit 3). A monitor or delivery that isn't yours is `feedback_target_not_found`. The API checks the ids, result ids and comment; the CLI checks only the shape of each flag (a bad `--result` is exit 2). See [Feedback](https://docs.keenable.ai/api-reference/feedback).
+
+When a fetched page fails because of the page or Keenable's fetching (`page_not_found`, any `target_…` code, `content_not_extracted`, `not_stored`), or a search finds nothing, `-p` ends that error (or "No results found.") with the matching command on stderr, on one line, for example `If this page should have worked, tell Keenable: keenable feedback --fetch <id> --negative --result <id>.2:- --comment "<what you expected>"` (no `--result` for a single URL). Replace `<what you expected>` before running it. After a call made with `--api-key`, `KEENABLE_API_KEY`, `KEENABLE_API_URL` or `KEENABLE_HOME`, the line reads "tell Keenable with this call's --api-key and KEENABLE_* settings": run the command with those same settings, or the feedback goes to another account or API. It is printed only when the response carried an `id`, and never in YAML or JSON output.
+
 ### Errors and exit codes in scripts
 
-On a failed `search`, `fetch` or `monitors` call, YAML mode prints the structured
+On a failed `search`, `fetch`, `monitors` or `feedback` call, YAML mode prints the structured
 error on stdout (`error`, `type`, `code`, `message`, `fix`, `retry_after`, `hint`, ...)
 and a one-line summary on stderr; `--json` prints the same error object as one
 line of JSON. With `-p`, errors go only to stderr, and the results of a
@@ -554,7 +578,7 @@ keenable docs errors invalid_api_key              # Open one error code's sectio
 keenable docs errors invalid_api_key --print      # Print the URL instead (scripts, agents)
 ```
 
-`keenable docs` opens the page when stdout is a terminal. With `--print`, or when stdout is piped, it prints only the URL on stdout. Topics: `cli` (the default), `install`, `login`, `mcp`, `search`, `fetch`, `monitors`, `config`, `status`, `session`, `errors`, `exit-codes`, `update`, `proxy`, `api-url`, `api`, `rate-limits`; an unknown topic exits 2 and lists them. An error code this CLI doesn't know still gets a link, with a warning on stderr.
+`keenable docs` opens the page when stdout is a terminal. With `--print`, or when stdout is piped, it prints only the URL on stdout. Topics: `cli` (the default), `install`, `login`, `mcp`, `search`, `fetch`, `monitors`, `feedback`, `config`, `status`, `session`, `errors`, `exit-codes`, `update`, `proxy`, `api-url`, `api`, `rate-limits`; an unknown topic exits 2 and lists them. An error code this CLI doesn't know still gets a link, with a warning on stderr.
 
 ## Updating
 

@@ -231,6 +231,12 @@ enum Commands {
     )]
     LiveMonitors(Box<commands::live_monitors::LiveArgs>),
 
+    /// Tell Keenable whether a search, fetch, session, monitor or delivery helped (outputs YAML by default, use -p for pretty output or --json for JSON)
+    #[command(
+        after_help = "Name one target and one verdict:\n  --search ID / --fetch ID   the id in that call's output (srh_…, fch_…, tmc_…)\n  --session ID               the --session-id the calls sent (rate it once, at the end of the task)\n  --monitor ID               a monitor (mon_…): is it useful overall\n  --delivery ID              a delivery (dlv_…): was it relevant as a whole\n  --positive / --negative    the verdict on the target as a whole\n\n--result ID:+ or ID:- labels one result by its id (repeatable; search, fetch and delivery\nonly): a search result's id is <search id>.<rank> and a multi-URL fetch page's is\n<fetch id>.<n> in the order of the URLs sent (both printed with each result), a delivery\nresult's is its id in the delivery. A result rating judges the result as shown: was the\npage relevant at that rank, and were its title and snippet right. A result left out is\nnot judged.\n--comment says what went right or wrong. Never put API keys, tokens or personal data in it:\na comment that looks like a secret is refused.\n\nPrints the feedback id (fbk_…). The same feedback sent again within 24 hours gets the same id.\nWorks with or without an API key. Zero-data-retention organizations and calls can't send\nfeedback (feedback_zdr_unsupported): stop sending it for that session.\n\nExamples:\n  keenable feedback --search \"$SEARCH_ID\" --negative --result \"$SEARCH_ID.1:-\" \\\n    --result \"$SEARCH_ID.3:+\" --comment \"Asked for the last 7 days; #1 is from 2025.\"\n  keenable feedback --session run-42 --positive            YAML: id: fbk_…\n  keenable feedback --delivery dlv_42 --negative --result hit_9f2c:- -p\n  keenable feedback --monitor mon_123 --positive --jq .id   Only the id\n\nThe id of a call: keenable search \"query\" --jq .id (fetch the same; -p prints it\nas \"id: …\" on stderr). Result ids: --jq '.results[].id' (-p prints \"id: …\" under each\nsearch result and on each [i/n] fetch label). Servers that send none print none.\n\nExit codes:\n  0 accepted   1 other error   2 invalid arguments   3 key rejected, or not allowed (zero data\n  retention)   4 rate limited   7 network   8 invalid request (an id, result id or comment the\n  API refused, or a monitor or delivery that isn't yours)   9 server error (retry later)\nOn failure, YAML/JSON print the error on stdout and a one-line summary on stderr.\nDocs: https://docs.keenable.ai/api-reference/feedback"
+    )]
+    Feedback(Box<commands::feedback::FeedbackArgs>),
+
     /// Open the docs page for a topic, or print its URL
     #[command(
         after_help = "Opens the page in your browser when stdout is a terminal. With --print, or when stdout is\npiped, prints only the URL on stdout, so scripts and agents can use it. No API call.\nAn error code that isn't in this CLI's catalog still gets a link, with a warning on stderr.\n\nExamples:\n  keenable docs                                   The CLI reference\n  keenable docs search                            The search section\n  keenable docs errors                            All API errors\n  keenable docs errors invalid_api_key            One error code's section\n  keenable docs errors invalid_api_key --print    Print the URL instead of opening it\n  keenable docs exit-codes --print | pbcopy       Copy a link\n\nAn unknown topic exits 2 and lists the topics. For a command's flags, run `keenable <command> --help`."
@@ -624,7 +630,7 @@ impl OutputArgs {
 }
 
 /// The output mode of the agent-facing commands (search, fetch, monitors,
-/// `status`, and the agent login steps); None for the management commands,
+/// feedback, `status`, and the agent login steps); None for the management commands,
 /// which always print human text.
 fn tool_output(command: &Commands) -> Option<Output> {
     match command {
@@ -679,6 +685,7 @@ fn tool_output_args(command: &Commands) -> Option<(&'static str, &OutputArgs)> {
         Commands::Search(args) => Some(("search", &args.output)),
         Commands::Fetch(args) => Some(("fetch", &args.output)),
         Commands::LiveMonitors(args) => Some(("monitors", &args.output)),
+        Commands::Feedback(args) => Some(("feedback", &args.output)),
         _ => None,
     }
 }
@@ -1002,6 +1009,9 @@ async fn run(mut cli: Cli) {
             .await;
         }
         Commands::LiveMonitors(args) => args.execute(mode.expect("monitor output")).await,
+        Commands::Feedback(args) => {
+            commands::feedback::feedback(*args, mode.expect("feedback has an output mode")).await
+        }
         Commands::Docs { topic, code, print } => {
             match commands::docs::resolve(topic, code.as_deref()) {
                 Ok(target) => commands::docs::docs(target, print),

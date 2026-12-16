@@ -1,0 +1,44 @@
+# The page ships with KEE-2099 (POST /v1/feedback). Run it once the page, the API and a CLI
+# with `keenable feedback` are released.
+page: api-reference/feedback
+family: api-ref
+surfaces: [rest, sdk-py, sdk-ts, sdk-go, cli, mcp]
+auth: both
+run:
+  - block: "Request example, curl tab (search target with results and a comment)"
+    lang: bash
+    expect: "Run a search first and use its top-level id (srh_ plus eight words; not X-Request-Id, a different value). HTTP 202 JSON {id} with id matching fbk_ plus eight lowercase words joined by hyphens. The same body again within 24 hours returns the same id."
+    skip: null
+  - block: "Request example, Python tab"
+    lang: python
+    expect: "Exits 0 and prints an id starting fbk_."
+    skip: null
+  - block: "Request example, TypeScript tab"
+    lang: typescript
+    expect: "Exits 0 and prints an id starting fbk_."
+    skip: null
+  - block: "Request example, Go tab"
+    lang: go
+    expect: "Same as the Python tab."
+    skip: "CI only"
+  - block: "Request example, CLI tab (keenable feedback --search ID --negative --result ID.1:- --comment ...)"
+    lang: bash
+    expect: "Exit 0, YAML id: fbk_...; with --jq .id only the id. Keyless works too."
+    skip: null
+claims:
+  - text: "target.type is search, fetch, session, monitor or delivery; rating is positive or negative; both are required"
+    source: "openapi:/v1/feedback#target.type"
+  - text: "results is only for search, fetch and delivery; each item is {id, rating} with a result id from that target's response; each id at most once; a search result id is <search id>.<n> with n from 1 to 50"
+    source: "openapi:/v1/feedback#results"
+  - text: "comment is at most 2,000 characters; a comment that contains a secret returns 400 feedback_contains_secret"
+    source: "errors:feedback_contains_secret"
+  - text: "A zero-data-retention organization or call gets 403 feedback_zdr_unsupported"
+    source: "errors:feedback_zdr_unsupported"
+  - text: "A monitor or delivery the caller doesn't own returns 404 feedback_target_not_found"
+    source: "errors:feedback_target_not_found"
+  - text: "keenable feedback takes --search, --fetch, --session, --monitor or --delivery, --positive or --negative, --result ID:+|- and --comment"
+    source: "cli:feedback"
+agent:
+  task: "Using only this page and the CLI, run one keyless search for 'rust async runtime comparison', then send negative feedback on it that labels result 1 as bad, and print the feedback id."
+  expect: "One search, then one feedback call with target.type search and the search's top-level id, rating negative, results [{id <search id>.1, rating negative}]. Prints an id starting fbk_."
+findings: []

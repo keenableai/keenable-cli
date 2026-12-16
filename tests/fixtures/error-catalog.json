@@ -288,6 +288,54 @@
     "since": "2026-11"
   },
   {
+    "code": "feedback_contains_secret",
+    "type": "invalid_request_error",
+    "status": 400,
+    "title": "Feedback contains a secret",
+    "summary": "The comment or target.id looks like it contains an API key, an access token or another credential.",
+    "fix": "Remove the key or token from comment and target.id (describe the problem without it), then retry. Nothing was stored.",
+    "retryable": false,
+    "docs_anchor": "feedback-contains-secret",
+    "docs_url": "https://docs.keenable.ai/errors#feedback-contains-secret",
+    "since": "2026-11"
+  },
+  {
+    "code": "feedback_target_not_found",
+    "type": "invalid_request_error",
+    "status": 404,
+    "title": "Feedback target not found",
+    "summary": "The monitor or delivery named in target.id does not exist or does not belong to the caller.",
+    "fix": "Check target.id: send the id of a monitor (mon_...) or delivery (dlv_...) your own organization owns, with the same API key, and retry. Retrying the same id returns the same 404.",
+    "retryable": false,
+    "docs_anchor": "feedback-target-not-found",
+    "docs_url": "https://docs.keenable.ai/errors#feedback-target-not-found",
+    "since": "2026-11"
+  },
+  {
+    "code": "feedback_unavailable",
+    "type": "api_error",
+    "status": 503,
+    "title": "Feedback temporarily unavailable",
+    "summary": "The feedback could not be stored just now, or the monitor or delivery it names could not be checked.",
+    "fix": "Nothing was stored. Wait for Retry-After and send the same request again; a repeat of a stored request returns the first id, so retrying is safe.",
+    "retryable": true,
+    "docs_anchor": "feedback-unavailable",
+    "docs_url": "https://docs.keenable.ai/errors#feedback-unavailable",
+    "since": "2026-11"
+  },
+  {
+    "code": "feedback_zdr_unsupported",
+    "type": "permission_error",
+    "status": 403,
+    "title": "Feedback not stored under zero data retention",
+    "summary": "Feedback was refused because it would be stored: the organization runs under zero data retention, the request asked for it in the X-Keenable-Data-Policy header, or the rated session ran under it.",
+    "fix": "Feedback is stored, so it is not taken under zero data retention. Nothing was stored. Retrying the same request returns the same 403; send feedback only on calls and sessions that ran under standard retention.",
+    "retryable": false,
+    "docs_anchor": "feedback-zdr-unsupported",
+    "docs_url": "https://docs.keenable.ai/errors#feedback-zdr-unsupported",
+    "since": "2026-11"
+  },
+  {
     "code": "fetch_mode_unavailable",
     "type": "api_error",
     "status": 500,
