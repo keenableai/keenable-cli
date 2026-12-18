@@ -833,8 +833,8 @@
     "status": 502,
     "title": "Bad gateway",
     "summary": "The x402 payment facilitator failed while settling.",
-    "fix": "The x402 facilitator failed while settling, so the result was withheld, and the payment may still have been transferred. Before you sign a new payment, check on the network named in the offer that the original payment did not settle and can no longer settle; then retry with a new payment.",
-    "retryable": true,
+    "fix": "The x402 facilitator failed while settling, so the result was withheld, and the payment may still have been transferred. Do not resend this request. Sign a new payment only after you have checked on the network named in the offer that the original payment did not settle and can no longer settle.",
+    "retryable": false,
     "docs_anchor": "payment-facilitator-error",
     "docs_url": "https://docs.keenable.ai/errors#payment-facilitator-error",
     "since": "2026-11"
