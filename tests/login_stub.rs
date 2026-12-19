@@ -160,6 +160,23 @@ impl Home {
     fn saved_key(&self, base: &str) -> Option<String> {
         self.config()["api_keys"][base].as_str().map(String::from)
     }
+
+    fn pending_login_file(&self) -> PathBuf {
+        self.0.join(".keenable/pending-login.json")
+    }
+
+    /// What step 1 saved for step 2; null when no login waits.
+    fn pending(&self) -> Value {
+        std::fs::read_to_string(self.pending_login_file())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null)
+    }
+
+    /// The device code step 1 saved for step 2, if one is waiting.
+    fn pending_code(&self) -> Option<String> {
+        self.pending()["device_code"].as_str().map(String::from)
+    }
 }
 
 impl Drop for Home {
@@ -491,8 +508,28 @@ async fn a_key_piped_on_stdin_is_saved() {
         "\n  keen_piped  \nignored\n",
     )
     .await;
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
     assert_eq!(home.saved_key(&stub.base).as_deref(), Some("keen_piped"));
+    let stderr = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!stderr.contains("on the command line"), "{stderr}");
+}
+
+#[tokio::test]
+async fn a_key_given_as_an_argument_is_saved_with_a_warning() {
+    let stub = Stub::start(vec![(USER, vec![(200, json!({"id": "u_1"}))])]).await;
+    let home = Home::new("argv-key");
+    let out = keenable(&home, &stub.base, &["login", "--api-key", "keen_argv"], "").await;
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(home.saved_key(&stub.base).as_deref(), Some("keen_argv"));
+    // Other users of the machine can read arguments; the warning names no key.
+    let said = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        said.contains("The API key is on the command line"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("keen_argv"), "{stderr}");
 }
 
 #[tokio::test]
@@ -559,20 +596,21 @@ async fn non_interactive_prints_the_handshake_and_exits_without_polling() {
     assert_eq!(v["interval"], 5);
     let next_step = v["next_step"].as_array().unwrap();
     assert_eq!(
-        next_step[..6],
-        json!([
-            "keenable",
-            "login",
-            "--complete",
-            "dev_123",
-            "--interval",
-            "5"
-        ])
-        .as_array()
-        .unwrap()[..]
+        next_step[..4],
+        json!(["keenable", "login", "--complete", "--attempt"])
+            .as_array()
+            .unwrap()[..]
     );
-    assert_eq!(next_step[6], "--expires-at");
-    let expires_at: u64 = next_step[7].as_str().unwrap().parse().unwrap();
+    // The attempt names this login; it is not the device code.
+    assert_eq!(next_step[4], home.pending()["attempt"]);
+    assert!(!next_step[4].as_str().unwrap().is_empty());
+    assert_eq!(
+        next_step[5..7],
+        json!(["--interval", "5"]).as_array().unwrap()[..]
+    );
+    assert_eq!(next_step[7], "--expires-at");
+    assert_eq!(next_step.len(), 9);
+    let expires_at: u64 = next_step[8].as_str().unwrap().parse().unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -581,11 +619,23 @@ async fn non_interactive_prints_the_handshake_and_exits_without_polling() {
         (now + 590..=now + 600).contains(&expires_at),
         "{expires_at}"
     );
-    // The device code redeems the key: only in next_step, never on stderr.
+    // The device code redeems the key: it is not printed, so it is not an
+    // argument of step 2 either. It waits in a file only the user can read.
     let stderr = text(&out.stderr);
     assert!(stderr.contains("enter code ABCD-EFGH"), "{stderr}");
     assert!(stderr.contains("next_step"), "{stderr}");
     assert!(!stderr.contains("dev_123"), "{stderr}");
+    assert!(!text(&out.stdout).contains("dev_123"));
+    assert_eq!(home.pending_code().as_deref(), Some("dev_123"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(home.pending_login_file())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 
     // One code request, no polling, nothing saved.
     assert_eq!(stub.seen(CODE).len(), 1);
@@ -611,8 +661,8 @@ async fn keenable_non_interactive_makes_plain_login_print_the_handshake() {
     assert_eq!(v["verification_code"], "ABCD-EFGH");
     // The same handshake as --non-interactive (its shape is tested there).
     assert_eq!(
-        v["next_step"].as_array().unwrap()[..4],
-        json!(["keenable", "login", "--complete", "dev_123"])
+        v["next_step"].as_array().unwrap()[..3],
+        json!(["keenable", "login", "--complete"])
             .as_array()
             .unwrap()[..]
     );
@@ -856,6 +906,319 @@ async fn complete_polls_until_approved_then_saves_the_key() {
     }
 }
 
+/// A message as written: the terminal wraps long ones over several lines.
+fn unwrapped(stderr: &str) -> String {
+    stderr.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[tokio::test]
+async fn the_two_steps_log_in_without_the_device_code_in_any_argument() {
+    let approved = json!({"api_key": "keen_agent"});
+    let stub = Stub::start(vec![
+        (CODE, vec![agent_code(None)]),
+        (TOKEN, vec![(200, approved)]),
+    ])
+    .await;
+    let home = Home::new("agent-two-steps");
+
+    let out = keenable(&home, &stub.base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let next_step: Vec<String> = json_line(&out)["next_step"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap().to_string())
+        .collect();
+    assert!(!next_step.iter().any(|arg| arg.contains("dev_123")));
+
+    // Run next_step as printed, without its program name.
+    let args: Vec<&str> = next_step[1..].iter().map(String::as_str).collect();
+    let out = keenable(&home, &stub.base, &args, "").await;
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(json_line(&out)["ok"], true);
+    assert_eq!(
+        stub.seen(TOKEN)[0].body.as_ref().unwrap()["device_code"],
+        "dev_123"
+    );
+    assert_eq!(home.saved_key(&stub.base).as_deref(), Some("keen_agent"));
+    assert!(
+        !unwrapped(&stderr).contains("on the command line"),
+        "{stderr}"
+    );
+    // The code is spent: nothing is left to read.
+    assert_eq!(home.pending_code(), None);
+}
+
+#[tokio::test]
+async fn complete_without_a_code_needs_a_login_that_waits() {
+    let stub = Stub::start(vec![]).await;
+    let home = Home::new("agent-no-pending");
+
+    let out = keenable(&home, &stub.base, &["login", "--complete"], "").await;
+    assert_eq!(out.status.code(), Some(1));
+    let v = json_line(&out);
+    assert_eq!(v["message"], "No login is waiting to be completed");
+    assert!(
+        v["hint"].as_str().unwrap().contains("--non-interactive"),
+        "{v}"
+    );
+    assert!(stub.seen(TOKEN).is_empty());
+}
+
+#[tokio::test]
+async fn a_code_saved_for_another_api_address_is_not_used() {
+    let stub = Stub::start(vec![(CODE, vec![agent_code(None)])]).await;
+    let other = Stub::start(vec![]).await;
+    let home = Home::new("agent-other-base");
+
+    let out = keenable(&home, &stub.base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+
+    let out = keenable(&home, &other.base, &["login", "--complete"], "").await;
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        json_line(&out)["message"],
+        "No login is waiting to be completed"
+    );
+    assert!(other.seen(TOKEN).is_empty());
+}
+
+#[tokio::test]
+async fn a_denied_login_forgets_the_saved_code() {
+    let denied = json!({"error": "access_denied", "code": "device_code_denied"});
+    let stub = Stub::start(vec![
+        (CODE, vec![agent_code(None)]),
+        (TOKEN, vec![(400, denied)]),
+    ])
+    .await;
+    let home = Home::new("agent-denied-saved");
+
+    let out = keenable(&home, &stub.base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(home.pending_code().as_deref(), Some("dev_123"));
+
+    let out = keenable(&home, &stub.base, &["login", "--complete"], "").await;
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_line(&out)["code"], "device_code_denied");
+    assert_eq!(home.pending_code(), None);
+}
+
+/// Step 1 against `stub`: the `next_step` it printed, without the program name.
+async fn start_login(home: &Home, base: &str) -> Vec<String> {
+    let out = keenable(home, base, &["login", "--non-interactive"], "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    json_line(&out)["next_step"].as_array().unwrap()[1..]
+        .iter()
+        .map(|arg| arg.as_str().unwrap().to_string())
+        .collect()
+}
+
+fn as_args(next_step: &[String]) -> Vec<&str> {
+    next_step.iter().map(String::as_str).collect()
+}
+
+fn agent_code_named(device_code: &str) -> (u16, Value) {
+    let (status, mut body) = agent_code(None);
+    body["device_code"] = device_code.into();
+    body["agent_code"] = device_code.into();
+    (status, body)
+}
+
+#[tokio::test]
+async fn a_next_step_of_a_replaced_login_does_not_redeem_the_newer_one() {
+    // Two agents share a home. The second login replaces the first; the
+    // first agent's command must not collect the key the person approved
+    // through the second agent's link.
+    let stub = Stub::start(vec![
+        (
+            CODE,
+            vec![agent_code_named("dev_a"), agent_code_named("dev_b")],
+        ),
+        (TOKEN, vec![approved()]),
+    ])
+    .await;
+    let home = Home::new("agent-replaced");
+    let first = start_login(&home, &stub.base).await;
+    let second = start_login(&home, &stub.base).await;
+    assert_ne!(first, second);
+
+    let out = keenable(&home, &stub.base, &as_args(&first), "").await;
+    assert_eq!(out.status.code(), Some(1));
+    let v = json_line(&out);
+    assert!(v["message"].as_str().unwrap().contains("replaced"), "{v}");
+    assert!(stub.seen(TOKEN).is_empty());
+    // The newer login still waits, and its own command finishes it.
+    assert_eq!(home.pending_code().as_deref(), Some("dev_b"));
+    let out = keenable(&home, &stub.base, &as_args(&second), "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        stub.seen(TOKEN)[0].body.as_ref().unwrap()["device_code"],
+        "dev_b"
+    );
+}
+
+#[tokio::test]
+async fn a_finished_code_leaves_another_saved_login_alone() {
+    let denied = json!({"error": "access_denied", "code": "device_code_denied"});
+    let stub = Stub::start(vec![
+        (CODE, vec![agent_code(None)]),
+        (TOKEN, vec![(400, denied)]),
+    ])
+    .await;
+    let home = Home::new("agent-other-code");
+    start_login(&home, &stub.base).await;
+
+    // Another code is refused: the saved login is not that code's.
+    let out = keenable(
+        &home,
+        &stub.base,
+        &["login", "--complete", "-"],
+        "dev_other\n",
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(home.pending_code().as_deref(), Some("dev_123"));
+}
+
+#[tokio::test]
+async fn a_saved_code_is_found_under_another_spelling_of_the_api_address() {
+    let stub = Stub::start(vec![
+        (CODE, vec![agent_code(None)]),
+        (TOKEN, vec![approved()]),
+    ])
+    .await;
+    let home = Home::new("agent-same-base");
+    let next_step = start_login(&home, &stub.base).await;
+
+    let spelled = stub.base.replace("http://127.0.0.1", "HTTP://127.0.0.1") + "/";
+    let out = keenable(&home, &spelled, &as_args(&next_step), "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}
+
+#[tokio::test]
+async fn a_wait_cut_short_keeps_a_saved_code_that_has_not_expired() {
+    let stub = Stub::start(vec![
+        (CODE, vec![agent_code(None)]),
+        (TOKEN, vec![approved()]),
+    ])
+    .await;
+    let home = Home::new("agent-short-wait");
+    let next_step = start_login(&home, &stub.base).await;
+
+    let out = keenable(
+        &home,
+        &stub.base,
+        &["login", "--complete", "--expires-at", "1"],
+        "",
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stub.seen(TOKEN).is_empty());
+    // Nothing was asked of the server: the code is as good as before.
+    assert_eq!(home.pending_code().as_deref(), Some("dev_123"));
+    let out = keenable(&home, &stub.base, &as_args(&next_step), "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}
+
+#[tokio::test]
+async fn a_saved_code_survives_a_failing_login_service_and_finishes_later() {
+    let unavailable = (
+        503,
+        json!({"error": "Service unavailable", "type": "api_error"}),
+    );
+    let stub = Stub::start(vec![
+        (CODE, vec![agent_code(None)]),
+        (
+            TOKEN,
+            vec![
+                unavailable.clone(),
+                unavailable.clone(),
+                unavailable.clone(),
+                unavailable,
+                approved(),
+            ],
+        ),
+    ])
+    .await;
+    let home = Home::new("agent-saved-503");
+    let next_step = start_login(&home, &stub.base).await;
+
+    let out = keenable(&home, &stub.base, &as_args(&next_step), "").await;
+    assert_eq!(out.status.code(), Some(9), "{}", text(&out.stderr));
+    assert_eq!(stub.seen(TOKEN).len(), 4);
+    assert_eq!(home.pending_code().as_deref(), Some("dev_123"));
+
+    // The hint says to run the same command again: it must still work.
+    let out = keenable(&home, &stub.base, &as_args(&next_step), "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(home.pending_code(), None);
+}
+
+#[tokio::test]
+async fn a_saved_code_survives_a_dead_network() {
+    let stub = Stub::start(vec![(CODE, vec![agent_code(None)])]).await;
+    let home = Home::new("agent-saved-net");
+    start_login(&home, &stub.base).await;
+    // The same login, with the API address now unreachable.
+    let dead = dead_base().await;
+    let mut saved = home.pending();
+    saved["api_base"] = dead.clone().into();
+    std::fs::write(home.pending_login_file(), saved.to_string()).unwrap();
+
+    let out = keenable(&home, &dead, &["login", "--complete"], "").await;
+    assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
+    assert_eq!(home.pending_code().as_deref(), Some("dev_123"));
+}
+
+#[tokio::test]
+async fn a_saved_login_that_cannot_be_read_is_not_reported_as_none() {
+    let stub = Stub::start(vec![]).await;
+    let home = Home::new("agent-bad-pending");
+    std::fs::write(home.pending_login_file(), "dev_secret not json").unwrap();
+
+    let out = keenable(&home, &stub.base, &["login", "--complete"], "").await;
+    assert_eq!(out.status.code(), Some(1));
+    let v = json_line(&out);
+    let message = v["message"].as_str().unwrap();
+    assert!(message.contains("pending-login.json"), "{v}");
+    assert!(!message.contains("No login is waiting"), "{v}");
+    // The file's content is never quoted, and the file is left for the person.
+    assert!(!text(&out.stdout).contains("dev_secret"));
+    assert!(!text(&out.stderr).contains("dev_secret"));
+    assert!(home.pending_login_file().exists());
+    assert!(stub.seen(TOKEN).is_empty());
+}
+
+#[tokio::test]
+async fn logout_forgets_a_login_that_waits() {
+    let stub = Stub::start(vec![(CODE, vec![agent_code(None)])]).await;
+    let home = Home::new("agent-logout");
+    start_login(&home, &stub.base).await;
+    assert!(home.pending_login_file().exists());
+
+    let out = keenable(&home, &stub.base, &["logout"], "").await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(!home.pending_login_file().exists());
+}
+
+#[tokio::test]
+async fn a_device_code_given_as_an_argument_gets_a_warning() {
+    let approved = json!({"api_key": "keen_agent"});
+    let stub = Stub::start(vec![(TOKEN, vec![(200, approved)])]).await;
+    let home = Home::new("agent-argv-warning");
+
+    let out = keenable(&home, &stub.base, &["login", "--complete", "dev_123"], "").await;
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        unwrapped(&stderr).contains("The device code is on the command line"),
+        "{stderr}"
+    );
+    // The warning names no code.
+    assert!(!stderr.contains("dev_123"), "{stderr}");
+}
+
 #[tokio::test]
 async fn complete_with_an_expired_code_fails_with_a_json_error() {
     let expired = json!({
@@ -1065,7 +1428,8 @@ async fn complete_takes_a_device_code_that_starts_with_a_hyphen() {
     let stub = Stub::start(vec![(TOKEN, vec![(200, approved)])]).await;
     let home = Home::new("agent-complete-hyphen");
 
-    let out = keenable(&home, &stub.base, &["login", "--complete", "-abc123"], "").await;
+    // With `=`: the value is optional, so a separate `-abc123` reads as flags.
+    let out = keenable(&home, &stub.base, &["login", "--complete=-abc123"], "").await;
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(
         stub.seen(TOKEN)[0].body.as_ref().unwrap()["device_code"],
