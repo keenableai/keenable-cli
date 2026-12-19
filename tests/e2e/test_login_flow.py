@@ -109,15 +109,18 @@ def test_non_interactive_prints_the_code_as_json_and_exits(kn_fresh):
     assert isinstance(data["interval"], int), data
     step = data["next_step"]
     assert step[:3] == ["keenable", "login", "--complete"], step
-    assert len(step) == 7, step
-    assert step[3:5] == ["--interval", str(data["interval"])], step
-    assert step[5] == "--expires-at" and int(step[6]) > 0, step
+    assert len(step) == 9, step
+    assert step[3] == "--attempt" and step[4], step
+    assert step[5:7] == ["--interval", str(data["interval"])], step
+    assert step[7] == "--expires-at" and int(step[8]) > 0, step
     # The device code redeems the key: it is in no argument and on neither
     # stream, only in a file that the user alone can read.
     assert "next_step" in res.err
     pending = Path(kn.home) / ".keenable" / "pending-login.json"
-    device_code = json.loads(pending.read_text())["device_code"]
+    saved = json.loads(pending.read_text())
+    device_code = saved["device_code"]
     assert device_code and device_code not in res.out + res.err
+    assert step[4] == saved["attempt"] != device_code
     if os.name == "posix":
         assert pending.stat().st_mode & 0o777 == 0o600
     # Nothing is saved until --complete.

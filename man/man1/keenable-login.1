@@ -4,7 +4,7 @@
 .SH NAME
 keenable\-login \- Authenticate with Keenable and provision an API key
 .SH SYNOPSIS
-\fBkeenable login\fR [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-\-non\-interactive\fR] [\fB\-\-complete\fR [<\fIDEVICE_CODE\fR>]] [\fB\-\-interval\fR <\fISECS\fR>] [\fB\-\-expires\-at\fR <\fIUNIX_TIME\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+\fBkeenable login\fR [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-\-non\-interactive\fR] [\fB\-\-complete\fR [<\fIDEVICE_CODE\fR>]] [\fB\-\-attempt\fR <\fIID\fR>] [\fB\-\-interval\fR <\fISECS\fR>] [\fB\-\-expires\-at\fR <\fIUNIX_TIME\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
 .SH DESCRIPTION
 Authenticate with Keenable and provision an API key
 .SH OPTIONS
@@ -20,6 +20,9 @@ Request a device code, print it as one line of JSON and exit (agent step 1)
 .TP
 \fB\-\-complete\fR [\fI<DEVICE_CODE>\fR]
 Wait for approval and save the key (agent step 2). Without a value, uses the device code that \-\-non\-interactive saved; `\-` reads the code from stdin
+.TP
+\fB\-\-attempt\fR \fI<ID>\fR
+Which \-\-non\-interactive login to finish, from next_step: fails when a newer one replaced it
 .TP
 \fB\-\-interval\fR \fI<SECS>\fR
 Seconds between polls, from next_step (default 5)
@@ -39,7 +42,7 @@ With \-\-api\-key, saves the key directly (useful for CI and servers).
 Agents that can\*(Aqt wait on one command can log in in two steps:
   1. keenable login \-\-non\-interactive prints one line of JSON and exits:
      {"browser_url": ..., "verification_code": ..., "expires_in": 600, "interval": 5,
-      "next_step": ["keenable", "login", "\-\-complete",
+      "next_step": ["keenable", "login", "\-\-complete", "\-\-attempt", "<ID>",
                    "\-\-interval", "5", "\-\-expires\-at", "<UNIX_TIME>"]}
      Show the person browser_url and verification_code. Run next_step as argv
      (not through a shell). The device code that redeems the key is not printed:

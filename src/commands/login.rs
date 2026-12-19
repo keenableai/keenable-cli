@@ -122,16 +122,19 @@ fn browser_url(code: &DeviceCode) -> Option<String> {
         .find(|link| is_web_link(link))
 }
 
-/// The command that finishes a `--non-interactive` login, as argv: the poll
-/// interval the server asked for and when the code expires (Unix seconds),
-/// since `--complete` runs in another process. Never the device code: it
-/// redeems the key, and arguments are in the process list. `--complete`
-/// reads it from the file `login_start` saved it in.
-fn next_step(code: &DeviceCode, now: u64) -> Vec<String> {
+/// The command that finishes a `--non-interactive` login, as argv: which
+/// login it finishes (`attempt`), the poll interval the server asked for and
+/// when the code expires (Unix seconds), since `--complete` runs in another
+/// process. Never the device code: it redeems the key, and arguments are in
+/// the process list. `--complete` reads it from the file `login_start` saved
+/// it in.
+fn next_step(code: &DeviceCode, attempt: &str, now: u64) -> Vec<String> {
     vec![
         "keenable".into(),
         "login".into(),
         "--complete".into(),
+        "--attempt".into(),
+        attempt.into(),
         "--interval".into(),
         code.interval.to_string(),
         "--expires-at".into(),
@@ -139,16 +142,30 @@ fn next_step(code: &DeviceCode, now: u64) -> Vec<String> {
     ]
 }
 
+/// A name for one `--non-interactive` login. It is not a secret and need
+/// not be unguessable: it only has to differ from the login it replaces.
+fn new_attempt() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    format!("{:x}{:x}", nanos, std::process::id())
+}
+
 /// What `login --non-interactive` prints: everything an agent needs to show
 /// the person the link (`browser_url`, a web link) and code, and the command
 /// that collects the key. `now` is the time in Unix seconds.
-fn handshake_json(code: &DeviceCode, browser_url: &str, now: u64) -> serde_json::Value {
+fn handshake_json(
+    code: &DeviceCode,
+    browser_url: &str,
+    attempt: &str,
+    now: u64,
+) -> serde_json::Value {
     serde_json::json!({
         "browser_url": browser_url,
         "verification_code": code.user_code,
         "expires_in": code.expires_in,
         "interval": code.interval,
-        "next_step": next_step(code, now),
+        "next_step": next_step(code, attempt, now),
     })
 }
 
@@ -906,6 +923,7 @@ pub async fn login_start() {
     };
     let now = crate::update::now_epoch();
     let pending = config::PendingLogin {
+        attempt: new_attempt(),
         device_code: code.device_code.clone(),
         expires_at: Some(now.saturating_add(code.expires_in)),
     };
@@ -916,7 +934,7 @@ pub async fn login_start() {
             1,
         );
     }
-    print_json_line(&handshake_json(&code, &link, now));
+    print_json_line(&handshake_json(&code, &link, &pending.attempt, now));
 
     ui::step_done("Requested device code");
     // Never the device code: it redeems the key once approved. It is not on
@@ -939,6 +957,7 @@ pub async fn login_start() {
 /// carried.
 pub async fn login_complete(
     device_code: Option<&str>,
+    attempt: Option<&str>,
     interval: Option<u64>,
     expires_at: Option<u64>,
 ) {
@@ -948,18 +967,30 @@ pub async fn login_complete(
     const CODE_HINT: &str = "Run the next_step that keenable login --non-interactive printed, or pipe the device code in with --complete -";
     const NO_PENDING_HINT: &str =
         "Run keenable login --non-interactive first, then the next_step it prints";
+    const REPLACED_HINT: &str = "Run the next_step that the newest keenable login --non-interactive printed. The person must approve the link of that one";
+    const UNREADABLE_HINT: &str = "Make the file readable and run the same command again, or delete it and run keenable login --non-interactive for a new code";
     const CODE_IN_ARGV: &str = "The device code is on the command line, where other users of this machine can read it. Run next_step as keenable login --non-interactive prints it, or pipe the code in with --complete -";
     let client = agent_preflight();
 
-    let saved = config::pending_login(crate::api::api_base());
     let (device_code, saved_expiry, in_argv) = match device_code {
-        None => match &saved {
-            Some(pending) => (pending.device_code.clone(), pending.expires_at, false),
-            None => exit_agent_error(
+        None => match config::pending_login(crate::api::api_base()) {
+            // `next_step` names its login: when a newer --non-interactive
+            // replaced it, the saved code is that one's, approved through
+            // another link than the one this agent showed.
+            Ok(Some(pending)) if attempt.is_some_and(|named| named != pending.attempt) => {
+                exit_agent_error(
+                    &login_failed("A newer keenable login --non-interactive replaced this login"),
+                    REPLACED_HINT,
+                    1,
+                )
+            }
+            Ok(Some(pending)) => (pending.device_code, pending.expires_at, false),
+            Ok(None) => exit_agent_error(
                 &login_failed("No login is waiting to be completed"),
                 NO_PENDING_HINT,
                 1,
             ),
+            Err(why) => exit_agent_error(&login_failed(why), UNREADABLE_HINT, 1),
         },
         // `-` reads the code from stdin, out of the process list (like
         // `--api-key -`). It never waits for typing.
@@ -980,11 +1011,15 @@ pub async fn login_complete(
     if in_argv {
         ui::warning(CODE_IN_ARGV);
     }
-    // The saved code is spent or dead after this run unless the failure says
-    // nothing about the code (network, a failing login service).
-    let is_saved_code = saved
-        .as_ref()
-        .is_some_and(|pending| pending.device_code == device_code);
+    // Forgets the saved login only while it still holds this code.
+    let forget_saved_code = || {
+        if let Err(e) = config::clear_pending_login_of(&device_code) {
+            ui::warning(&format!(
+                "Could not remove {}: {e}. Delete the file",
+                config::pending_login_file_shown()
+            ));
+        }
+    };
 
     let step_lines = ui::step("Waiting for approval...");
     let mode = PollMode::Complete {
@@ -995,15 +1030,19 @@ pub async fn login_complete(
         Ok(token) => token,
         Err(e) => {
             let (exit, hint) = complete_failure(&e);
-            if exit == 1 && is_saved_code {
-                config::clear_pending_login();
+            // The saved code is kept unless it is dead: the server refused
+            // it, or its own expiry passed. A wait cut short by a caller's
+            // --expires-at (no answer, status 0) says nothing about the
+            // code, and nor does a network or server error (exit 7, 9).
+            let refused = exit == 1 && e.status != 0;
+            let expired = saved_expiry.is_some_and(|at| at <= crate::update::now_epoch());
+            if refused || expired {
+                forget_saved_code();
             }
             exit_agent_error(&e, &hint, exit);
         }
     };
-    if is_saved_code {
-        config::clear_pending_login();
-    }
+    forget_saved_code();
     ui::step_done_replace("Approved", step_lines);
 
     // Saved and the daemon restarted as the interactive flow does, but a
@@ -1030,7 +1069,8 @@ pub fn logout() {
     daemon::kill_daemon();
     config::ensure_config_writable();
     config::clear_credentials();
-    config::clear_pending_login();
+    // A login that waits for approval would still provision a key.
+    let pending_left = config::clear_pending_login().err();
     let kept = config::remove_api_key();
     // A command run between the first stop and the removal may have started
     // a daemon that loaded the old key; stop it too. Any daemon started from
@@ -1058,6 +1098,14 @@ pub fn logout() {
             "Remove it there too with: {}",
             "keenable reset --all".cyan()
         ));
+    }
+    if let Some(e) = pending_left {
+        ui::warning(&format!(
+            "Could not remove {}: {e}. A login that waits for approval can still be completed: delete the file",
+            config::pending_login_file_shown()
+        ));
+        eprintln!();
+        std::process::exit(1);
     }
     eprintln!();
 }
@@ -1132,11 +1180,13 @@ mod tests {
         let mut code = device_code("https://app.keenable.ai/link", None);
         code.interval = 30;
         assert_eq!(
-            next_step(&code, 1_000),
+            next_step(&code, "a1", 1_000),
             [
                 "keenable",
                 "login",
                 "--complete",
+                "--attempt",
+                "a1",
                 "--interval",
                 "30",
                 "--expires-at",
@@ -1149,16 +1199,18 @@ mod tests {
     fn next_step_parses_as_the_complete_command() {
         use clap::Parser;
         let code = device_code("https://app.keenable.ai/link", None);
-        let cli = crate::Cli::try_parse_from(next_step(&code, 1_000)).unwrap();
+        let cli = crate::Cli::try_parse_from(next_step(&code, "a1", 1_000)).unwrap();
         match cli.command {
             crate::Commands::Login {
                 complete,
+                attempt,
                 interval,
                 expires_at,
                 ..
             } => {
                 // No value: the code comes from the file step 1 saved.
                 assert_eq!(complete, Some(None));
+                assert_eq!(attempt.as_deref(), Some("a1"));
                 assert_eq!(interval, Some(5));
                 assert_eq!(expires_at, Some(1600));
             }
@@ -1190,10 +1242,10 @@ mod tests {
             "https://app.keenable.ai/link",
             Some("https://app.keenable.ai/link?code=ABCD-EFGH"),
         );
-        let v = handshake_json(&code, &browser_url(&code).unwrap(), 1_000);
+        let v = handshake_json(&code, &browser_url(&code).unwrap(), "a1", 1_000);
         assert_eq!(
             v.to_string(),
-            r#"{"browser_url":"https://app.keenable.ai/link?code=ABCD-EFGH","verification_code":"ABCD-EFGH","expires_in":600,"interval":5,"next_step":["keenable","login","--complete","--interval","5","--expires-at","1600"]}"#
+            r#"{"browser_url":"https://app.keenable.ai/link?code=ABCD-EFGH","verification_code":"ABCD-EFGH","expires_in":600,"interval":5,"next_step":["keenable","login","--complete","--attempt","a1","--interval","5","--expires-at","1600"]}"#
         );
     }
 

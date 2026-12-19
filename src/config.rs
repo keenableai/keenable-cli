@@ -558,13 +558,23 @@ pub fn set_skip_setup_confirmation(value: bool) {
 /// never a command argument, which every user of the machine can read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingLogin {
+    /// Names this login in `next_step`. Not a secret: it only tells a
+    /// `--complete` whether a newer `--non-interactive` replaced its login.
+    pub attempt: String,
     pub device_code: String,
     /// When the code expires, in Unix seconds.
     pub expires_at: Option<u64>,
 }
 
+const PENDING_LOGIN_FILE: &str = "pending-login.json";
+
 fn pending_login_file() -> PathBuf {
-    config_dir().join("pending-login.json")
+    config_dir().join(PENDING_LOGIN_FILE)
+}
+
+/// The file as messages show it.
+pub fn pending_login_file_shown() -> String {
+    keenable_file_shown(PENDING_LOGIN_FILE)
 }
 
 /// Save the device code that a login at `base` waits on, in place of an
@@ -573,30 +583,67 @@ pub fn save_pending_login(base: &str, login: &PendingLogin) -> std::io::Result<(
     ensure_private_config_dir()?;
     let content = serde_json::json!({
         "api_base": base,
+        "attempt": login.attempt,
         "device_code": login.device_code,
         "expires_at": login.expires_at,
     });
     atomic_write(&pending_login_file(), &content.to_string(), true)
 }
 
-/// The saved device code of a login at `base`, if one waits. A code saved
-/// for another API address is not this login's.
-pub fn pending_login(base: &str) -> Option<PendingLogin> {
-    let text = fs::read_to_string(pending_login_file()).ok()?;
-    let saved: Value = serde_json::from_str(&text).ok()?;
-    if saved["api_base"].as_str()? != base {
-        return None;
+/// The saved login at `base`: `Ok(None)` when none waits, or the saved one
+/// is for another API address. A file that can't be read or is not a saved
+/// login is an error, never "none waits": the code in it may still be
+/// valid, and starting again would replace it. The message never quotes
+/// the file.
+pub fn pending_login(base: &str) -> Result<Option<PendingLogin>, String> {
+    let text = match fs::read_to_string(pending_login_file()) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot read {}: {e}", pending_login_file_shown())),
+    };
+    let malformed = || format!("{} is not a saved login", pending_login_file_shown());
+    let saved: Value = serde_json::from_str(&text).map_err(|_| malformed())?;
+    let saved_for = saved["api_base"].as_str().ok_or_else(malformed)?;
+    let device_code = saved["device_code"]
+        .as_str()
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .ok_or_else(malformed)?;
+    if !same_base(saved_for, base) {
+        return Ok(None);
     }
-    let device_code = saved["device_code"].as_str()?.trim();
-    (!device_code.is_empty()).then(|| PendingLogin {
+    Ok(Some(PendingLogin {
+        attempt: saved["attempt"].as_str().unwrap_or_default().to_string(),
         device_code: device_code.to_string(),
         expires_at: saved["expires_at"].as_u64(),
-    })
+    }))
 }
 
-/// Forget the saved device code: it was redeemed, or can no longer be.
-pub fn clear_pending_login() {
-    fs::remove_file(pending_login_file()).ok();
+/// Forget the saved login, whatever it holds. A file that is not there is
+/// not an error; any other failure is, because the code stays usable.
+pub fn clear_pending_login() -> std::io::Result<()> {
+    match fs::remove_file(pending_login_file()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Forget the saved login if it still holds `device_code`: that code was
+/// redeemed, or can no longer be. A newer `--non-interactive` may have
+/// replaced the file while this code was polled, and its login is kept.
+pub fn clear_pending_login_of(device_code: &str) -> std::io::Result<()> {
+    let holds_another_code = fs::read_to_string(pending_login_file())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|saved| {
+            saved["device_code"]
+                .as_str()
+                .is_some_and(|code| code.trim() != device_code)
+        });
+    if holds_another_code {
+        return Ok(());
+    }
+    clear_pending_login()
 }
 
 /// None without a home directory: the update check is optional and must

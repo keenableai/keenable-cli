@@ -12,9 +12,10 @@ that heading into the version number.
 
 - **Security:** the two-step agent login no longer puts the device code on a command line.
   `keenable login --non-interactive` saves the code in `~/.keenable/pending-login.json` (mode
-  0600) and prints a `next_step` without it: `["keenable","login","--complete","--interval",…,
-  "--expires-at",…]`. `keenable login --complete` reads the code from that file and removes the
-  file when the code is spent, expired or denied. Before, the code was an argument of
+  0600) and prints a `next_step` without it: `["keenable","login","--complete","--attempt",…,
+  "--interval",…,"--expires-at",…]`. `keenable login --complete` reads the code from that file
+  and removes the file when the code is spent, expired or denied. `--attempt` names the login:
+  the `next_step` of a login that a newer `--non-interactive` replaced fails with exit 1. Before, the code was an argument of
   `next_step`, where every user of the machine could read it in the process list while the
   command waited for the approval. Run `next_step` as printed, as before. `--complete -`
   (stdin) is unchanged. `--complete <DEVICE_CODE>` still works and prints a warning; a code
