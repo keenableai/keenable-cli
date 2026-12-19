@@ -553,6 +553,52 @@ pub fn set_skip_setup_confirmation(value: bool) {
     set_config_value("skip_setup_confirmation", Value::Bool(value));
 }
 
+/// The device code of a two-step login that has not finished: saved by
+/// `login --non-interactive` and read by `login --complete`, so the code is
+/// never a command argument, which every user of the machine can read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingLogin {
+    pub device_code: String,
+    /// When the code expires, in Unix seconds.
+    pub expires_at: Option<u64>,
+}
+
+fn pending_login_file() -> PathBuf {
+    config_dir().join("pending-login.json")
+}
+
+/// Save the device code that a login at `base` waits on, in place of an
+/// earlier one. The file is private to the user, like config.json.
+pub fn save_pending_login(base: &str, login: &PendingLogin) -> std::io::Result<()> {
+    ensure_private_config_dir()?;
+    let content = serde_json::json!({
+        "api_base": base,
+        "device_code": login.device_code,
+        "expires_at": login.expires_at,
+    });
+    atomic_write(&pending_login_file(), &content.to_string(), true)
+}
+
+/// The saved device code of a login at `base`, if one waits. A code saved
+/// for another API address is not this login's.
+pub fn pending_login(base: &str) -> Option<PendingLogin> {
+    let text = fs::read_to_string(pending_login_file()).ok()?;
+    let saved: Value = serde_json::from_str(&text).ok()?;
+    if saved["api_base"].as_str()? != base {
+        return None;
+    }
+    let device_code = saved["device_code"].as_str()?.trim();
+    (!device_code.is_empty()).then(|| PendingLogin {
+        device_code: device_code.to_string(),
+        expires_at: saved["expires_at"].as_u64(),
+    })
+}
+
+/// Forget the saved device code: it was redeemed, or can no longer be.
+pub fn clear_pending_login() {
+    fs::remove_file(pending_login_file()).ok();
+}
+
 /// None without a home directory: the update check is optional and must
 /// never end a command that doesn't need one.
 pub fn update_check_file() -> Option<PathBuf> {

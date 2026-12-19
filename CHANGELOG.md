@@ -10,6 +10,21 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Security:** the two-step agent login no longer puts the device code on a command line.
+  `keenable login --non-interactive` saves the code in `~/.keenable/pending-login.json` (mode
+  0600) and prints a `next_step` without it: `["keenable","login","--complete","--interval",…,
+  "--expires-at",…]`. `keenable login --complete` reads the code from that file and removes the
+  file when the code is spent, expired or denied. Before, the code was an argument of
+  `next_step`, where every user of the machine could read it in the process list while the
+  command waited for the approval. Run `next_step` as printed, as before. `--complete -`
+  (stdin) is unchanged. `--complete <DEVICE_CODE>` still works and prints a warning; a code
+  that starts with `-` now needs the form `--complete=<DEVICE_CODE>`. `keenable logout` also
+  removes a saved code.
+
+- `keenable login --api-key <KEY>` warns that a key given as an argument is visible to other
+  users of the machine and stays in the shell history, and shows the stdin form
+  (`printenv KEENABLE_API_KEY | keenable login --api-key -`). The key is saved as before.
+
 - New `keenable feedback`: tell Keenable whether a search, fetch, agent session, monitor or
   delivery helped (`POST /v1/feedback`). Name one target (`--search`, `--fetch`, `--session`,
   `--monitor` or `--delivery` with its id) and `--positive` or `--negative`; `--result ID:+` /
