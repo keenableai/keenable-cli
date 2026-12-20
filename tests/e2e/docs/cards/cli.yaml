@@ -138,7 +138,7 @@ claims:
     source: "cli:search"
   - text: "--moderation takes moderate or strict; other values exit 2"
     source: "cli:search"
-  - text: "A rejected --exclude-domain entry exits 8 with invalid_filter"
+  - text: "A rejected --exclude-domain entry exits 8 with code invalid_parameter"
     source: "cli:search"
   - text: "fetch: --max-chars default 50000; --max-age-hours 0 to 720 or -1; --links 1 to 1000; --images 0 to 25; up to 20 URLs"
     source: "cli:fetch"

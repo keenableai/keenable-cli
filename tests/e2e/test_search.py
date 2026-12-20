@@ -268,6 +268,15 @@ def test_combined_filters(kn):
         assert parse_ts(r["acquired_at"]) >= utc(2025, 1, 1), r["url"]
 
 
+def _assert_invalid_exclude_domains(data):
+    # Since 2026-12-19 the backend reports a rejected exclude_domains entry with
+    # the catalog's invalid_parameter (param names the field) instead of the
+    # legacy error "invalid_filter"; the message, which names the field, is
+    # unchanged.
+    assert data.get("code") == "invalid_parameter", data
+    assert data.get("type") == "invalid_request_error", data
+
+
 def _assert_invalid_filter(message, entry):
     assert "Unknown parameter" not in message, f"server lacks domain filters: {message}"
     assert message.startswith(f'Invalid exclude_domains value "{entry}"'), message
@@ -286,7 +295,7 @@ def test_exclude_domains_covers_subdomains(kn):
 def _assert_filter_rejected(res, entry):
     assert res.code == 8, res.out
     data = res.yaml()
-    assert data["error"] == "invalid_filter", data
+    _assert_invalid_exclude_domains(data)
     hint = data.get("hint")
     assert isinstance(hint, str) and hint.startswith("Fix the request"), data
     assert "keenable login" not in hint, data
@@ -367,7 +376,7 @@ def test_more_than_1000_exclude_hosts_is_rejected(kn):
     res = kn("search", "x", "--exclude-domain", _hosts(0, 1001))
     assert res.code == 8, res.out
     data = res.yaml()
-    assert data["error"] == "invalid_filter", data
+    _assert_invalid_exclude_domains(data)
     assert data["message"].startswith("Invalid exclude_domains value"), data
     assert "1000" in data["message"].replace(",", ""), data
 
