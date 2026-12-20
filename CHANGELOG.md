@@ -22,6 +22,13 @@ that heading into the version number.
   that starts with `-` now needs the form `--complete=<DEVICE_CODE>`. `keenable logout` also
   removes a saved code.
 
+- Fixes to the saved two-step login: a code refused by another API address
+  (`KEENABLE_API_URL`) no longer removes the login saved for the first one; a
+  `pending-login.json` that can't be read is never removed by another login's cleanup;
+  `--attempt` with a device code from the caller (`--complete -` or `--complete <DEVICE_CODE>`)
+  is refused with exit 1 before any request; and a wait that a caller's own `--expires-at` ended
+  early says so and points back at `next_step`, not at a new code.
+
 - `keenable login --api-key <KEY>` warns that a key given as an argument is visible to other
   users of the machine and stays in the shell history, and shows the stdin form
   (`printenv KEENABLE_API_KEY | keenable login --api-key -`). The key is saved as before.
