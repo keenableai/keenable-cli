@@ -193,6 +193,7 @@ jobs:
           # latency" elsewhere, so the OS-independent live-index checks run once.
           MARKERS: ${{ matrix.markers }}
           SOURCE: ${{ matrix.source }}
+          VERSION: ${{ matrix.version }}
           # Tests in released tags that the backend has since outdated on
           # purpose (a documented API change, not a regression), one pytest
           # node id per line, relative to tests/e2e (pytest's rootdir, from its
@@ -214,13 +215,20 @@ jobs:
           # invalid_parameter (error "Invalid parameter") instead of the legacy
           # error "invalid_filter"; status, message and exit 8 are unchanged.
           # Tags up to v0.13.1 still assert "invalid_filter". These are function
-          # ids: pytest deselects by prefix, so every parametrization goes
-          # (this covers the three [.com]/[.gov]/[*.gov] entries above too).
+          # ids: pytest deselects by prefix, so every parametrization goes.
+          # Later tags carry the fixed tests under the same ids, so these
+          # entries are bounded with "<=0.13.1".
+          #
+          # An entry may start with "<=X.Y.Z " to apply only to releases up to
+          # that version; an entry without it applies to every release.
           RELEASE_DESELECT: |
-            test_search.py::test_bad_exclude_entry_is_rejected_as_sent
-            test_search.py::test_blank_exclude_flag_is_rejected
-            test_search.py::test_blank_beside_real_entry_is_rejected
-            test_search.py::test_more_than_1000_exclude_hosts_is_rejected
+            test_search.py::test_bad_exclude_entry_is_rejected_as_sent[.com]
+            test_search.py::test_bad_exclude_entry_is_rejected_as_sent[.gov]
+            test_search.py::test_bad_exclude_entry_is_rejected_as_sent[*.gov]
+            <=0.13.1 test_search.py::test_bad_exclude_entry_is_rejected_as_sent
+            <=0.13.1 test_search.py::test_blank_exclude_flag_is_rejected
+            <=0.13.1 test_search.py::test_blank_beside_real_entry_is_rejected
+            <=0.13.1 test_search.py::test_more_than_1000_exclude_hosts_is_rejected
             test_fetch.py::test_duplicate_urls_rejected
         run: |
           # The shell-installer test and daemon tests self-skip on Windows via
@@ -229,7 +237,13 @@ jobs:
           [ -n "$MARKERS" ] && args+=(-m "$MARKERS")
           if [ "$SOURCE" = release ]; then
             while IFS= read -r id; do
-              [ -n "$id" ] && args+=(--deselect "$id")
+              [ -n "$id" ] || continue
+              if [[ "$id" == "<="* ]]; then
+                max="${id%% *}"; max="${max#<=}"; id="${id#* }"
+                # Skip the entry when VERSION is newer than max.
+                [ "$(printf '%s\n%s\n' "$VERSION" "$max" | sort -V | tail -n1)" = "$max" ] || continue
+              fi
+              args+=(--deselect "$id")
             done <<<"$RELEASE_DESELECT"
           fi
           uv run --project tests/e2e pytest tests/e2e "${args[@]}"
