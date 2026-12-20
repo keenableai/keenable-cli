@@ -970,11 +970,15 @@ pub async fn login_complete(
     const REPLACED_HINT: &str = "Run the next_step that the newest keenable login --non-interactive printed. The person must approve the link of that one";
     const UNREADABLE_HINT: &str = "Make the file readable and run the same command again, or delete it and run keenable login --non-interactive for a new code";
     const ATTEMPT_HINT: &str = "Run next_step as keenable login --non-interactive prints it, or pipe a device code in with --complete - and no --attempt";
-    const WAIT_ENDED_HINT: &str = "The saved device code is still valid. Run the next_step that keenable login --non-interactive printed again";
+    const WAIT_ENDED_HINT: &str =
+        "Run the next_step that keenable login --non-interactive printed again";
     const CODE_IN_ARGV: &str = "The device code is on the command line, where other users of this machine can read it. Run next_step as keenable login --non-interactive prints it, or pipe the code in with --complete -";
     // `--attempt` names the saved login. With a code from the caller there
     // is nothing to check it against, and the login it names may be another.
     if device_code.is_some() && attempt.is_some() {
+        if device_code != Some("-") {
+            ui::warning(CODE_IN_ARGV);
+        }
         exit_agent_error(
             &login_failed("--attempt cannot be used with a device code"),
             ATTEMPT_HINT,
@@ -1051,10 +1055,11 @@ pub async fn login_complete(
                 forget_saved_code();
             }
             // The caller's own deadline ended the wait: the saved code is
-            // kept, so the answer must not send the agent for a new one.
+            // kept, so the answer must not send the agent for a new one. It
+            // claims nothing about the code: an answer may have been cut off.
             if exit == 1 && !refused && !expired && saved_expiry.is_some() {
                 exit_agent_error(
-                    &login_failed("The wait ended before the approval"),
+                    &login_failed("The wait ended before a complete answer arrived"),
                     WAIT_ENDED_HINT,
                     1,
                 );

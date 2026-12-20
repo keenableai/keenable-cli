@@ -1104,22 +1104,17 @@ async fn a_code_refused_by_another_api_leaves_the_saved_login_alone() {
 
 #[tokio::test]
 async fn a_finished_code_leaves_a_saved_login_it_cannot_read_alone() {
-    let stub = Stub::start(vec![(TOKEN, vec![approved()])]).await;
-    let home = Home::new("agent-unread-pending");
-    std::fs::write(home.pending_login_file(), "not json").unwrap();
+    // Not JSON, and not text at all: neither can be shown to be this login's.
+    for saved in [b"not json".as_slice(), &[0xff, 0xfe, 0x00, 0x80]] {
+        let stub = Stub::start(vec![(TOKEN, vec![approved()])]).await;
+        let home = Home::new("agent-unread-pending");
+        std::fs::write(home.pending_login_file(), saved).unwrap();
 
-    let out = keenable(
-        &home,
-        &stub.base,
-        &["login", "--complete", "-"],
-        "dev_other\n",
-    )
-    .await;
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(
-        std::fs::read_to_string(home.pending_login_file()).unwrap(),
-        "not json"
-    );
+        let args = ["login", "--complete", "-"];
+        let out = keenable(&home, &stub.base, &args, "dev_other\n").await;
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(std::fs::read(home.pending_login_file()).unwrap(), saved);
+    }
 }
 
 #[tokio::test]
@@ -1127,23 +1122,24 @@ async fn attempt_is_refused_with_a_device_code_from_the_caller() {
     let stub = Stub::start(vec![(TOKEN, vec![approved()])]).await;
     let home = Home::new("agent-attempt-with-code");
 
-    for (args, stdin) in [
+    // Nothing is piped in: the command ends before it reads stdin.
+    for (args, in_argv) in [
+        (["login", "--complete", "-", "--attempt", "a1"], false),
         (
-            ["login", "--complete", "-", "--attempt", "a1"],
-            "dev_secret\n",
+            ["login", "--complete", "dev_secret", "--attempt", "a1"],
+            true,
         ),
-        (["login", "--complete", "dev_secret", "--attempt", "a1"], ""),
     ] {
-        let out = keenable(&home, &stub.base, &args, stdin).await;
+        let out = keenable(&home, &stub.base, &args, "").await;
         assert_eq!(out.status.code(), Some(1), "{args:?}");
-        assert!(
-            json_line(&out)["message"]
-                .as_str()
-                .unwrap()
-                .contains("--attempt")
-        );
+        let message = json_line(&out)["message"].as_str().unwrap().to_string();
+        assert!(message.contains("--attempt"), "{message}");
         assert!(!text(&out.stdout).contains("dev_secret"));
-        assert!(!text(&out.stderr).contains("dev_secret"));
+        let stderr = unwrapped(&text(&out.stderr));
+        assert!(!stderr.contains("dev_secret"));
+        // A code in an argument was readable by others, refused or not.
+        let warned = stderr.contains("The device code is on the command line");
+        assert_eq!(warned, in_argv, "{args:?}");
     }
     assert!(stub.seen(TOKEN).is_empty());
     assert_eq!(home.saved_key(&stub.base), None);
