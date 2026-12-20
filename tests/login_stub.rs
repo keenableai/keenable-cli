@@ -1082,6 +1082,74 @@ async fn a_finished_code_leaves_another_saved_login_alone() {
 }
 
 #[tokio::test]
+async fn a_code_refused_by_another_api_leaves_the_saved_login_alone() {
+    let denied = json!({"error": "access_denied", "code": "device_code_denied"});
+    let first = Stub::start(vec![(CODE, vec![agent_code(None)])]).await;
+    let second = Stub::start(vec![(TOKEN, vec![(400, denied)])]).await;
+    let home = Home::new("agent-other-api");
+    start_login(&home, &first.base).await;
+
+    // The same code, sent to an API that never issued it.
+    let out = keenable(
+        &home,
+        &second.base,
+        &["login", "--complete", "-"],
+        "dev_123\n",
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(second.seen(TOKEN).len(), 1);
+    assert_eq!(home.pending_code().as_deref(), Some("dev_123"));
+}
+
+#[tokio::test]
+async fn a_finished_code_leaves_a_saved_login_it_cannot_read_alone() {
+    let stub = Stub::start(vec![(TOKEN, vec![approved()])]).await;
+    let home = Home::new("agent-unread-pending");
+    std::fs::write(home.pending_login_file(), "not json").unwrap();
+
+    let out = keenable(
+        &home,
+        &stub.base,
+        &["login", "--complete", "-"],
+        "dev_other\n",
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        std::fs::read_to_string(home.pending_login_file()).unwrap(),
+        "not json"
+    );
+}
+
+#[tokio::test]
+async fn attempt_is_refused_with_a_device_code_from_the_caller() {
+    let stub = Stub::start(vec![(TOKEN, vec![approved()])]).await;
+    let home = Home::new("agent-attempt-with-code");
+
+    for (args, stdin) in [
+        (
+            ["login", "--complete", "-", "--attempt", "a1"],
+            "dev_secret\n",
+        ),
+        (["login", "--complete", "dev_secret", "--attempt", "a1"], ""),
+    ] {
+        let out = keenable(&home, &stub.base, &args, stdin).await;
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(
+            json_line(&out)["message"]
+                .as_str()
+                .unwrap()
+                .contains("--attempt")
+        );
+        assert!(!text(&out.stdout).contains("dev_secret"));
+        assert!(!text(&out.stderr).contains("dev_secret"));
+    }
+    assert!(stub.seen(TOKEN).is_empty());
+    assert_eq!(home.saved_key(&stub.base), None);
+}
+
+#[tokio::test]
 async fn a_saved_code_is_found_under_another_spelling_of_the_api_address() {
     let stub = Stub::start(vec![
         (CODE, vec![agent_code(None)]),
@@ -1115,6 +1183,12 @@ async fn a_wait_cut_short_keeps_a_saved_code_that_has_not_expired() {
     .await;
     assert_eq!(out.status.code(), Some(1));
     assert!(stub.seen(TOKEN).is_empty());
+    // The answer sends the agent back to its next_step, not for a new code.
+    let v = json_line(&out);
+    assert!(!v["message"].as_str().unwrap().contains("expired"), "{v}");
+    let hint = v["hint"].as_str().unwrap();
+    assert!(hint.contains("next_step"), "{v}");
+    assert!(!hint.contains("for a new code"), "{v}");
     // Nothing was asked of the server: the code is as good as before.
     assert_eq!(home.pending_code().as_deref(), Some("dev_123"));
     let out = keenable(&home, &stub.base, &as_args(&next_step), "").await;
@@ -1200,6 +1274,28 @@ async fn logout_forgets_a_login_that_waits() {
     let out = keenable(&home, &stub.base, &["logout"], "").await;
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(!home.pending_login_file().exists());
+}
+
+#[tokio::test]
+async fn logout_that_cannot_forget_a_waiting_login_says_so_and_still_removes_the_key() {
+    let stub = Stub::start(vec![(USER, vec![(200, json!({"id": "u_1"}))])]).await;
+    let home = Home::new("agent-logout-stuck");
+    let out = keenable(
+        &home,
+        &stub.base,
+        &["login", "--api-key", "-"],
+        "keen_test\n",
+    )
+    .await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(home.saved_key(&stub.base).as_deref(), Some("keen_test"));
+    // A directory in the file's place can't be removed as a file.
+    std::fs::create_dir(home.pending_login_file()).unwrap();
+
+    let out = keenable(&home, &stub.base, &["logout"], "").await;
+    assert_eq!(out.status.code(), Some(1));
+    assert!(unwrapped(&text(&out.stderr)).contains("pending-login.json"));
+    assert_eq!(home.saved_key(&stub.base), None);
 }
 
 #[tokio::test]

@@ -969,7 +969,18 @@ pub async fn login_complete(
         "Run keenable login --non-interactive first, then the next_step it prints";
     const REPLACED_HINT: &str = "Run the next_step that the newest keenable login --non-interactive printed. The person must approve the link of that one";
     const UNREADABLE_HINT: &str = "Make the file readable and run the same command again, or delete it and run keenable login --non-interactive for a new code";
+    const ATTEMPT_HINT: &str = "Run next_step as keenable login --non-interactive prints it, or pipe a device code in with --complete - and no --attempt";
+    const WAIT_ENDED_HINT: &str = "The saved device code is still valid. Run the next_step that keenable login --non-interactive printed again";
     const CODE_IN_ARGV: &str = "The device code is on the command line, where other users of this machine can read it. Run next_step as keenable login --non-interactive prints it, or pipe the code in with --complete -";
+    // `--attempt` names the saved login. With a code from the caller there
+    // is nothing to check it against, and the login it names may be another.
+    if device_code.is_some() && attempt.is_some() {
+        exit_agent_error(
+            &login_failed("--attempt cannot be used with a device code"),
+            ATTEMPT_HINT,
+            1,
+        );
+    }
     let client = agent_preflight();
 
     let (device_code, saved_expiry, in_argv) = match device_code {
@@ -1013,7 +1024,7 @@ pub async fn login_complete(
     }
     // Forgets the saved login only while it still holds this code.
     let forget_saved_code = || {
-        if let Err(e) = config::clear_pending_login_of(&device_code) {
+        if let Err(e) = config::clear_pending_login_of(crate::api::api_base(), &device_code) {
             ui::warning(&format!(
                 "Could not remove {}: {e}. Delete the file",
                 config::pending_login_file_shown()
@@ -1038,6 +1049,15 @@ pub async fn login_complete(
             let expired = saved_expiry.is_some_and(|at| at <= crate::update::now_epoch());
             if refused || expired {
                 forget_saved_code();
+            }
+            // The caller's own deadline ended the wait: the saved code is
+            // kept, so the answer must not send the agent for a new one.
+            if exit == 1 && !refused && !expired && saved_expiry.is_some() {
+                exit_agent_error(
+                    &login_failed("The wait ended before the approval"),
+                    WAIT_ENDED_HINT,
+                    1,
+                );
             }
             exit_agent_error(&e, &hint, exit);
         }

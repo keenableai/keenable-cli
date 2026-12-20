@@ -628,19 +628,21 @@ pub fn clear_pending_login() -> std::io::Result<()> {
     }
 }
 
-/// Forget the saved login if it still holds `device_code`: that code was
-/// redeemed, or can no longer be. A newer `--non-interactive` may have
-/// replaced the file while this code was polled, and its login is kept.
-pub fn clear_pending_login_of(device_code: &str) -> std::io::Result<()> {
-    let holds_another_code = fs::read_to_string(pending_login_file())
+/// Forget the saved login if it still holds `device_code` for the API at
+/// `base`: that code was redeemed, or can no longer be. Any other file is
+/// kept. A newer `--non-interactive` may have replaced it while this code
+/// was polled, it may wait on another API address, and a file that can't
+/// be read can't be shown to be this login's.
+pub fn clear_pending_login_of(base: &str, device_code: &str) -> std::io::Result<()> {
+    let holds_this_login = fs::read_to_string(pending_login_file())
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .is_some_and(|saved| {
-            saved["device_code"]
-                .as_str()
-                .is_some_and(|code| code.trim() != device_code)
+            let code = saved["device_code"].as_str().map(str::trim);
+            let saved_for = saved["api_base"].as_str();
+            code == Some(device_code) && saved_for.is_some_and(|at| same_base(at, base))
         });
-    if holds_another_code {
+    if !holds_this_login {
         return Ok(());
     }
     clear_pending_login()
