@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-20
+
 - **Security:** the two-step agent login no longer puts the device code on a command line.
   `keenable login --non-interactive` saves the code in `~/.keenable/pending-login.json` (mode
   0600) and prints a `next_step` without it: `["keenable","login","--complete","--attempt",…,
