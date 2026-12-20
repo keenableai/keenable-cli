@@ -209,10 +209,18 @@ jobs:
           # Since 2026-12-13 (KEE-2082) a URL sent twice to POST /v1/fetch is an
           # error on the repeated page only, not a 400 for the whole call;
           # tags up to v0.13.1 still expect the 400 (exit 8).
+          #
+          # Since 2026-12-19 a rejected exclude_domains entry is the catalog's
+          # invalid_parameter (error "Invalid parameter") instead of the legacy
+          # error "invalid_filter"; status, message and exit 8 are unchanged.
+          # Tags up to v0.13.1 still assert "invalid_filter". These are function
+          # ids: pytest deselects by prefix, so every parametrization goes
+          # (this covers the three [.com]/[.gov]/[*.gov] entries above too).
           RELEASE_DESELECT: |
-            test_search.py::test_bad_exclude_entry_is_rejected_as_sent[.com]
-            test_search.py::test_bad_exclude_entry_is_rejected_as_sent[.gov]
-            test_search.py::test_bad_exclude_entry_is_rejected_as_sent[*.gov]
+            test_search.py::test_bad_exclude_entry_is_rejected_as_sent
+            test_search.py::test_blank_exclude_flag_is_rejected
+            test_search.py::test_blank_beside_real_entry_is_rejected
+            test_search.py::test_more_than_1000_exclude_hosts_is_rejected
             test_fetch.py::test_duplicate_urls_rejected
         run: |
           # The shell-installer test and daemon tests self-skip on Windows via
