@@ -242,7 +242,7 @@ keenable search "security council vote" --exclude-domain blogs.un.org --exclude-
   a trailing `/` or dot, a query string or `#fragment` and surrounding
   whitespace (`https://WWW.UN.org/` becomes `un.org`); international names
   become punycode.
-- Anything else is rejected with an `invalid_filter` error naming the field,
+- Anything else is rejected with an `invalid_parameter` error naming the field,
   the entry and the reason, and the command exits 8: paths (`un.org/press`),
   a dot or wildcard on a host that isn't a public suffix (`.un.org`,
   `*.un.org`), a bare suffix (`com`, `co.uk`), IP addresses, `user@host` and
@@ -250,7 +250,7 @@ keenable search "security council vote" --exclude-domain blogs.un.org --exclude-
   are accepted.
 - Spaces around comma-separated entries are trimmed. A blank entry, such as
   `--exclude-domain ""` or the trailing piece of `a.com,`, is sent as `""` and
-  the server rejects it with `invalid_filter`. When a script builds the flag
+  the server rejects it with `invalid_parameter`. When a script builds the flag
   from a variable that may be empty, omit the flag instead.
 - If every result is excluded, the response can be empty. Response warnings
   are printed in YAML and shown above the results with `-p`.
