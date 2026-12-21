@@ -452,9 +452,9 @@ async fn execute(req: &DaemonRequest, api_key_override: Option<&str>) -> Result<
             // Every command is a read, so a daemon failure is safe to retry
             // directly, whether it happened before or after the request may
             // have reached the API. The exception is a keyed fetch, which
-            // bills every page: see `bills_every_page`. Stop the daemon so the
+            // bills every page: see `bills_every_page`. Stop this base's daemon so the
             // next command gets one with fresh network state.
-            Ok(resp) if retry_directly(req, &resp) => daemon::kill_daemon(),
+            Ok(resp) if retry_directly(req, &resp) => daemon::kill_current_daemon(),
             Ok(resp)
                 if bills_every_page(req)
                     && resp
@@ -462,7 +462,7 @@ async fn execute(req: &DaemonRequest, api_key_override: Option<&str>) -> Result<
                         .as_ref()
                         .is_some_and(|d| d["transport"] == true && d["timeout"] != true) =>
             {
-                daemon::kill_daemon();
+                daemon::kill_current_daemon();
                 return Err(daemon_response_to_api_error(resp));
             }
             Ok(resp) => return Err(daemon_response_to_api_error(resp)),

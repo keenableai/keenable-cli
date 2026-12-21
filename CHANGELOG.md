@@ -10,6 +10,19 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Breaking:** `--fields` with a name no result has (a typo such as `--fields titel`) now fails:
+  the output is still printed, then `error: field "x" is not in any result` goes to stderr and
+  the exit code is 2. Before, it was a `warning:` and exit 0, so a script with a typo silently
+  got empty objects. A list with no items (no results) is still exit 0.
+- `keenable search` and `keenable fetch`: a network error seen through the background daemon
+  stops only that API base's daemon. Before, it stopped every daemon, including those for other
+  `KEENABLE_API_URL` bases.
+- `keenable docs errors <CODE>` takes only a code shaped like the catalog's (a letter first,
+  then letters and digits joined by single underscores, such as `invalid_api_key`). Input such
+  as `___`, `9` or `_x_` is a usage error (exit 2) instead of a link to `#---`.
+- Release checksum files (`*.sha256`, `sha256.sum`) end in a single newline, so BusyBox
+  `sha256sum -c` (Alpine) accepts them. The hashes are unchanged.
+
 - `keenable configure-mcp --cursor` writes the Keenable entry without `"type": "streamable-http"`
   (a `url` alone), since cursor-agent ignores an entry with that type and loads no
   Keenable server. `keenable configure-mcp` and `keenable doctor` now report an entry whose

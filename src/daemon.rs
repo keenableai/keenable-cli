@@ -678,6 +678,13 @@ mod platform {
         }
     }
 
+    /// Stop only this API base's daemon. Used after a network failure seen
+    /// through it: another base's daemon has its own connections and keeps
+    /// running.
+    pub fn kill_current_daemon() {
+        stop_daemon(&socket_path(), &pid_path());
+    }
+
     /// Ask the daemon at `sock` to shut down, then remove its files — but
     /// only if they still belong to it. A replacement started concurrently
     /// (by another command) rewrites the pid file; its files must survive.
@@ -955,6 +962,8 @@ mod platform {
     }
 
     pub fn kill_daemon() {}
+
+    pub fn kill_current_daemon() {}
 
     pub fn probe_daemon() -> DaemonProbe {
         DaemonProbe::Unsupported("the background daemon is not used on Windows")

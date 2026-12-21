@@ -694,6 +694,52 @@ async fn logout_also_stops_a_daemon_started_while_it_ran() {
     assert_eq!(logout_with_fake_daemon(true).await, (false, None));
 }
 
+/// A network failure seen through one base's daemon stops that daemon only:
+/// another base's daemon (here the production one) is never shut down.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_network_failure_stops_only_its_own_bases_daemon() {
+    use tokio::net::UnixListener;
+
+    let home = temp_home("own-daemon");
+    let other_sock = home.join(".keenable/daemon.sock");
+    let other_pid = home.join(".keenable/daemon.pid");
+    std::fs::write(&other_pid, "111").unwrap();
+    let listener = UnixListener::bind(&other_sock).unwrap();
+    let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = commands.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let (reader, mut writer) = stream.into_split();
+                let mut lines = BufReader::new(reader).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    seen.lock()
+                        .unwrap()
+                        .push(req["command"].as_str().unwrap_or_default().to_string());
+                    let _ = writer.write_all(b"{\"ok\":true}\n").await;
+                }
+            });
+        }
+    });
+
+    let base = format!("http://127.0.0.1:{}", closed_port().await);
+    let out = keenable(&home, &base, &["search", "q"]).await;
+    assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
+    assert!(
+        commands.lock().unwrap().is_empty(),
+        "the production daemon must not be told to stop: {:?}",
+        commands.lock().unwrap()
+    );
+    assert!(other_sock.exists() && other_pid.exists());
+    // This base's daemon was stopped and its files removed.
+    let own = home.join(format!(".keenable/{}.sock", daemon_stem(&base)));
+    assert!(!own.exists(), "{own:?}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
 /// A loopback port nothing listens on.
 async fn closed_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -239,14 +239,20 @@ pub struct Target {
 }
 
 /// An error code as typed, normalized for lookup: trimmed, lowercased, `-`
-/// read as `_` (so the anchor spelling works too). `None` when it is empty or
-/// has any other character, which no code has and no URL anchor should.
+/// read as `_` (so the anchor spelling works too). `None` unless it has the
+/// shape every catalog code has: a letter first, then letters and digits in
+/// parts joined by single underscores (`invalid_api_key`). So `___`, `9` or
+/// `_x_` never become an anchor such as `#---`.
 fn normalize_code(raw: &str) -> Option<String> {
     let code = raw.trim().to_ascii_lowercase().replace('-', "_");
-    let well_formed = !code.is_empty()
-        && code
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    let alnum = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    };
+    let well_formed =
+        code.starts_with(|c: char| c.is_ascii_lowercase()) && code.split('_').all(alnum);
     well_formed.then_some(code)
 }
 
@@ -269,7 +275,7 @@ pub fn resolve(topic: Option<Topic>, code: Option<&str>) -> Result<Target, Strin
     }
     let Some(code) = normalize_code(raw) else {
         return Err(format!(
-            "\"{}\" is not an error code (codes are letters, digits and underscores, e.g. invalid_api_key)",
+            "\"{}\" is not an error code (codes start with a letter and join letters and digits with single underscores, e.g. invalid_api_key)",
             ui::one_line(raw)
         ));
     };
@@ -433,11 +439,38 @@ mod tests {
 
     #[test]
     fn a_malformed_code_or_a_code_after_another_topic_is_a_usage_error() {
-        for bad in ["", "  ", "a b", "x#y", "../cli", "ünïcode"] {
+        for bad in [
+            "",
+            "  ",
+            "a b",
+            "x#y",
+            "../cli",
+            "ünïcode",
+            "___",
+            "-",
+            "9",
+            "9lives",
+            "_x",
+            "x_",
+            "a__b",
+            "a--b",
+        ] {
             assert!(resolve(Some(Topic::Errors), Some(bad)).is_err(), "{bad:?}");
         }
         assert!(resolve(Some(Topic::Search), Some("invalid_api_key")).is_err());
         assert!(resolve(None, Some("invalid_api_key")).is_err());
+    }
+
+    #[test]
+    fn every_catalog_code_has_the_accepted_shape() {
+        for code in ERROR_CODES {
+            assert_eq!(normalize_code(code).as_deref(), Some(*code));
+        }
+        // The anchor spelling and any case still work.
+        assert_eq!(
+            normalize_code(" Invalid-API-Key ").as_deref(),
+            Some("invalid_api_key")
+        );
     }
 
     #[test]

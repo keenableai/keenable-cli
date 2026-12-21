@@ -406,20 +406,29 @@ pub fn run_jq(
     Ok(())
 }
 
-/// Print a successful answer with the installed `--fields` / `--jq`:
-/// missing-field warnings on stderr, the output on stdout. A jq runtime
-/// error prints the lines produced before it, then `error: jq: …` on
-/// stderr, and exits 1.
+/// Print a successful answer with the installed `--fields` / `--jq`: the
+/// output on stdout. A jq runtime error prints the lines produced before it,
+/// then `error: jq: …` on stderr, and exits 1. A field no result has (a typo
+/// a script must not miss) prints `error: field "x" is not in any result`
+/// after the output, which is still printed since the call was made, and
+/// exits 2, as for any invalid argument.
 pub fn print(data: &Value, shape: Shape, selection: &Selection) {
     let (selected, missing) = select_fields(data, shape, &selection.fields);
-    for field in missing {
-        ui::warning_line(&format!("field \"{field}\" is not in any result"));
+    print_selected(&selected, selection);
+    if !missing.is_empty() {
+        for field in &missing {
+            ui::error_line(&format!("field \"{field}\" is not in any result"));
+        }
+        std::process::exit(2);
     }
+}
+
+fn print_selected(selected: &Value, selection: &Selection) {
     match &selection.jq {
-        None => print_machine(&selected, Output::Json),
+        None => print_machine(selected, Output::Json),
         Some(jq) => {
             let terminal = std::io::stdout().is_terminal();
-            if let Err(err) = run_jq(jq, &selected, terminal, ui::stdout_open) {
+            if let Err(err) = run_jq(jq, selected, terminal, ui::stdout_open) {
                 ui::error_line(&format!("jq: {err}"));
                 std::process::exit(1);
             }
@@ -515,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn no_items_means_no_missing_field_warning() {
+    fn no_items_means_no_missing_field_error() {
         let data = json!({"query": "q", "results": []});
         let (out, missing) = select(&data, Shape::Items("results"), &fields(&["x"]));
         assert_eq!(out, data);

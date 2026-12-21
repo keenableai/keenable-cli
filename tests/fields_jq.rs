@@ -172,17 +172,18 @@ async fn search_fields_keep_only_those_keys_in_each_result() {
         assert_eq!(keys(item), ["title", "url"]);
     }
 
-    // Repeatable, and a field no result has is a warning, not an error.
+    // Repeatable. A field no result has is an error (exit 2) after the
+    // output, so a typo in a script never passes.
     let out = keenable(
         &home,
         port,
         &["search", "q", "--fields", "url", "--fields", "nope"],
     )
     .await;
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     assert_eq!(
         text(&out.stderr),
-        "warning: field \"nope\" is not in any result\n"
+        "error: field \"nope\" is not in any result\n"
     );
     let data: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(data["results"][0], json!({"url": "https://a.example/"}));

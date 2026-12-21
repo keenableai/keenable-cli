@@ -208,8 +208,9 @@ keenable search "rust async" --fields title,url --jq '.results[] | "\(.title): \
 result: each search result, the fetched page (each entry of `results` with
 several URLs), each monitor, result, run or delivery of a `monitors` list, or
 the one object `monitors get`, `create` and the like print. Other top-level keys
-(`query`, `usage`, `next_cursor`, ...) stay. A field that no result has prints
-`warning: field "x" is not in any result` on stderr. A failed `{url, error}`
+(`query`, `usage`, `next_cursor`, ...) stay. A field that no result has is an
+error: the output is still printed, then `error: field "x" is not in any result`
+on stderr, and the exit code is 2. A failed `{url, error}`
 entry of a multi-URL fetch is kept whole. `--jq` runs a jq filter
 with the built-in jaq interpreter (no `jq` install needed) after `--fields`, and
 prints each value on its own line: strings without quotes, like `jq -r`,

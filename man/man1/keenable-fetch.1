@@ -94,8 +94,8 @@ Output: YAML on stdout by default. \-\-json prints the same data as compact one\
 \-\-fields a,b keeps only those keys of the page (with several URLs: of each page in `results`;
 a failed `{url, error}` entry is kept whole).
 \-\-jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings without
-quotes. Both imply \-\-json; a field no page has is a warning on stderr. Errors print the JSON
-error, unfiltered.
+quotes. Both imply \-\-json; a field no page has is an error (exit 2, after the output). Errors
+print the JSON error, unfiltered.
 \-p prints the results on stdout; the header, warnings, hints and errors go to stderr.
 
 Exit codes:
