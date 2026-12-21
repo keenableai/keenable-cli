@@ -4,6 +4,7 @@
 import importlib.util
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +13,7 @@ _spec = importlib.util.spec_from_file_location("retry_rate_limit_under_test", _P
 plugin = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(plugin)
 
+DOCS = "https://docs.keenable.ai/errors#rate-limit-per-second"
 OK = (0, "data: []\n", "")
 YAML_429 = (4, "error: Rate limit exceeded\ntype: rate_limit_error\ncode: rate_limit_per_second\n"
                "retry_after: 1\nstatus: 429\n",
@@ -21,19 +23,25 @@ JSON_429 = (4, '{"error":"Rate limit exceeded","code":"rate_limit_per_second","r
             "error: Rate limit exceeded. Retry after 3s\n")
 PRETTY_429 = (4, "", "   ✗  Rate limit exceeded: Too many requests: this endpoint is limited to 20\n"
                      "      RPS per organization.\n\n"
-                     "      Docs: https://docs.keenable.ai/errors#rate-limit-per-second\n")
-PUBLIC_429 = (4, "code: public_rate_limit_per_second\nretry_after: 1\n", "")
+                     "      Rate limit reached for your API key. Retry after 1s, or run keenable login\n"
+                     f"      Docs: {DOCS}\n")
+PUBLIC_429 = (4, "code: public_rate_limit_per_second\nretry_after: 1\nstatus: 429\n", "")
 PUBLIC_PRETTY_429 = (4, "", "Docs: https://docs.keenable.ai/errors#public-rate-limit-per-second\n")
-PAID_429 = (4, "code: paid_rate_limit_per_second\n", "")
-HOURLY_429 = (4, "code: public_rate_limit_hourly\n", "")
-OTHER_EXIT = (8, "code: rate_limit_per_second\n", "")
+PAID_429 = (4, "code: paid_rate_limit_per_second\nstatus: 429\n", "")
+HOURLY_429 = (4, "code: public_rate_limit_hourly\nstatus: 429\n", "")
+WRONG_STATUS = (4, "type: rate_limit_error\ncode: rate_limit_per_second\nretry_after: 1\nstatus: 500\n", "")
+CODE_ELSEWHERE = (4, "code: invalid_request\nmessage: see rate_limit_per_second\nstatus: 429\n", "")
+OTHER_EXIT = (8, "code: rate_limit_per_second\nstatus: 429\n", "")
+LONG_WAIT = (4, "code: rate_limit_per_second\nretry_after: 60\nstatus: 429\n", "")
+LONG_WAIT_PRETTY = (4, "", f"Rate limit reached. Retry after 1m (60s), or run keenable login\nDocs: {DOCS}\n")
+KEY = "keen_secret_abc"
 
 
 @pytest.fixture
 def scripted(monkeypatch):
     calls, slept = [], []
 
-    def install(*answers):
+    def install(*answers, nodeid="tests/e2e/test_monitors.py::test_x", retry=True):
         script = iter(answers)
 
         def fake_run(args, **kwargs):
@@ -44,30 +52,44 @@ def scripted(monkeypatch):
         monkeypatch.setattr(plugin, "_original_run", fake_run)
         monkeypatch.setattr(plugin.time, "sleep", slept.append)
         monkeypatch.setattr(plugin, "retried", [])
+        monkeypatch.setattr(plugin, "current_test", {"nodeid": nodeid, "retry": retry})
         return calls, slept
 
     return install
 
 
 @pytest.mark.offline
-@pytest.mark.parametrize("answer", [YAML_429, JSON_429, PRETTY_429], ids=["yaml", "json", "pretty"])
-def test_an_org_per_second_429_is_run_again_until_it_passes(scripted, answer):
+@pytest.mark.parametrize(("answer", "wait"), [(YAML_429, 2), (JSON_429, 4), (PRETTY_429, 2)],
+                         ids=["yaml", "json", "pretty"])
+def test_an_org_per_second_429_is_run_again_until_it_passes(scripted, answer, wait):
     calls, slept = scripted(answer, OK)
     res = plugin.run(["/x/keenable", "monitors", "restore", "mon_1"], capture_output=True)
     assert res.returncode == 0
     assert len(calls) == 2
     assert calls[0] == calls[1]
-    assert len(slept) == 1
-    assert len(plugin.retried) == 1
+    assert slept == [wait]
 
 
 @pytest.mark.offline
-@pytest.mark.parametrize("answer", [PUBLIC_429, PUBLIC_PRETTY_429, PAID_429, HOURLY_429, OTHER_EXIT],
-                         ids=["public", "public-pretty", "paid", "hourly", "not-exit-4"])
+@pytest.mark.parametrize(
+    "answer",
+    [PUBLIC_429, PUBLIC_PRETTY_429, PAID_429, HOURLY_429, WRONG_STATUS, CODE_ELSEWHERE, OTHER_EXIT],
+    ids=["public", "public-pretty", "paid", "hourly", "status-500", "code-only-in-text", "not-exit-4"],
+)
 def test_other_failures_are_returned_at_once(scripted, answer):
     calls, slept = scripted(answer, OK)
     res = plugin.run(["keenable", "search", "q"], capture_output=True)
     assert res.returncode == answer[0]
+    assert len(calls) == 1
+    assert slept == []
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("answer", [LONG_WAIT, LONG_WAIT_PRETTY], ids=["yaml", "pretty"])
+def test_a_wait_over_the_budget_is_not_shortened_but_returned(scripted, answer):
+    calls, slept = scripted(answer, OK)
+    res = plugin.run(["keenable", "monitors", "list"], capture_output=True)
+    assert res.returncode == 4
     assert len(calls) == 1
     assert slept == []
 
@@ -82,6 +104,15 @@ def test_retries_stop_after_the_limit(scripted):
 
 
 @pytest.mark.offline
+def test_a_test_that_checks_errors_or_timing_sees_the_refusal(scripted):
+    calls, slept = scripted(YAML_429, OK, retry=False)
+    res = plugin.run(["keenable", "search", "q"], capture_output=True)
+    assert res.returncode == 4
+    assert len(calls) == 1
+    assert slept == []
+
+
+@pytest.mark.offline
 def test_other_programs_are_never_run_twice(scripted):
     calls, _ = scripted(YAML_429, OK)
     res = plugin.run(["/usr/bin/pwsh", "-c", "x"], capture_output=True)
@@ -90,16 +121,34 @@ def test_other_programs_are_never_run_twice(scripted):
 
 
 @pytest.mark.offline
-def test_the_wait_follows_retry_after_within_bounds():
-    done = lambda out, err="": subprocess.CompletedProcess([], 4, out, err)
-    assert plugin.wait_seconds(done("retry_after: 1\n")) == 2
-    assert plugin.wait_seconds(done('{"retry_after":3}')) == 4
-    assert plugin.wait_seconds(done("", "Retry after 2s, or run")) == 3
-    assert plugin.wait_seconds(done("")) == 2
-    assert plugin.wait_seconds(done("retry_after: 3600\n")) == plugin.MAX_WAIT
+@pytest.mark.parametrize("args", [
+    ["/x/keenable", "monitors", "list", "--api-key", KEY],
+    ["/x/keenable", "monitors", "list", f"--api-key={KEY}"],
+    ["/x/keenable", "monitors", "list", "--api-key", f"  {KEY}"],
+    f"keenable monitors list --api-key {KEY}",
+], ids=["separate", "attached", "leading-space", "shell-string"])
+def test_the_summary_names_the_test_and_never_the_arguments(scripted, args):
+    scripted(YAML_429, OK)
+    plugin.run(args, capture_output=True, shell=isinstance(args, str))
+    assert plugin.retried == ["tests/e2e/test_monitors.py::test_x: waited 2s"]
+    assert KEY not in "".join(plugin.retried)
+
+
+def _item(filename, *markers):
+    return SimpleNamespace(
+        path=Path("tests/e2e") / filename,
+        get_closest_marker=lambda name: name if name in markers else None,
+    )
 
 
 @pytest.mark.offline
-def test_the_api_key_is_left_out_of_the_summary():
-    line = plugin._describe(["/x/keenable", "monitors", "list", "--api-key", "keen_secret_abc"])
-    assert line == "keenable monitors list --api-key"
+@pytest.mark.parametrize(("item", "allowed"), [
+    (_item("test_monitors.py"), True),
+    (_item("test_search.py", "semantic"), True),
+    (_item("test_security.py"), False),
+    (_item("test_rate_limit_errors.py"), False),
+    (_item("test_latency.py"), False),
+    (_item("test_search.py", "latency"), False),
+], ids=["monitors", "semantic", "security", "rate-limit-errors", "latency-module", "latency-marker"])
+def test_retries_are_off_where_the_test_checks_the_refusal_or_timing(item, allowed):
+    assert plugin.retries_allowed(item) is allowed
