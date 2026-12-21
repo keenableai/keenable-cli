@@ -1325,9 +1325,17 @@ fn transport_problem(
 /// (https://forum.cursor.com/t/158521/5). No `type` is fine.
 fn cursor_rejected(name: &str, entry: &Value) -> Option<RejectedSibling> {
     let found = entry.get("type")?;
-    let shape = if entry.get("command").is_some() {
+    // By usable values, not key presence: `"command": null` beside a url is
+    // a url entry.
+    let text = |key: &str| {
+        entry
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|v| !v.trim().is_empty())
+    };
+    let shape = if text("command") {
         EntryShape::Command
-    } else if entry.get("url").is_some() {
+    } else if text("url") {
         EntryShape::Url
     } else {
         EntryShape::Unknown
@@ -2679,6 +2687,17 @@ mod tests {
             assert_eq!(url(t.clone()).map(|r| r.streamable), Some(false), "{t}");
         }
         assert_eq!(cursor_rejected("x", &json!({"url": "u"})), None);
+        // A null or blank command doesn't make a url entry a command one.
+        let null_cmd = json!({"command": null, "url": "u", "type": "streamable-http"});
+        assert_eq!(
+            cursor_rejected("x", &null_cmd).map(|r| (r.shape, r.streamable)),
+            Some((EntryShape::Url, true))
+        );
+        let blank_cmd = json!({"command": " ", "url": "u", "type": "stdio"});
+        assert_eq!(
+            cursor_rejected("x", &blank_cmd).map(|r| r.shape),
+            Some(EntryShape::Url)
+        );
         // The fix follows the entry's shape; a rejected value is never echoed.
         let r = |name: &str, streamable, shape| RejectedSibling {
             name: name.into(),
