@@ -1171,17 +1171,10 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
     for ide in detected {
         let status = get_product_status(ide, api_key);
 
-        let has_issues = status.wrong_api_key
-            || status.missing_api_key
-            || status.entry_key_without_login
-            || status.uses_legacy_npx
-            || status.outdated_url
-            || status.outdated_transport.is_some()
-            || !status.rejected_siblings.is_empty()
-            || !status.duplicate_entries.is_empty()
-            || !status.conflicting_mcps.is_empty()
-            || standard_tools_issue(ide, &status)
-            || status.has_legacy_deny_only;
+        // One list for status mode and doctor: an issue doctor reports is
+        // never a green check here.
+        let issues = status_issues(ide, &status);
+        let has_issues = !issues.is_empty();
 
         if !status.has_entry {
             any_unconfigured = true;
@@ -1193,7 +1186,7 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
         } else if has_issues {
             any_unconfigured = true;
             eprintln!("   {} {}", "⚠".yellow(), ide.name.yellow());
-            show_status_issues(ide, &status);
+            show_status_issues(&issues);
             show_recommendations(ide);
         } else {
             eprintln!("   {} {}", "✓".green(), ide.name.green());
@@ -1222,10 +1215,10 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
     }
 }
 
-fn show_status_issues(ide: &IDEDef, status: &ProductStatus) {
+fn show_status_issues(issues: &[String]) {
     // Issues quote entry names from the client's config: strip controls.
-    for issue in status_issues(ide, status) {
-        ui::sub_warning(&ui::one_line(&issue));
+    for issue in issues {
+        ui::sub_warning(&ui::one_line(issue));
     }
 }
 
