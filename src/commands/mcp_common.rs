@@ -58,7 +58,7 @@ pub struct ProductStatus {
     /// has none.
     pub outdated_url: bool,
     /// An entry whose `type` differs from the one configure writes now
-    /// (Cursor entries written before 0.14.1 carry `"streamable-http"`,
+    /// (Cursor entries written by CLI 0.14.0 and earlier carry `"streamable-http"`,
     /// which cursor-agent ignores, so it loads no server).
     pub outdated_transport: Option<String>,
     pub standard_tools_disabled: bool,
