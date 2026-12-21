@@ -40,7 +40,7 @@ def test_configure_cursor_adds_entry(mcp):
 
     entry = read_json(cursor_cfg(home))["mcpServers"]["keenable"]
     assert entry["url"] == MCP_URL
-    assert entry["type"] == "streamable-http"
+    assert "type" not in entry  # cursor-agent ignores "streamable-http" (AL-090)
     assert "headers" not in entry  # free tier → no API key embedded
 
 
@@ -56,6 +56,84 @@ def test_configure_is_idempotent(mcp):
     assert res.code == 0
     assert cursor_cfg(home).read_text() == first  # second run is a no-op
     assert "already configured" in res.err.lower()
+
+
+# An invalid KEENABLE_API_URL makes doctor skip every live check, so these
+# runs stay offline. Keyless configure-mcp status mode sends no request.
+NO_API = {"KEENABLE_API_URL": "http://example.com"}
+
+
+def cursor_issues(mcp) -> list:
+    res = mcp("doctor", "--json", key=False, env=NO_API)
+    check = [c for c in res.json()["checks"] if c["name"] == "mcp_clients"][0]
+    return {c["name"]: c for c in check["clients"]}["Cursor"]["issues"]
+
+
+@pytest.mark.offline
+def test_streamable_http_cursor_entry_is_an_issue_until_rewritten(mcp):
+    # CLI 0.14.0 and earlier wrote "type": "streamable-http", which
+    # cursor-agent ignores (AL-090): status and doctor must not call it healthy.
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    cursor_cfg(home).write_text(json.dumps({
+        "mcpServers": {"keenable": {"url": MCP_URL, "type": "streamable-http"}}
+    }))
+
+    issues = cursor_issues(mcp)
+    assert any('"streamable-http"' in i and "keenable configure-mcp --cursor" in i for i in issues), issues
+    status = mcp("configure-mcp", key=False)
+    assert '"streamable-http"' in status.err, status.err
+    assert "keenable configure-mcp --cursor" in status.err, status.err
+
+    assert mcp("configure-mcp", "--cursor", "--yes", key=False).code == 0
+    entry = read_json(cursor_cfg(home))["mcpServers"]["keenable"]
+    assert entry == {"url": MCP_URL}
+    assert cursor_issues(mcp) == []
+    assert "streamable-http" not in mcp("configure-mcp", key=False).err
+
+
+@pytest.mark.offline
+def test_an_explicit_http_type_is_healthy_for_cursor(mcp):
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    cursor_cfg(home).write_text(json.dumps({
+        "mcpServers": {"keenable": {"url": MCP_URL, "type": "http"}}
+    }))
+    assert cursor_issues(mcp) == []
+
+
+@pytest.mark.offline
+def test_an_unknown_type_is_reported_without_its_value(mcp):
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    cursor_cfg(home).write_text(json.dumps({
+        "mcpServers": {"keenable": {"url": MCP_URL, "type": {"X-API-Key": "keen_SENTINEL0000"}}}
+    }))
+    issues = cursor_issues(mcp)
+    assert any("Transport type invalid" in i for i in issues), issues
+    assert "SENTINEL" not in json.dumps(issues)
+    assert "SENTINEL" not in mcp("configure-mcp", key=False).err
+
+
+@pytest.mark.offline
+def test_entry_names_reach_the_terminal_without_control_characters(mcp):
+    # Entry names come from the client's config: an escape sequence in one
+    # must not reach the terminal, in status mode or while configuring.
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    evil = "dup\x1b]0;pwned\x07"
+    cursor_cfg(home).write_text(json.dumps({"mcpServers": {
+        "keenable": {"url": MCP_URL},
+        evil: {"url": MCP_URL},
+        "tavily\x1b[31m": {"command": "npx"},
+    }}))
+    status = mcp("configure-mcp", key=False)
+    assert "Duplicate entries: dup" in status.err, status.err
+    configured = mcp("configure-mcp", "--cursor", "--yes", key=False)
+    assert configured.code == 0, configured.err
+    assert "Removed duplicate entries: dup" in configured.err, configured.err
+    for res in (status, configured):
+        assert "\x1b]" not in res.err and "\x07" not in res.err and "\x1b[31m" not in res.err, res.err
 
 
 @pytest.mark.offline

@@ -57,6 +57,10 @@ pub struct ProductStatus {
     /// for its key (keyless Codex moved from /mcp to /mcp-public), or that
     /// has none.
     pub outdated_url: bool,
+    /// An entry whose `type` differs from the one configure writes now
+    /// (Cursor entries written by CLI 0.14.0 and earlier carry `"streamable-http"`,
+    /// which cursor-agent ignores, so it loads no server).
+    pub outdated_transport: Option<String>,
     pub standard_tools_disabled: bool,
     /// Configured with `--keep-builtin-tools` and the built-in tools are on:
     /// left on by choice, so not an issue.
@@ -97,6 +101,15 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
         && existing.as_ref().is_some_and(|e| {
             extract_url(e) != extract_url(&build_keenable_entry(ide, existing_key.as_deref()))
         });
+
+    let outdated_transport = if uses_legacy_npx {
+        None
+    } else {
+        existing.as_ref().and_then(|e| {
+            let wanted = build_keenable_entry(ide, existing_key.as_deref());
+            transport_problem(ide, e.get("type"), wanted.get("type"))
+        })
+    };
 
     let (standard_tools_disabled, has_legacy_deny_only) = if ide.has_standard_tools {
         if ide.flag == "opencode" {
@@ -215,6 +228,7 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
         entry_key_without_login,
         uses_legacy_npx,
         outdated_url,
+        outdated_transport,
         standard_tools_disabled,
         builtin_tools_kept: ide.has_standard_tools
             && !standard_tools_disabled
@@ -558,14 +572,14 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
         config_changed = true;
         ui::sub_success(&format!(
             "Removed duplicate entries: {}",
-            duplicate_entries.join(", ")
+            ui::one_line(&duplicate_entries.join(", "))
         ));
     }
 
     if !conflicts.is_empty() {
         ui::sub_warning(&format!(
             "Other search MCPs found: {}",
-            conflicts.join(", ")
+            ui::one_line(&conflicts.join(", "))
         ));
     }
 
@@ -1131,6 +1145,7 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
             || status.entry_key_without_login
             || status.uses_legacy_npx
             || status.outdated_url
+            || status.outdated_transport.is_some()
             || !status.duplicate_entries.is_empty()
             || !status.conflicting_mcps.is_empty()
             || standard_tools_issue(ide, &status)
@@ -1176,8 +1191,9 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
 }
 
 fn show_status_issues(ide: &IDEDef, status: &ProductStatus) {
+    // Issues quote entry names from the client's config: strip controls.
     for issue in status_issues(ide, status) {
-        ui::sub_warning(&issue);
+        ui::sub_warning(&ui::one_line(&issue));
     }
 }
 
@@ -1185,6 +1201,41 @@ fn show_status_issues(ide: &IDEDef, status: &ProductStatus) {
 /// `--keep-builtin-tools`.
 fn standard_tools_issue(ide: &IDEDef, status: &ProductStatus) -> bool {
     ide.has_standard_tools && !status.standard_tools_disabled && !status.builtin_tools_kept
+}
+
+/// Transport names that are printed back as they are; any other `type` is
+/// reported without its value (a malformed config may hold a key there, or
+/// terminal controls).
+const KNOWN_TRANSPORTS: &[&str] = &[
+    "http",
+    "streamable-http",
+    "streamableHttp",
+    "streamable_http",
+    "sse",
+    "stdio",
+    "remote",
+    "local",
+];
+
+/// Why an entry's `type` won't load, as a label safe to print, or `None`
+/// when the client accepts it: the type configure writes, or for Cursor,
+/// no type or `"http"` (cursor-agent loads both and skips
+/// `"streamable-http"`).
+fn transport_problem(
+    ide: &IDEDef,
+    found: Option<&Value>,
+    wanted: Option<&Value>,
+) -> Option<String> {
+    if found == wanted
+        || (ide.flag == "cursor" && (found.is_none() || found == Some(&json!("http"))))
+    {
+        return None;
+    }
+    Some(match found {
+        None => "missing".to_string(),
+        Some(Value::String(t)) if KNOWN_TRANSPORTS.contains(&t.as_str()) => format!("\"{t}\""),
+        Some(_) => "invalid".to_string(),
+    })
 }
 
 /// What is wrong with a configured client's Keenable setup, one message per
@@ -1201,6 +1252,12 @@ fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
         issues.push(format!(
             "Points at an older endpoint. Re-run {} to update it",
             CONFIGURE_CMD
+        ));
+    }
+    if let Some(transport) = &status.outdated_transport {
+        issues.push(format!(
+            "Transport type {} is not one {} loads. Run `keenable {} --{}` to update it",
+            transport, ide.name, CONFIGURE_CMD, ide.flag
         ));
     }
     if status.wrong_api_key {
@@ -2338,6 +2395,42 @@ mod tests {
     }
 
     // ── Claude Code deny list ───────────────────────────────────────
+
+    #[test]
+    fn transport_problems_never_quote_an_unknown_type() {
+        let ide = |flag: &str| {
+            crate::commands::ide::all_ides()
+                .into_iter()
+                .find(|i| i.flag == flag)
+                .unwrap()
+        };
+        let cursor = ide("cursor");
+        // Cursor loads no type and "http"; it skips "streamable-http".
+        assert_eq!(transport_problem(&cursor, None, None), None);
+        assert_eq!(transport_problem(&cursor, Some(&json!("http")), None), None);
+        assert_eq!(
+            transport_problem(&cursor, Some(&json!("streamable-http")), None).as_deref(),
+            Some("\"streamable-http\"")
+        );
+        // Other values are labelled, never echoed.
+        for bad in [
+            json!({"X-API-Key": "keen_SENTINEL"}),
+            json!("keen_SENTINEL"),
+            json!("a\u{1b}[31m"),
+        ] {
+            let label = transport_problem(&cursor, Some(&bad), None).unwrap();
+            assert_eq!(label, "invalid", "{bad}");
+        }
+        let claude = ide("claude-code");
+        assert_eq!(
+            transport_problem(&claude, Some(&json!("http")), Some(&json!("http"))),
+            None
+        );
+        assert_eq!(
+            transport_problem(&claude, None, Some(&json!("http"))).as_deref(),
+            Some("missing")
+        );
+    }
 
     #[test]
     fn deny_round_trip_keeps_user_denies_and_other_keys() {
