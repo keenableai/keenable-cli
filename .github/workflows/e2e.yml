@@ -127,6 +127,15 @@ jobs:
           ref: ${{ matrix.ref }}
           persist-credentials: false
 
+      # The rate-limit retry plugin from this workflow's own commit: a release
+      # leg's tag may predate it, and its tests still need it.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .e2e-tools
+          sparse-checkout: tools/e2e
+          persist-credentials: false
+
       - name: Check API key secret
         shell: bash
         run: |
@@ -234,13 +243,13 @@ jobs:
           # The shell-installer test and daemon tests self-skip on Windows via
           # pytest skipif, so the same invocation works on every platform.
           args=(-v -ra --color=yes)
-          # A 429 rate_limit_per_second is transient: the monitors endpoints
-          # share one fixed 20 RPS per-organization budget with everything
-          # else the org behind KEENABLE_API_KEY calls, and the API says to
-          # wait and retry. Rerun only a test whose failure names that code;
-          # every other failure still fails at once. Passed here, not in
-          # tests/e2e, so release legs (tests from their tag) get it too.
-          args+=(--reruns 2 --reruns-delay 5 --only-rerun rate_limit_per_second)
+          # A keenable call refused with 429 rate_limit_per_second (the
+          # organization behind KEENABLE_API_KEY shares its per-second limits,
+          # 20 RPS on monitors and other non-search endpoints, with everything
+          # else it calls) is run again after retry_after; no test is rerun.
+          # See tools/e2e/retry_rate_limit.py.
+          export PYTHONPATH="$GITHUB_WORKSPACE/.e2e-tools/tools/e2e"
+          args+=(-p retry_rate_limit)
           [ -n "$MARKERS" ] && args+=(-m "$MARKERS")
           if [ "$SOURCE" = release ]; then
             while IFS= read -r id; do
@@ -253,7 +262,7 @@ jobs:
               args+=(--deselect "$id")
             done <<<"$RELEASE_DESELECT"
           fi
-          uv run --project tests/e2e --with 'pytest-rerunfailures>=15,<17' pytest tests/e2e "${args[@]}"
+          uv run --project tests/e2e pytest tests/e2e "${args[@]}"
 
   # Alert Slack when any e2e leg does not succeed. Fires on the nightly
   # schedule (manual dispatch is interactive, so the operator already sees the
