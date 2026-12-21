@@ -442,29 +442,22 @@ fn mcp_clients_check(clients: Vec<ClientReport>) -> Check {
         .iter()
         .filter(|c| !is_fine(c) && !only_hand_fix(c))
         .collect();
-    // Each command keeps the client's recorded --keep-builtin-tools: without
-    // it, configure would turn the built-in tools off.
-    let configure = match needs_work.as_slice() {
-        [] => None,
-        [one] => Some(format!(
-            "`{}`",
-            mcp_common::configure_command(one.flag, one.keeps_builtin_tools)
-        )),
-        many if many.iter().all(|c| !c.keeps_builtin_tools) => {
-            Some("`keenable configure-mcp --all`".to_string())
-        }
-        many => Some(
-            many.iter()
-                .map(|c| {
-                    format!(
-                        "`{}`",
-                        mcp_common::configure_command(c.flag, c.keeps_builtin_tools)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" and "),
-        ),
-    };
+    // Each command keeps the client's recorded --keep-builtin-tools, and
+    // --all is offered only when no detected client keeps its tools (it
+    // reconfigures every detected client).
+    let needs: Vec<(&str, bool)> = needs_work
+        .iter()
+        .map(|c| (c.flag, c.keeps_builtin_tools))
+        .collect();
+    let any_keeps = clients.iter().any(|c| c.keeps_builtin_tools);
+    let commands = mcp_common::configure_commands(&needs, any_keeps);
+    let configure = (!commands.is_empty()).then(|| {
+        commands
+            .iter()
+            .map(|c| format!("`{c}`"))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    });
     // configure-mcp refuses to rewrite a file it can't parse: that comes
     // first.
     let broken: Vec<String> = needs_work
@@ -857,6 +850,23 @@ mod tests {
             Some(
                 "Run `keenable configure-mcp --claude-code --keep-builtin-tools` and `keenable configure-mcp --cursor`"
             )
+        );
+        // A healthy client keeping its tools rules out --all.
+        let healthy_keeps = mcp_clients_check(vec![
+            ClientReport {
+                name: "Claude Code",
+                flag: "claude-code",
+                configured: true,
+                keeps_builtin_tools: true,
+                builtin_tools_kept: true,
+                ..Default::default()
+            },
+            keep("cursor", false),
+            keep("codex", false),
+        ]);
+        assert_eq!(
+            healthy_keeps.fix.as_deref(),
+            Some("Run `keenable configure-mcp --cursor` and `keenable configure-mcp --codex`")
         );
         let neither = mcp_clients_check(vec![keep("claude-code", false), keep("cursor", false)]);
         assert_eq!(

@@ -169,6 +169,49 @@ def test_a_cursor_sibling_with_streamable_http_stays_an_issue_after_repair(mcp):
 
 
 @pytest.mark.offline
+def test_a_rejected_cursor_sibling_is_reported_before_keenable_is_configured(mcp):
+    # Configuring alone won't make the file load: doctor and status say so
+    # up front, with the install command and the hand edit. Any type but
+    # http/sse/stdio counts, and an unknown one is never echoed.
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    cursor_cfg(home).write_text(json.dumps({"mcpServers": {
+        "other": {"url": "https://example.com/mcp", "type": "remote"},
+    }}))
+    check = mcp_clients_check(mcp)
+    cursor = {c["name"]: c for c in check["clients"]}["Cursor"]
+    assert not cursor["configured"]
+    assert any("while other has a transport type it rejects" in i for i in cursor["issues"]), cursor
+    assert check["fix"].startswith("Run `keenable configure-mcp --cursor`"), check
+    assert 'set "type" on other to one Cursor accepts' in check["fix"], check
+    assert '"remote"' not in json.dumps(check)
+    status = " ".join(mcp("configure-mcp", key=False).err.split())
+    assert "keenable configure-mcp --cursor" in status, status
+    assert "while other has a transport type it rejects" in status, status
+
+
+@pytest.mark.offline
+def test_a_hand_edit_alone_offers_no_configure_command(mcp):
+    # Cursor's only issue is another server's entry, and Claude Code keeps
+    # its tools: status must not offer --all, which fixes neither and would
+    # turn Claude Code's tools off.
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    (home / ".claude").mkdir()
+    assert mcp("configure-mcp", "--claude-code", "--cursor", "--yes", "--keep-builtin-tools",
+               key=False).code == 0
+    cfg = read_json(cursor_cfg(home))
+    cfg["mcpServers"]["other"] = {"url": "https://example.com/mcp", "type": "streamable-http"}
+    cursor_cfg(home).write_text(json.dumps(cfg))
+
+    status = mcp("configure-mcp", key=False).err
+    assert 'set "type": "http" on other' in " ".join(status.split()), status
+    assert "--all" not in status, status
+    check = mcp_clients_check(mcp)
+    assert "configure-mcp" not in check["fix"], check
+
+
+@pytest.mark.offline
 def test_the_transport_repair_keeps_builtin_tools_on(mcp):
     # The repair command keeps a recorded --keep-builtin-tools, so following
     # it fixes the entry without turning the built-in tools off.

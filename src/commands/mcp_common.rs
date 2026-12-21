@@ -64,7 +64,7 @@ pub struct ProductStatus {
     /// Cursor only: other entries whose `type` makes cursor-agent drop the
     /// whole file (`"streamable-http"`), so Keenable doesn't load either.
     /// configure-mcp never rewrites another server's entry: the user edits it.
-    pub rejected_siblings: Vec<String>,
+    pub rejected_siblings: Vec<RejectedSibling>,
     pub standard_tools_disabled: bool,
     /// Configured with `--keep-builtin-tools` and the built-in tools are on:
     /// left on by choice, so not an issue.
@@ -73,6 +73,15 @@ pub struct ProductStatus {
     pub has_legacy_deny_only: bool,
     pub duplicate_entries: Vec<String>,
     pub conflicting_mcps: Vec<String>,
+}
+
+/// Another server's Cursor entry whose `type` makes cursor-agent drop the file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RejectedSibling {
+    pub name: String,
+    /// A `streamable-http` spelling, whose fix is `"http"`. Any other value is
+    /// never echoed, and no transport is guessed for it.
+    pub streamable: bool,
 }
 
 pub fn get_product_status(ide: &IDEDef, api_key: Option<&str>) -> ProductStatus {
@@ -215,14 +224,17 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
         if name == ENTRY_NAME {
             continue;
         }
-        if ide.flag == "cursor" && drops_cursor_config(entry.get("type")) {
-            rejected_siblings.push(name.clone());
-        }
+        // A duplicate is removed by configure: never a hand edit.
         if let Some(url) = extract_url(entry)
             && is_keenable_url(&url)
         {
             duplicate_entries.push(name.clone());
             continue;
+        }
+        if ide.flag == "cursor"
+            && let Some(rejected) = cursor_rejected(name, entry)
+        {
+            rejected_siblings.push(rejected);
         }
         if is_conflicting_name(name) {
             conflicting_mcps.push(name.clone());
@@ -593,24 +605,18 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
     }
 
     // Not ours to rewrite, but it keeps cursor-agent from loading Keenable.
+    // (Duplicates are gone by now.)
     if ide.flag == "cursor" {
-        let rejected: Vec<String> = config
+        let rejected: Vec<RejectedSibling> = config
             .get(ide.servers_key)
             .and_then(|v| v.as_object())
             .into_iter()
             .flatten()
-            .filter(|(name, entry)| {
-                name.as_str() != ENTRY_NAME && drops_cursor_config(entry.get("type"))
-            })
-            .map(|(name, _)| name.clone())
+            .filter(|(name, _)| name.as_str() != ENTRY_NAME)
+            .filter_map(|(name, entry)| cursor_rejected(name, entry))
             .collect();
-        if !rejected.is_empty() {
-            ui::sub_warning(&ui::one_line(&format!(
-                "cursor-agent loads no server from this file while {} {} a transport type it rejects. {}",
-                rejected.join(", "),
-                if rejected.len() == 1 { "has" } else { "have" },
-                rejected_siblings_fix(&rejected, &ide.config_path)
-            )));
+        if let Some(issue) = rejected_siblings_issue(ide, &rejected) {
+            ui::sub_warning(&ui::one_line(&issue));
         }
     }
 
@@ -1166,9 +1172,14 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
         return;
     }
 
-    let mut any_unconfigured = false;
+    // Clients configure-mcp would fix, and whether any detected client keeps
+    // its built-in tools (then never offer --all, which would turn them off).
+    let mut needs: Vec<(&str, bool)> = Vec::new();
+    let mut any_keeps = false;
 
     for ide in detected {
+        let keeps = config::keeps_builtin_tools(ide.flag);
+        any_keeps |= keeps;
         let status = get_product_status(ide, api_key);
 
         // One list for status mode and doctor: an issue doctor reports is
@@ -1176,15 +1187,23 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
         let issues = status_issues(ide, &status);
         let has_issues = !issues.is_empty();
 
+        // Another server's Cursor entry is a hand edit, not configure's.
+        let hand_edit_only = issues.len() == 1 && !status.rejected_siblings.is_empty();
+
         if !status.has_entry {
-            any_unconfigured = true;
+            needs.push((ide.flag, keeps));
             eprintln!("   {} {}", "✗".red(), ide.name);
             eprintln!(
                 "      {}",
-                format!("- Run keenable {} --{}", CONFIGURE_CMD, ide.flag).dimmed()
+                format!("- Run {}", configure_command(ide.flag, keeps)).dimmed()
             );
+            if let Some(issue) = rejected_siblings_issue(ide, &status.rejected_siblings) {
+                show_status_issues(&[issue]);
+            }
         } else if has_issues {
-            any_unconfigured = true;
+            if !hand_edit_only {
+                needs.push((ide.flag, keeps));
+            }
             eprintln!("   {} {}", "⚠".yellow(), ide.name.yellow());
             show_status_issues(&issues);
             show_recommendations(ide);
@@ -1207,11 +1226,20 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
         ));
     }
 
-    if any_unconfigured {
-        ui::hint(&format!(
+    match configure_commands(&needs, any_keeps).as_slice() {
+        [] => {}
+        [all] if all.ends_with(" --all") => ui::hint(&format!(
             "Run {} to configure all detected clients at once",
-            format!("keenable {} --all", CONFIGURE_CMD).cyan()
-        ));
+            all.cyan()
+        )),
+        commands => ui::hint(&format!(
+            "Run {}",
+            commands
+                .iter()
+                .map(|c| c.cyan().to_string())
+                .collect::<Vec<_>>()
+                .join(" and ")
+        )),
     }
 }
 
@@ -1267,23 +1295,83 @@ fn transport_problem(
     })
 }
 
-/// A `type` that makes cursor-agent drop the whole config file: its parser
-/// takes only `"http"` and `"sse"` for a remote server, and on any other it
-/// falls back to an empty config (https://forum.cursor.com/t/158521/5).
-/// Only the `streamable-http` spellings are flagged: they are the known case.
-fn drops_cursor_config(found: Option<&Value>) -> bool {
-    found
-        .and_then(Value::as_str)
-        .is_some_and(|t| t.to_ascii_lowercase().replace(['-', '_'], "") == "streamablehttp")
+/// An entry whose explicit `type` makes cursor-agent drop the whole config
+/// file: its parser takes only `"http"` and `"sse"` for a remote server
+/// (and `"stdio"` for a command), and on any other value it falls back to an
+/// empty config (https://forum.cursor.com/t/158521/5). No `type` is fine.
+fn cursor_rejected(name: &str, entry: &Value) -> Option<RejectedSibling> {
+    let found = entry.get("type")?;
+    match found.as_str() {
+        Some("http" | "sse" | "stdio") => None,
+        Some(t) if t.to_ascii_lowercase().replace(['-', '_'], "") == "streamablehttp" => {
+            Some(RejectedSibling {
+                name: name.to_string(),
+                streamable: true,
+            })
+        }
+        _ => Some(RejectedSibling {
+            name: name.to_string(),
+            streamable: false,
+        }),
+    }
 }
 
-/// What a user does about `rejected_siblings` in `path`, as one sentence.
-pub fn rejected_siblings_fix(names: &[String], path: &std::path::Path) -> String {
-    format!(
-        "In {}, set \"type\": \"http\" on {}",
-        path.display(),
-        names.join(", ")
-    )
+/// What a user does about `rejected` in `path`, as one sentence.
+pub fn rejected_siblings_fix(rejected: &[RejectedSibling], path: &std::path::Path) -> String {
+    let names = |streamable: bool| -> Vec<&str> {
+        rejected
+            .iter()
+            .filter(|r| r.streamable == streamable)
+            .map(|r| r.name.as_str())
+            .collect()
+    };
+    let mut parts = Vec::new();
+    let streamable = names(true);
+    if !streamable.is_empty() {
+        parts.push(format!(
+            "set \"type\": \"http\" on {}",
+            streamable.join(", ")
+        ));
+    }
+    let other = names(false);
+    if !other.is_empty() {
+        parts.push(format!(
+            "set \"type\" on {} to one Cursor accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)",
+            other.join(", ")
+        ));
+    }
+    format!("In {}, {}", path.display(), parts.join("; "))
+}
+
+/// The issue line for `rejected` siblings of `ide`, if any.
+fn rejected_siblings_issue(ide: &IDEDef, rejected: &[RejectedSibling]) -> Option<String> {
+    if rejected.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = rejected.iter().map(|r| r.name.as_str()).collect();
+    Some(format!(
+        "{} loads no server from this file while {} {} a transport type it rejects. {}",
+        ide.name,
+        names.join(", "),
+        if names.len() == 1 { "has" } else { "have" },
+        rejected_siblings_fix(rejected, &ide.config_path)
+    ))
+}
+
+/// The commands that configure the clients in `needs` (flag, recorded
+/// `--keep-builtin-tools`): `--all` only when no detected client keeps its
+/// built-in tools, since `--all` reconfigures every detected client and
+/// would turn them off; else one command per client.
+pub fn configure_commands(needs: &[(&str, bool)], any_detected_keeps: bool) -> Vec<String> {
+    match needs {
+        [] => vec![],
+        [(flag, keeps)] => vec![configure_command(flag, *keeps)],
+        _ if !any_detected_keeps => vec![format!("keenable {CONFIGURE_CMD} --all")],
+        many => many
+            .iter()
+            .map(|(flag, keeps)| configure_command(flag, *keeps))
+            .collect(),
+    }
 }
 
 /// The `configure-mcp` command that repairs one client, keeping its recorded
@@ -1322,19 +1410,7 @@ fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
             configure_command(ide.flag, config::keeps_builtin_tools(ide.flag))
         ));
     }
-    if !status.rejected_siblings.is_empty() {
-        issues.push(format!(
-            "{} loads no server from this file while {} {} a transport type it rejects. {}",
-            ide.name,
-            status.rejected_siblings.join(", "),
-            if status.rejected_siblings.len() == 1 {
-                "has"
-            } else {
-                "have"
-            },
-            rejected_siblings_fix(&status.rejected_siblings, &ide.config_path)
-        ));
-    }
+    issues.extend(rejected_siblings_issue(ide, &status.rejected_siblings));
     if status.wrong_api_key {
         issues.push("Different API key configured".to_string());
     }
@@ -1429,6 +1505,9 @@ pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
             let status = product_status_of(ide, &config, api_key);
             if status.has_entry {
                 issues.extend(status_issues(ide, &status));
+            } else {
+                // Configuring alone won't make the file load: say so now.
+                issues.extend(rejected_siblings_issue(ide, &status.rejected_siblings));
             }
             ClientReport {
                 name: ide.name,
@@ -1438,7 +1517,7 @@ pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
                 builtin_tools_kept: status.has_entry && status.builtin_tools_kept,
                 unreadable,
                 keeps_builtin_tools: config::keeps_builtin_tools(ide.flag),
-                hand_fix: (status.has_entry && !status.rejected_siblings.is_empty()).then(|| {
+                hand_fix: (!status.rejected_siblings.is_empty()).then(|| {
                     ui::one_line(&rejected_siblings_fix(
                         &status.rejected_siblings,
                         &ide.config_path,
@@ -2535,25 +2614,66 @@ mod tests {
     }
 
     #[test]
-    fn only_streamable_http_drops_a_cursor_config() {
+    fn cursor_rejects_every_type_but_http_sse_and_stdio() {
+        let rejected = |t: Value| cursor_rejected("x", &json!({"url": "u", "type": t}));
         for t in [
             "streamable-http",
             "streamableHttp",
             "streamable_http",
             "Streamable-HTTP",
         ] {
-            assert!(drops_cursor_config(Some(&json!(t))), "{t}");
+            assert_eq!(rejected(json!(t)).map(|r| r.streamable), Some(true), "{t}");
         }
-        for t in [
-            json!("http"),
-            json!("sse"),
-            json!("stdio"),
-            json!(1),
-            json!({}),
-        ] {
-            assert!(!drops_cursor_config(Some(&t)), "{t}");
+        for t in [json!("remote"), json!("ws"), json!(1), json!({})] {
+            assert_eq!(
+                rejected(t.clone()).map(|r| r.streamable),
+                Some(false),
+                "{t}"
+            );
         }
-        assert!(!drops_cursor_config(None));
+        for t in ["http", "sse", "stdio"] {
+            assert_eq!(rejected(json!(t)), None, "{t}");
+        }
+        assert_eq!(cursor_rejected("x", &json!({"url": "u"})), None);
+        // An unknown value is never echoed, and no transport is guessed.
+        let fix = rejected_siblings_fix(
+            &[
+                RejectedSibling {
+                    name: "a".into(),
+                    streamable: true,
+                },
+                RejectedSibling {
+                    name: "b".into(),
+                    streamable: false,
+                },
+            ],
+            std::path::Path::new("/h/.cursor/mcp.json"),
+        );
+        assert_eq!(
+            fix,
+            "In /h/.cursor/mcp.json, set \"type\": \"http\" on a; set \"type\" on b to one Cursor accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)"
+        );
+    }
+
+    #[test]
+    fn all_is_offered_only_when_no_detected_client_keeps_its_tools() {
+        assert!(configure_commands(&[], true).is_empty());
+        assert_eq!(
+            configure_commands(&[("cursor", false), ("codex", false)], false),
+            ["keenable configure-mcp --all"]
+        );
+        // A healthy client keeping its tools: --all would turn them off.
+        assert_eq!(
+            configure_commands(&[("cursor", false), ("codex", false)], true),
+            [
+                "keenable configure-mcp --cursor",
+                "keenable configure-mcp --codex"
+            ]
+        );
+        assert_eq!(
+            configure_commands(&[("claude-code", true)], true),
+            ["keenable configure-mcp --claude-code --keep-builtin-tools"]
+        );
     }
 
     #[test]
@@ -2581,7 +2701,13 @@ mod tests {
         }});
         let status = product_status_of(&cursor, &config, None);
         assert_eq!(status.outdated_transport, None);
-        assert_eq!(status.rejected_siblings, ["other"]);
+        assert_eq!(
+            status.rejected_siblings,
+            [RejectedSibling {
+                name: "other".into(),
+                streamable: true
+            }]
+        );
         let issues = status_issues(&cursor, &status);
         assert!(
             issues.iter().any(
@@ -2590,6 +2716,14 @@ mod tests {
             ),
             "{issues:?}"
         );
+        // A duplicate Keenable entry is removed by configure: not a hand edit.
+        let dup = json!({"mcpServers": {
+            "keenable": build_keenable_entry(&cursor, None),
+            "old-keen": {"type": "streamable-http", "url": extract_url(&build_keenable_entry(&cursor, None)).unwrap()},
+        }});
+        let status = product_status_of(&cursor, &dup, None);
+        assert_eq!(status.duplicate_entries, ["old-keen"]);
+        assert!(status.rejected_siblings.is_empty());
         // Other clients don't drop a file over a sibling's type.
         let claude = crate::commands::ide::all_ides()
             .into_iter()

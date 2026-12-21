@@ -22,10 +22,18 @@ that heading into the version number.
   --keep-builtin-tools`), in status mode and in `doctor`'s fix, so following it doesn't turn the
   built-in search tools off.
 - For Cursor, `keenable configure-mcp` (status and configure mode) and `keenable doctor` report
-  another server's entry with `"type": "streamable-http"`: cursor-agent drops the whole
-  `~/.cursor/mcp.json` when any entry has it, so Keenable doesn't load either. The message names
-  the entry and says to set its `"type"` to `"http"`; configure-mcp never rewrites another
-  server's entry, and `doctor`'s fix names the edit instead of `configure-mcp`.
+  another server's entry with a `type` cursor-agent rejects (anything but `http`, `sse` or
+  `stdio`): cursor-agent drops the whole `~/.cursor/mcp.json` when any entry has one, so Keenable
+  doesn't load either. It is reported before Keenable is configured too. The message names the
+  entry and says to set its `"type"` to `"http"` (for `streamable-http`) or to one Cursor accepts
+  (any other value, which is never printed); configure-mcp never rewrites another server's entry,
+  and when that edit is the only issue, `doctor`'s fix names it instead of `configure-mcp`. A
+  duplicate Keenable entry, which configure removes, is not reported this way.
+- `keenable configure-mcp` (status mode) and `keenable doctor` suggest `configure-mcp --all` only
+  when no detected client keeps its built-in tools (`--keep-builtin-tools`), since `--all`
+  reconfigures every detected client and would turn them off; otherwise they name one command per
+  client that needs work. Status mode no longer suggests a configure command when the only issue
+  is a hand edit.
 - `keenable feedback --search`, `--fetch` or `--session` with an id Keenable doesn't have
   (404 `feedback_target_not_found`) shows the API's `fix` as its `hint`. Before, the hint
   pointed at `keenable monitors list` / `deliveries`, which only helps for `--monitor` and
