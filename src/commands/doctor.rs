@@ -78,7 +78,7 @@ pub(crate) struct Check {
     pub fix: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clients: Option<Vec<ClientReport>>,
-    /// `fix` laid out for people when it names several commands: each is
+    /// `fix` laid out for people when it names a configure command: each is
     /// printed whole on a line of its own (a wrapped line could split a flag
     /// from its command). JSON keeps `fix`.
     #[serde(skip)]
@@ -494,7 +494,7 @@ fn mcp_clients_check(clients: Vec<ClientReport>) -> Check {
     } else {
         Check::warn(CheckName::McpClients, message, fix)
     };
-    if commands.len() > 1 && check.fix.is_some() {
+    if !commands.is_empty() && check.fix.is_some() {
         check.steps = Some(FixSteps {
             lead,
             commands,
@@ -896,7 +896,12 @@ mod tests {
                 ]
             ))
         );
-        assert_eq!(one.steps, None);
+        assert_eq!(
+            one.steps.map(|s| s.commands),
+            Some(vec![
+                "keenable configure-mcp --claude-code --keep-builtin-tools".to_string()
+            ])
+        );
         // A healthy client keeping its tools rules out --all.
         let healthy_keeps = mcp_clients_check(vec![
             ClientReport {

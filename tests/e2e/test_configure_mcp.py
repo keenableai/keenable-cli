@@ -288,6 +288,9 @@ def test_the_transport_repair_keeps_builtin_tools_on(mcp):
     issues = client_issues(mcp, "Claude Code")
     assert any("Transport type missing" in i and repair in i for i in issues), issues
     assert mcp_clients_check(mcp)["fix"] == f"Run `{repair}`"
+    # doctor prints a lone command unwrapped too, on a line of its own.
+    doctor = mcp("doctor", key=False, env=NO_API).err.splitlines()
+    assert repair in [l.strip() for l in doctor], doctor
     # Status mode wraps the issue to the terminal width.
     assert repair in " ".join(mcp("configure-mcp", key=False).err.split())
 
