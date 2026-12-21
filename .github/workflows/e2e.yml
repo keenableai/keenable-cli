@@ -127,6 +127,15 @@ jobs:
           ref: ${{ matrix.ref }}
           persist-credentials: false
 
+      # The rate-limit retry plugin from this workflow's own commit: a release
+      # leg's tag may predate it, and its tests still need it.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .e2e-tools
+          sparse-checkout: tools/e2e
+          persist-credentials: false
+
       - name: Check API key secret
         shell: bash
         run: |
@@ -234,6 +243,13 @@ jobs:
           # The shell-installer test and daemon tests self-skip on Windows via
           # pytest skipif, so the same invocation works on every platform.
           args=(-v -ra --color=yes)
+          # A keenable call refused with 429 rate_limit_per_second (the
+          # organization behind KEENABLE_API_KEY shares its per-second limits,
+          # 20 RPS on monitors and other non-search endpoints, with everything
+          # else it calls) is run again after retry_after; no test is rerun.
+          # See tools/e2e/retry_rate_limit.py.
+          export PYTHONPATH="$GITHUB_WORKSPACE/.e2e-tools/tools/e2e"
+          args+=(-p retry_rate_limit)
           [ -n "$MARKERS" ] && args+=(-m "$MARKERS")
           if [ "$SOURCE" = release ]; then
             while IFS= read -r id; do
