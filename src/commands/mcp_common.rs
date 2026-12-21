@@ -57,6 +57,10 @@ pub struct ProductStatus {
     /// for its key (keyless Codex moved from /mcp to /mcp-public), or that
     /// has none.
     pub outdated_url: bool,
+    /// An entry whose `type` differs from the one configure writes now
+    /// (Cursor entries written before 0.14.1 carry `"streamable-http"`,
+    /// which cursor-agent ignores, so it loads no server).
+    pub outdated_transport: Option<String>,
     pub standard_tools_disabled: bool,
     /// Configured with `--keep-builtin-tools` and the built-in tools are on:
     /// left on by choice, so not an issue.
@@ -97,6 +101,19 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
         && existing.as_ref().is_some_and(|e| {
             extract_url(e) != extract_url(&build_keenable_entry(ide, existing_key.as_deref()))
         });
+
+    let outdated_transport = if uses_legacy_npx {
+        None
+    } else {
+        existing.as_ref().and_then(|e| {
+            let wanted = build_keenable_entry(ide, existing_key.as_deref());
+            (e.get("type") != wanted.get("type")).then(|| match e.get("type") {
+                Some(Value::String(t)) => t.clone(),
+                Some(other) => other.to_string(),
+                None => "none".to_string(),
+            })
+        })
+    };
 
     let (standard_tools_disabled, has_legacy_deny_only) = if ide.has_standard_tools {
         if ide.flag == "opencode" {
@@ -215,6 +232,7 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
         entry_key_without_login,
         uses_legacy_npx,
         outdated_url,
+        outdated_transport,
         standard_tools_disabled,
         builtin_tools_kept: ide.has_standard_tools
             && !standard_tools_disabled
@@ -1131,6 +1149,7 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
             || status.entry_key_without_login
             || status.uses_legacy_npx
             || status.outdated_url
+            || status.outdated_transport.is_some()
             || !status.duplicate_entries.is_empty()
             || !status.conflicting_mcps.is_empty()
             || standard_tools_issue(ide, &status)
@@ -1201,6 +1220,12 @@ fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
         issues.push(format!(
             "Points at an older endpoint. Re-run {} to update it",
             CONFIGURE_CMD
+        ));
+    }
+    if let Some(transport) = &status.outdated_transport {
+        issues.push(format!(
+            "Transport type \"{}\" is not the one {} loads. Re-run {} --{} to update it",
+            transport, ide.name, CONFIGURE_CMD, ide.flag
         ));
     }
     if status.wrong_api_key {

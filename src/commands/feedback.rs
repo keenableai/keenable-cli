@@ -159,6 +159,16 @@ impl FeedbackArgs {
 /// The CLI's next step for a monitor or delivery the caller doesn't own.
 const TARGET_NOT_FOUND_HINT: &str = "Check the id: `keenable monitors list` lists your monitors, and `keenable monitors deliveries <ID>` a monitor's deliveries.";
 
+/// The CLI's hint for a 404 `feedback_target_not_found`: the monitors
+/// commands only for a monitor or delivery target. A search, fetch or
+/// session id has no CLI command that lists it, so the server's `fix`
+/// (which names the id shapes and how long they are kept) stays the hint.
+fn target_not_found_hint(e: &ApiError, kind: &str) -> Option<&'static str> {
+    (e.code.as_deref() == Some("feedback_target_not_found")
+        && matches!(kind, "monitor" | "delivery"))
+    .then_some(TARGET_NOT_FOUND_HINT)
+}
+
 /// The key to send: the override, else the one stored for this API base,
 /// else none (keyless). A config that can't be read is an error, never
 /// "no key": the feedback must not go out anonymously by accident.
@@ -253,8 +263,8 @@ pub async fn feedback(args: FeedbackArgs, output: Output) {
         }
         Ok((data, _)) => print_result(&data, output, Shape::Object),
         Err(mut e) => {
-            if e.code.as_deref() == Some("feedback_target_not_found") {
-                e.command_hint = Some(TARGET_NOT_FOUND_HINT.into());
+            if let Some(hint) = target_not_found_hint(&e, args.target().0) {
+                e.command_hint = Some(hint.into());
             }
             handle_api_error((*e, authenticated), output)
         }
@@ -283,6 +293,33 @@ mod tests {
             id: id.into(),
             positive,
         }
+    }
+
+    #[test]
+    fn the_monitors_hint_is_only_for_monitor_and_delivery_targets() {
+        let not_found = ApiError {
+            status: 404,
+            code: Some("feedback_target_not_found".into()),
+            fix: Some("Check target.id".into()),
+            ..Default::default()
+        };
+        for kind in ["monitor", "delivery"] {
+            assert_eq!(
+                target_not_found_hint(&not_found, kind),
+                Some(TARGET_NOT_FOUND_HINT)
+            );
+        }
+        for kind in ["search", "fetch", "session"] {
+            assert_eq!(target_not_found_hint(&not_found, kind), None, "{kind}");
+            // Without a command hint, the server's fix is the hint.
+            assert_eq!(not_found.hint(true).as_deref(), Some("Check target.id"));
+        }
+        let other = ApiError {
+            status: 404,
+            code: Some("not_found".into()),
+            ..Default::default()
+        };
+        assert_eq!(target_not_found_hint(&other, "monitor"), None);
     }
 
     #[test]

@@ -161,7 +161,7 @@ def test_doctor_reports_client_configs_without_writing_them(mcp):
     (home / ".cursor").mkdir()
     cursor_cfg = home / ".cursor" / "mcp.json"
     cursor_cfg.write_text(json.dumps({"mcpServers": {
-        "keenable": {"url": "https://api.keenable.ai/mcp", "type": "streamable-http"},
+        "keenable": {"url": "https://api.keenable.ai/mcp"},
         "keenable-old": {"url": "https://api.keenable.ai/mcp"},
     }}))
     before = cursor_cfg.read_text()

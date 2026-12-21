@@ -40,7 +40,7 @@ def test_configure_cursor_adds_entry(mcp):
 
     entry = read_json(cursor_cfg(home))["mcpServers"]["keenable"]
     assert entry["url"] == MCP_URL
-    assert entry["type"] == "streamable-http"
+    assert "type" not in entry  # cursor-agent ignores "streamable-http" (AL-090)
     assert "headers" not in entry  # free tier → no API key embedded
 
 
@@ -56,6 +56,32 @@ def test_configure_is_idempotent(mcp):
     assert res.code == 0
     assert cursor_cfg(home).read_text() == first  # second run is a no-op
     assert "already configured" in res.err.lower()
+
+
+def test_streamable_http_cursor_entry_is_an_issue_until_rewritten(mcp):
+    # Entries written before 0.14.1 carry "type": "streamable-http", which
+    # cursor-agent ignores (AL-090): status and doctor must not call it healthy.
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    cursor_cfg(home).write_text(json.dumps({
+        "mcpServers": {"keenable": {"url": MCP_URL, "type": "streamable-http"}}
+    }))
+
+    res = mcp("doctor", "--json", key=False)
+    clients = {c["name"]: c for c in [
+        c for c in res.json()["checks"] if c["name"] == "mcp_clients"
+    ][0]["clients"]}
+    assert any("streamable-http" in i for i in clients["Cursor"]["issues"]), clients
+
+    assert mcp("configure-mcp", "--cursor", "--yes", key=False).code == 0
+    entry = read_json(cursor_cfg(home))["mcpServers"]["keenable"]
+    assert entry == {"url": MCP_URL}
+
+    res = mcp("doctor", "--json", key=False)
+    clients = {c["name"]: c for c in [
+        c for c in res.json()["checks"] if c["name"] == "mcp_clients"
+    ][0]["clients"]}
+    assert clients["Cursor"]["issues"] == []
 
 
 @pytest.mark.offline

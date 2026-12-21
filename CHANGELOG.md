@@ -10,6 +10,18 @@ that heading into the version number.
 
 ## Unreleased
 
+- `keenable configure-mcp --cursor` writes the Keenable entry without `"type": "streamable-http"`
+  (a `url` alone), since cursor-agent ignores an entry with that type and loads no
+  Keenable server. `keenable configure-mcp` and `keenable doctor` now report an entry with a
+  different `type` as an issue ("Transport type … Re-run configure-mcp --cursor"), so a
+  Cursor entry written by an older CLI no longer shows as healthy; re-running
+  `keenable configure-mcp --cursor` rewrites it.
+- `keenable feedback --search`, `--fetch` or `--session` with an id Keenable doesn't have
+  (404 `feedback_target_not_found`) shows the API's `fix` as its `hint`. Before, the hint
+  pointed at `keenable monitors list` / `deliveries`, which only helps for `--monitor` and
+  `--delivery`.
+- `keenable setup skills --help` lists the `keenable-monitors` skill it installs.
+
 ## 0.14.0 - 2026-12-20
 
 - **Security:** the two-step agent login no longer puts the device code on a command line.

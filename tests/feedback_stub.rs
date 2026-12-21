@@ -168,6 +168,37 @@ async fn a_delivery_that_is_not_yours_exits_8_with_a_cli_hint() {
 }
 
 #[tokio::test]
+async fn a_missing_search_id_keeps_the_server_fix_as_its_hint() {
+    let fix = "Check target.id: send the id exactly as Keenable returned it (srh_..., fch_...).";
+    let (base, _log) = stub(
+        404,
+        json!({
+            "error": "Not found",
+            "type": "invalid_request_error",
+            "code": "feedback_target_not_found",
+            "message": "Keenable has no search with this target.id in the last 7 days.",
+            "fix": fix
+        }),
+    )
+    .await;
+    let home = temp_home("feedback", "nosearch");
+    let out = run_keenable(
+        &home,
+        &base,
+        &["feedback", "--search", "srh_a-b-c", "--negative", "--json"],
+        Some(KEY),
+        &[],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(8), "{}", text(&out.stderr));
+    let err = json_out(&out);
+    assert_eq!(err["code"], "feedback_target_not_found");
+    assert_eq!(err["hint"], fix, "{err}");
+    assert!(!text(&out.stdout).contains("monitors"), "{err}");
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
 async fn zero_data_retention_refusal_shows_the_server_fix_not_the_key_hint() {
     let fix = "Feedback isn't stored for zero-data-retention calls. Stop sending feedback for this session.";
     let (base, _log) = stub(

@@ -371,7 +371,7 @@ async fn mcp_clients_are_read_and_never_written() {
     // Cursor: configured, with a duplicate entry and a conflicting MCP.
     std::fs::create_dir_all(home.join(".cursor")).unwrap();
     let cursor = json!({"mcpServers": {
-        "keenable": {"url": "https://api.keenable.ai/mcp", "type": "streamable-http"},
+        "keenable": {"url": "https://api.keenable.ai/mcp"},
         "keenable-\u{1b}[31mold": {"url": "https://api.keenable.ai/mcp"},
         "tavily": {"command": "npx"}
     }})
