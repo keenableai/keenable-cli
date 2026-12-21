@@ -9,15 +9,18 @@ acting on it, so running it again is what the API asks for.
 
 What counts as that refusal:
 - machine output (YAML or JSON on stdout): an error object whose `code` is
-  `rate_limit_per_second` and whose `status` is 429, with exit code 4;
+  `rate_limit_per_second` and whose `status` is 429, with exit code 4. CLIs
+  before 0.13.0 print no `status`; for them the object's `hint` must be the
+  one those CLIs give only to a keyed HTTP 429 (KEYED_429_HINT);
 - pretty output (nothing parseable on stdout): exit code 4 and the catalog's
-  docs link for that code on stderr.
+  docs link for that code on stderr, colors stripped.
 
 Only that call is repeated: a test is never rerun, so a failure the test
 found elsewhere still fails, and no second monitor is created. A call is
 returned as it is, with no retry, when:
 - it is any other failure, other 429s included;
-- the server asks for a wait over MAX_WAIT seconds;
+- the server asks for a wait over MAX_WAIT seconds (the wait itself, cushion
+  included, never exceeds MAX_WAIT);
 - its test checks error output or timing (NO_RETRY_MODULES, the `latency`
   marker), where the refused answer is what the test must see.
 
@@ -41,10 +44,12 @@ MAX_WAIT = 10
 RATE_LIMITED_EXIT = 4
 CODE = "rate_limit_per_second"
 DOCS_LINK = "https://docs.keenable.ai/errors#rate-limit-per-second"
+KEYED_429_HINT = "Rate limit reached for your API key."
 NO_RETRY_MODULES = frozenset({"test_security.py", "test_rate_limit_errors.py", "test_latency.py"})
 NO_RETRY_MARKERS = ("latency",)
 
 RETRY_PHRASE = re.compile(r"Retry after (?:[^()\n]*?\((\d+)s\)|(\d+)s)")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 _original_run = subprocess.run
 retried: list[str] = []
@@ -83,17 +88,25 @@ def _envelope(stdout: str):
     return None
 
 
+def _is_429(envelope: dict) -> bool:
+    if "status" in envelope:
+        status = envelope["status"]
+        return status == 429 and not isinstance(status, bool)
+    hint = envelope.get("hint")
+    return isinstance(hint, str) and hint.startswith(KEYED_429_HINT)
+
+
 def retry_after(result) -> int | None:
     """The wait a refused call asks for, or None when it is not that refusal."""
     if result.returncode != RATE_LIMITED_EXIT:
         return None
     envelope = _envelope(_text(result.stdout))
     if envelope is not None:
-        if envelope.get("code") != CODE or envelope.get("status") != 429:
+        if envelope.get("code") != CODE or not _is_429(envelope):
             return None
         seconds = envelope.get("retry_after")
         return seconds if isinstance(seconds, int) and not isinstance(seconds, bool) else 1
-    stderr = _text(result.stderr)
+    stderr = ANSI.sub("", _text(result.stderr))
     if DOCS_LINK not in stderr.split():
         return None
     found = RETRY_PHRASE.search(" ".join(stderr.split()))
@@ -109,7 +122,7 @@ def run(*popenargs, **kwargs):
         seconds = retry_after(result)
         if seconds is None or seconds > MAX_WAIT:
             break
-        wait = max(seconds, 1) + 1
+        wait = min(max(seconds, 1) + 1, MAX_WAIT)
         retried.append(f"{current_test['nodeid'] or '(outside a test)'}: waited {wait}s")
         time.sleep(wait)
         result = _original_run(*popenargs, **kwargs)

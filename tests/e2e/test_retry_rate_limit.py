@@ -34,6 +34,14 @@ CODE_ELSEWHERE = (4, "code: invalid_request\nmessage: see rate_limit_per_second\
 OTHER_EXIT = (8, "code: rate_limit_per_second\nstatus: 429\n", "")
 LONG_WAIT = (4, "code: rate_limit_per_second\nretry_after: 60\nstatus: 429\n", "")
 LONG_WAIT_PRETTY = (4, "", f"Rate limit reached. Retry after 1m (60s), or run keenable login\nDocs: {DOCS}\n")
+V012_429 = (4, "error: Rate limit exceeded\ntype: rate_limit_error\ncode: rate_limit_per_second\n"
+               "retry_after: 1\nhint: Rate limit reached for your API key. Retry after 1s, or run "
+               "`keenable login` to switch accounts.\n", "")
+V012_500 = (4, "type: rate_limit_error\ncode: rate_limit_per_second\nretry_after: 1\n", "")
+COLORED_PRETTY_429 = (4, "", "\x1b[31m   ✗  Rate limit exceeded\x1b[0m\n"
+                             "\x1b[2m      Rate limit reached for your API key. Retry after 1s\x1b[0m\n"
+                             f"\x1b[2m      Docs: {DOCS}\x1b[0m\n")
+WAIT = lambda s: (4, f"code: rate_limit_per_second\nretry_after: {s}\nstatus: 429\n", "")
 KEY = "keen_secret_abc"
 
 
@@ -59,8 +67,8 @@ def scripted(monkeypatch):
 
 
 @pytest.mark.offline
-@pytest.mark.parametrize(("answer", "wait"), [(YAML_429, 2), (JSON_429, 4), (PRETTY_429, 2)],
-                         ids=["yaml", "json", "pretty"])
+@pytest.mark.parametrize(("answer", "wait"), [(YAML_429, 2), (JSON_429, 4), (PRETTY_429, 2), (V012_429, 2), (COLORED_PRETTY_429, 2)],
+                         ids=["yaml", "json", "pretty", "v0.12.0-no-status", "pretty-colored"])
 def test_an_org_per_second_429_is_run_again_until_it_passes(scripted, answer, wait):
     calls, slept = scripted(answer, OK)
     res = plugin.run(["/x/keenable", "monitors", "restore", "mon_1"], capture_output=True)
@@ -73,8 +81,9 @@ def test_an_org_per_second_429_is_run_again_until_it_passes(scripted, answer, wa
 @pytest.mark.offline
 @pytest.mark.parametrize(
     "answer",
-    [PUBLIC_429, PUBLIC_PRETTY_429, PAID_429, HOURLY_429, WRONG_STATUS, CODE_ELSEWHERE, OTHER_EXIT],
-    ids=["public", "public-pretty", "paid", "hourly", "status-500", "code-only-in-text", "not-exit-4"],
+    [PUBLIC_429, PUBLIC_PRETTY_429, PAID_429, HOURLY_429, WRONG_STATUS, V012_500, CODE_ELSEWHERE, OTHER_EXIT],
+    ids=["public", "public-pretty", "paid", "hourly", "status-500", "v0.12.0-no-429-hint",
+         "code-only-in-text", "not-exit-4"],
 )
 def test_other_failures_are_returned_at_once(scripted, answer):
     calls, slept = scripted(answer, OK)
@@ -92,6 +101,15 @@ def test_a_wait_over_the_budget_is_not_shortened_but_returned(scripted, answer):
     assert res.returncode == 4
     assert len(calls) == 1
     assert slept == []
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize(("seconds", "slept"), [(9, [10]), (10, [10]), (11, [])])
+def test_the_wait_never_exceeds_the_budget(scripted, seconds, slept):
+    calls, actual = scripted(WAIT(seconds), OK)
+    plugin.run(["keenable", "monitors", "list"], capture_output=True)
+    assert actual == slept
+    assert len(calls) == (2 if slept else 1)
 
 
 @pytest.mark.offline
