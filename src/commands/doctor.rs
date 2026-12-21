@@ -434,13 +434,11 @@ fn mcp_clients_check(clients: Vec<ClientReport>) -> Check {
     if let Some(first) = message.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
-    // A client whose only issue is another server's Cursor entry needs a
-    // hand edit, not configure-mcp (which never rewrites that entry).
-    let only_hand_fix =
-        |c: &ClientReport| c.configured && c.hand_fix.is_some() && c.issues.len() == 1;
+    // Clients configure-mcp would change: not for a hand edit (another
+    // server's Cursor entry) or another search MCP alone.
     let needs_work: Vec<&ClientReport> = clients
         .iter()
-        .filter(|c| !is_fine(c) && !only_hand_fix(c))
+        .filter(|c| !c.configured || c.needs_configure || c.unreadable.is_some())
         .collect();
     // Each command keeps the client's recorded --keep-builtin-tools, and
     // --all is offered only when no detected client keeps its tools (it
@@ -474,9 +472,10 @@ fn mcp_clients_check(clients: Vec<ClientReport>) -> Check {
         .collect();
     fixes.extend(clients.iter().filter_map(|c| c.hand_fix.clone()));
     let fix = (!fixes.is_empty()).then(|| fixes.join(". "));
-    let mut check = match fix {
-        None => Check::ok(CheckName::McpClients, message),
-        fix => Check::warn(CheckName::McpClients, message, fix),
+    let mut check = if clients.iter().all(is_fine) {
+        Check::ok(CheckName::McpClients, message)
+    } else {
+        Check::warn(CheckName::McpClients, message, fix)
     };
     check.clients = Some(clients);
     check
@@ -783,6 +782,7 @@ mod tests {
                 flag: "claude-code",
                 configured: true,
                 issues: vec!["Different API key configured".into()],
+                needs_configure: true,
                 ..Default::default()
             },
             ClientReport {
@@ -837,6 +837,7 @@ mod tests {
             configured: true,
             issues: vec!["Transport type missing".into()],
             keeps_builtin_tools: keeps,
+            needs_configure: true,
             ..Default::default()
         };
         let one = mcp_clients_check(vec![keep("claude-code", true)]);
@@ -880,16 +881,26 @@ mod tests {
             flag: "cursor",
             configured: true,
             issues: vec!["Cursor loads no server from this file …".into()],
-            hand_fix: Some("In /h/.cursor/mcp.json, set \"type\": \"http\" on other".into()),
+            hand_fix: Some("In /h/.cursor/mcp.json, set \"type\" on other to \"http\"".into()),
             ..Default::default()
         }]);
         assert_eq!(sibling.status, Status::Warn);
         assert_eq!(
             sibling.fix.as_deref(),
-            Some("In /h/.cursor/mcp.json, set \"type\": \"http\" on other")
+            Some("In /h/.cursor/mcp.json, set \"type\" on other to \"http\"")
         );
         let v = serde_json::to_value(&sibling).unwrap();
         assert!(v["clients"][0].get("hand_fix").is_none(), "{v}");
+
+        // Another search MCP is only reported: a warning with no command.
+        let advisory = mcp_clients_check(vec![ClientReport {
+            name: "Cursor",
+            flag: "cursor",
+            configured: true,
+            issues: vec!["Conflicting search MCP: tavily".into()],
+            ..Default::default()
+        }]);
+        assert_eq!((advisory.status, advisory.fix), (Status::Warn, None));
     }
 
     #[test]

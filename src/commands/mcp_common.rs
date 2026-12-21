@@ -79,9 +79,19 @@ pub struct ProductStatus {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RejectedSibling {
     pub name: String,
-    /// A `streamable-http` spelling, whose fix is `"http"`. Any other value is
-    /// never echoed, and no transport is guessed for it.
+    /// A `streamable-http` spelling on a url entry, whose fix is `"http"`.
+    /// Any other value is never echoed.
     pub streamable: bool,
+    /// What the entry is, which decides the types Cursor takes for it.
+    pub shape: EntryShape,
+}
+
+/// A Cursor entry is a command (stdio) or a url (http / sse).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EntryShape {
+    Command,
+    Url,
+    Unknown,
 }
 
 pub fn get_product_status(ide: &IDEDef, api_key: Option<&str>) -> ProductStatus {
@@ -1187,9 +1197,6 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
         let issues = status_issues(ide, &status);
         let has_issues = !issues.is_empty();
 
-        // Another server's Cursor entry is a hand edit, not configure's.
-        let hand_edit_only = issues.len() == 1 && !status.rejected_siblings.is_empty();
-
         if !status.has_entry {
             needs.push((ide.flag, keeps));
             eprintln!("   {} {}", "✗".red(), ide.name);
@@ -1201,7 +1208,8 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
                 show_status_issues(&[issue]);
             }
         } else if has_issues {
-            if !hand_edit_only {
+            // A hand edit or another search MCP alone: configure changes nothing.
+            if needs_configure(ide, &status) {
                 needs.push((ide.flag, keeps));
             }
             eprintln!("   {} {}", "⚠".yellow(), ide.name.yellow());
@@ -1232,14 +1240,14 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
             "Run {} to configure all detected clients at once",
             all.cyan()
         )),
-        commands => ui::hint(&format!(
-            "Run {}",
-            commands
-                .iter()
-                .map(|c| c.cyan().to_string())
-                .collect::<Vec<_>>()
-                .join(" and ")
-        )),
+        commands => {
+            // One per line, never wrapped: a flag split from its command
+            // would be lost when copied.
+            ui::hint("Run:");
+            for command in commands {
+                eprintln!("      {}", ui::one_line(command).cyan());
+            }
+        }
     }
 }
 
@@ -1248,6 +1256,22 @@ fn show_status_issues(issues: &[String]) {
     for issue in issues {
         ui::sub_warning(&ui::one_line(issue));
     }
+}
+
+/// Whether running configure-mcp for this client would change something:
+/// every issue but another server's Cursor entry (a hand edit) and other
+/// search MCPs (only reported).
+fn needs_configure(ide: &IDEDef, status: &ProductStatus) -> bool {
+    !status.has_entry
+        || status.wrong_api_key
+        || status.missing_api_key
+        || status.entry_key_without_login
+        || status.uses_legacy_npx
+        || status.outdated_url
+        || status.outdated_transport.is_some()
+        || !status.duplicate_entries.is_empty()
+        || standard_tools_issue(ide, status)
+        || status.has_legacy_deny_only
 }
 
 /// Built-in tools still on, and not because the user chose
@@ -1296,50 +1320,61 @@ fn transport_problem(
 }
 
 /// An entry whose explicit `type` makes cursor-agent drop the whole config
-/// file: its parser takes only `"http"` and `"sse"` for a remote server
-/// (and `"stdio"` for a command), and on any other value it falls back to an
-/// empty config (https://forum.cursor.com/t/158521/5). No `type` is fine.
+/// file: its parser takes `"stdio"` for a command and `"http"` or `"sse"` for
+/// a url, and on anything else it falls back to an empty config
+/// (https://forum.cursor.com/t/158521/5). No `type` is fine.
 fn cursor_rejected(name: &str, entry: &Value) -> Option<RejectedSibling> {
     let found = entry.get("type")?;
-    match found.as_str() {
-        Some("http" | "sse" | "stdio") => None,
-        Some(t) if t.to_ascii_lowercase().replace(['-', '_'], "") == "streamablehttp" => {
-            Some(RejectedSibling {
-                name: name.to_string(),
-                streamable: true,
-            })
-        }
-        _ => Some(RejectedSibling {
-            name: name.to_string(),
-            streamable: false,
-        }),
+    let shape = if entry.get("command").is_some() {
+        EntryShape::Command
+    } else if entry.get("url").is_some() {
+        EntryShape::Url
+    } else {
+        EntryShape::Unknown
+    };
+    let t = found.as_str();
+    let accepted = match shape {
+        EntryShape::Command => t == Some("stdio"),
+        EntryShape::Url => matches!(t, Some("http" | "sse")),
+        EntryShape::Unknown => matches!(t, Some("stdio" | "http" | "sse")),
+    };
+    if accepted {
+        return None;
     }
+    let streamable = shape == EntryShape::Url
+        && t.is_some_and(|t| t.to_ascii_lowercase().replace(['-', '_'], "") == "streamablehttp");
+    Some(RejectedSibling {
+        name: name.to_string(),
+        streamable,
+        shape,
+    })
 }
 
 /// What a user does about `rejected` in `path`, as one sentence.
 pub fn rejected_siblings_fix(rejected: &[RejectedSibling], path: &std::path::Path) -> String {
-    let names = |streamable: bool| -> Vec<&str> {
+    let names = |pick: &dyn Fn(&RejectedSibling) -> bool| -> Vec<&str> {
         rejected
             .iter()
-            .filter(|r| r.streamable == streamable)
+            .filter(|r| pick(r))
             .map(|r| r.name.as_str())
             .collect()
     };
     let mut parts = Vec::new();
-    let streamable = names(true);
-    if !streamable.is_empty() {
-        parts.push(format!(
-            "set \"type\": \"http\" on {}",
-            streamable.join(", ")
-        ));
-    }
-    let other = names(false);
-    if !other.is_empty() {
-        parts.push(format!(
-            "set \"type\" on {} to one Cursor accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)",
-            other.join(", ")
-        ));
-    }
+    let mut push = |names: Vec<&str>, to: &str| {
+        if !names.is_empty() {
+            parts.push(format!("set \"type\" on {} to {to}", names.join(", ")));
+        }
+    };
+    push(names(&|r| r.streamable), "\"http\"");
+    push(
+        names(&|r| !r.streamable && r.shape == EntryShape::Url),
+        "\"http\" or \"sse\"",
+    );
+    push(names(&|r| r.shape == EntryShape::Command), "\"stdio\"");
+    push(
+        names(&|r| r.shape == EntryShape::Unknown),
+        "one Cursor accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)",
+    );
     format!("In {}, {}", path.display(), parts.join("; "))
 }
 
@@ -1479,6 +1514,10 @@ pub struct ClientReport {
     /// with what to change: configure-mcp doesn't fix those.
     #[serde(skip)]
     pub hand_fix: Option<String>,
+    /// Running configure-mcp for it would change something (see
+    /// `needs_configure`): not for a hand edit or another search MCP alone.
+    #[serde(skip)]
+    pub needs_configure: bool,
 }
 
 /// Every detected client with its Keenable status, read-only: the same
@@ -1517,6 +1556,7 @@ pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
                 builtin_tools_kept: status.has_entry && status.builtin_tools_kept,
                 unreadable,
                 keeps_builtin_tools: config::keeps_builtin_tools(ide.flag),
+                needs_configure: needs_configure(ide, &status),
                 hand_fix: (!status.rejected_siblings.is_empty()).then(|| {
                     ui::one_line(&rejected_siblings_fix(
                         &status.rejected_siblings,
@@ -2614,45 +2654,69 @@ mod tests {
     }
 
     #[test]
-    fn cursor_rejects_every_type_but_http_sse_and_stdio() {
-        let rejected = |t: Value| cursor_rejected("x", &json!({"url": "u", "type": t}));
+    fn cursor_takes_stdio_for_a_command_and_http_or_sse_for_a_url() {
+        let url = |t: Value| cursor_rejected("x", &json!({"url": "u", "type": t}));
+        let cmd = |t: Value| cursor_rejected("x", &json!({"command": "c", "type": t}));
+        for t in ["http", "sse"] {
+            assert_eq!(url(json!(t)), None, "{t}");
+            assert_eq!(
+                cmd(json!(t)).map(|r| r.shape),
+                Some(EntryShape::Command),
+                "{t}"
+            );
+        }
+        assert_eq!(cmd(json!("stdio")), None);
+        assert_eq!(url(json!("stdio")).map(|r| r.shape), Some(EntryShape::Url));
         for t in [
             "streamable-http",
             "streamableHttp",
             "streamable_http",
             "Streamable-HTTP",
         ] {
-            assert_eq!(rejected(json!(t)).map(|r| r.streamable), Some(true), "{t}");
+            assert_eq!(url(json!(t)).map(|r| r.streamable), Some(true), "{t}");
         }
         for t in [json!("remote"), json!("ws"), json!(1), json!({})] {
-            assert_eq!(
-                rejected(t.clone()).map(|r| r.streamable),
-                Some(false),
-                "{t}"
-            );
-        }
-        for t in ["http", "sse", "stdio"] {
-            assert_eq!(rejected(json!(t)), None, "{t}");
+            assert_eq!(url(t.clone()).map(|r| r.streamable), Some(false), "{t}");
         }
         assert_eq!(cursor_rejected("x", &json!({"url": "u"})), None);
-        // An unknown value is never echoed, and no transport is guessed.
+        // The fix follows the entry's shape; a rejected value is never echoed.
+        let r = |name: &str, streamable, shape| RejectedSibling {
+            name: name.into(),
+            streamable,
+            shape,
+        };
         let fix = rejected_siblings_fix(
             &[
-                RejectedSibling {
-                    name: "a".into(),
-                    streamable: true,
-                },
-                RejectedSibling {
-                    name: "b".into(),
-                    streamable: false,
-                },
+                r("a", true, EntryShape::Url),
+                r("b", false, EntryShape::Url),
+                r("c", false, EntryShape::Command),
+                r("d", false, EntryShape::Unknown),
             ],
             std::path::Path::new("/h/.cursor/mcp.json"),
         );
         assert_eq!(
             fix,
-            "In /h/.cursor/mcp.json, set \"type\": \"http\" on a; set \"type\" on b to one Cursor accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)"
+            "In /h/.cursor/mcp.json, set \"type\" on a to \"http\"; set \"type\" on b to \"http\" or \"sse\"; set \"type\" on c to \"stdio\"; set \"type\" on d to one Cursor accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)"
         );
+    }
+
+    #[test]
+    fn hand_edits_and_other_search_mcps_need_no_configure() {
+        let cursor = crate::commands::ide::all_ides()
+            .into_iter()
+            .find(|i| i.flag == "cursor")
+            .unwrap();
+        let config = json!({"mcpServers": {
+            "keenable": build_keenable_entry(&cursor, None),
+            "tavily": {"url": "https://example.com/mcp", "type": "remote"},
+        }});
+        let status = product_status_of(&cursor, &config, None);
+        assert_eq!(status_issues(&cursor, &status).len(), 2);
+        assert!(!needs_configure(&cursor, &status));
+        assert!(needs_configure(
+            &cursor,
+            &product_status_of(&cursor, &json!({}), None)
+        ));
     }
 
     #[test]
@@ -2705,14 +2769,15 @@ mod tests {
             status.rejected_siblings,
             [RejectedSibling {
                 name: "other".into(),
-                streamable: true
+                streamable: true,
+                shape: EntryShape::Url
             }]
         );
         let issues = status_issues(&cursor, &status);
         assert!(
             issues.iter().any(
                 |i| i.contains("while other has a transport type it rejects")
-                    && i.contains("set \"type\": \"http\" on other")
+                    && i.contains("set \"type\" on other to \"http\"")
             ),
             "{issues:?}"
         );
