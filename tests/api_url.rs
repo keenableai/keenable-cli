@@ -730,8 +730,16 @@ async fn a_network_failure_stops_only_its_own_bases_daemon() {
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let log = Log::default();
     let seen_by_stub = log.clone();
-    let stub = tokio::spawn(async move {
+    let api_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let down = api_down.clone();
+    // The listener stays bound for the whole test, so no other test's stub
+    // can take the port and answer the second search.
+    tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
+            if down.load(std::sync::atomic::Ordering::SeqCst) {
+                drop(stream);
+                continue;
+            }
             let seen = seen_by_stub.clone();
             tokio::spawn(async move {
                 let _ = serve(stream, seen).await;
@@ -747,11 +755,10 @@ async fn a_network_failure_stops_only_its_own_bases_daemon() {
         "the daemon for {base} must be running: {own:?}"
     );
 
-    // ...then the API goes away (the stub closes each connection after one
-    // answer, so no pooled connection survives) and the next search fails
-    // through that daemon.
-    stub.abort();
-    let _ = stub.await;
+    // ...then the API goes away: every new connection is closed unanswered
+    // (the stub closed the first one after its answer, so nothing pooled
+    // survives), and the next search fails through that daemon.
+    api_down.store(true, std::sync::atomic::Ordering::SeqCst);
     let out = keenable(&home, &base, &["search", "q"]).await;
     assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
     assert!(
