@@ -16,7 +16,26 @@ that heading into the version number.
   `type` the client doesn't load as an issue (`Transport type "streamable-http" is not one
   Cursor loads. Run `keenable configure-mcp --cursor` to update it`), so a Cursor entry
   written by an older CLI no longer shows as healthy. A Cursor entry with no `type` or
-  `"type": "http"` is fine. An unknown `type` is reported as `invalid`, never quoted.
+  `"type": "http"` is fine, and so is a Claude Code entry with `"type": "streamable-http"` (Claude
+  Code reads it as `http`). An unknown `type` is reported as `invalid`, never quoted. The repair
+  command keeps a recorded `--keep-builtin-tools` (`keenable configure-mcp --claude-code
+  --keep-builtin-tools`), in status mode and in `doctor`'s fix, so following it doesn't turn the
+  built-in search tools off.
+- For Cursor, `keenable configure-mcp` (status and configure mode) and `keenable doctor` report
+  another server's entry with a `type` cursor-agent rejects (it takes `stdio` for a `command`
+  entry and `http` or `sse` for a `url` entry): cursor-agent drops the whole `~/.cursor/mcp.json`
+  when any entry has one, so Keenable doesn't load either. It is reported before Keenable is
+  configured too. The message names the entry and says what to set its `"type"` to: `"http"` for
+  a `streamable-http` url entry, `"http"` or `"sse"` for any other url entry, `"stdio"` for a
+  command entry (the rejected value is never printed). configure-mcp never rewrites another
+  server's entry, and when that edit is the only issue, `doctor`'s fix names it instead of
+  `configure-mcp`. A duplicate Keenable entry, which configure removes, is not reported this way.
+- `keenable configure-mcp` (status mode) and `keenable doctor` suggest `configure-mcp --all` only
+  when no detected client keeps its built-in tools (`--keep-builtin-tools`), since `--all`
+  reconfigures every detected client and would turn them off; otherwise they name one command per
+  client that needs work, each on a line of its own. Neither suggests a configure command for a
+  client whose only issues are ones configure doesn't change (another server's Cursor entry,
+  another search MCP).
 - `keenable feedback --search`, `--fetch` or `--session` with an id Keenable doesn't have
   (404 `feedback_target_not_found`) shows the API's `fix` as its `hint`. Before, the hint
   pointed at `keenable monitors list` / `deliveries`, which only helps for `--monitor` and
