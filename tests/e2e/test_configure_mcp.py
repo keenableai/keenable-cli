@@ -63,10 +63,17 @@ def test_configure_is_idempotent(mcp):
 NO_API = {"KEENABLE_API_URL": "http://example.com"}
 
 
-def cursor_issues(mcp) -> list:
+def mcp_clients_check(mcp) -> dict:
     res = mcp("doctor", "--json", key=False, env=NO_API)
-    check = [c for c in res.json()["checks"] if c["name"] == "mcp_clients"][0]
-    return {c["name"]: c for c in check["clients"]}["Cursor"]["issues"]
+    return [c for c in res.json()["checks"] if c["name"] == "mcp_clients"][0]
+
+
+def client_issues(mcp, name: str) -> list:
+    return {c["name"]: c for c in mcp_clients_check(mcp)["clients"]}[name]["issues"]
+
+
+def cursor_issues(mcp) -> list:
+    return client_issues(mcp, "Cursor")
 
 
 @pytest.mark.offline
@@ -113,6 +120,79 @@ def test_an_unknown_type_is_reported_without_its_value(mcp):
     assert any("Transport type invalid" in i for i in issues), issues
     assert "SENTINEL" not in json.dumps(issues)
     assert "SENTINEL" not in mcp("configure-mcp", key=False).err
+
+
+@pytest.mark.offline
+def test_streamable_http_is_healthy_for_claude_code(mcp):
+    # Claude Code documents "streamable-http" as an alias of "http".
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("configure-mcp", "--claude-code", "--yes", key=False).code == 0
+    cfg = read_json(home / ".claude.json")
+    cfg["mcpServers"]["keenable"]["type"] = "streamable-http"
+    (home / ".claude.json").write_text(json.dumps(cfg))
+    assert client_issues(mcp, "Claude Code") == []
+    assert "Transport type" not in mcp("configure-mcp", key=False).err
+
+
+@pytest.mark.offline
+def test_a_cursor_sibling_with_streamable_http_stays_an_issue_after_repair(mcp):
+    # cursor-agent drops the whole file when any entry has "streamable-http"
+    # (forum.cursor.com/t/158521/5): repairing Keenable's entry isn't enough,
+    # and configure-mcp never rewrites another server's entry.
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    other = {"url": "https://example.com/mcp", "type": "streamable-http"}
+    cursor_cfg(home).write_text(json.dumps({"mcpServers": {
+        "keenable": {"url": MCP_URL, "type": "streamable-http"},
+        "other": other,
+    }}))
+    configured = mcp("configure-mcp", "--cursor", "--yes", key=False)
+    assert configured.code == 0, configured.err
+    assert 'set "type": "http" on other' in configured.err, configured.err
+    servers = read_json(cursor_cfg(home))["mcpServers"]
+    assert servers["keenable"] == {"url": MCP_URL}
+    assert servers["other"] == other
+
+    issues = cursor_issues(mcp)
+    assert len(issues) == 1 and "while other has a transport type it rejects" in issues[0], issues
+    check = mcp_clients_check(mcp)
+    assert check["status"] == "warn"
+    assert 'set "type": "http" on other' in check["fix"], check
+    assert "configure-mcp" not in check["fix"], check
+    status = mcp("configure-mcp", key=False)
+    assert 'set "type": "http" on other' in status.err, status.err
+
+    servers["other"]["type"] = "http"
+    cursor_cfg(home).write_text(json.dumps({"mcpServers": servers}))
+    assert cursor_issues(mcp) == []
+
+
+@pytest.mark.offline
+def test_the_transport_repair_keeps_builtin_tools_on(mcp):
+    # The repair command keeps a recorded --keep-builtin-tools, so following
+    # it fixes the entry without turning the built-in tools off.
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("configure-mcp", "--claude-code", "--yes", "--keep-builtin-tools",
+               key=False).code == 0
+    cfg = read_json(home / ".claude.json")
+    del cfg["mcpServers"]["keenable"]["type"]
+    (home / ".claude.json").write_text(json.dumps(cfg))
+
+    repair = "keenable configure-mcp --claude-code --keep-builtin-tools"
+    issues = client_issues(mcp, "Claude Code")
+    assert any("Transport type missing" in i and repair in i for i in issues), issues
+    assert mcp_clients_check(mcp)["fix"] == f"Run `{repair}`"
+    # Status mode wraps the issue to the terminal width.
+    assert repair in " ".join(mcp("configure-mcp", key=False).err.split())
+
+    args = repair.split()[1:]
+    assert mcp(*args, "--yes", key=False).code == 0
+    assert read_json(home / ".claude.json")["mcpServers"]["keenable"]["type"] == "http"
+    assert not (home / ".claude" / "settings.json").exists()
+    assert client_issues(mcp, "Claude Code") == []
+    assert "kept on (--keep-builtin-tools)" in mcp("configure-mcp", key=False).err
 
 
 @pytest.mark.offline

@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::api::{self, ApiError, exit_code};
-use crate::commands::mcp_common::{ClientReport, client_reports};
+use crate::commands::mcp_common::{self, ClientReport, client_reports};
 use crate::commands::search::key_override_checked;
 use crate::commands::status::{
     KeySource, Resolved, fetch_user, logged_in_line, mask_key, other_base_hint, resolve_key,
@@ -434,11 +434,36 @@ fn mcp_clients_check(clients: Vec<ClientReport>) -> Check {
     if let Some(first) = message.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
-    let needs_work: Vec<&ClientReport> = clients.iter().filter(|c| !is_fine(c)).collect();
+    // A client whose only issue is another server's Cursor entry needs a
+    // hand edit, not configure-mcp (which never rewrites that entry).
+    let only_hand_fix =
+        |c: &ClientReport| c.configured && c.hand_fix.is_some() && c.issues.len() == 1;
+    let needs_work: Vec<&ClientReport> = clients
+        .iter()
+        .filter(|c| !is_fine(c) && !only_hand_fix(c))
+        .collect();
+    // Each command keeps the client's recorded --keep-builtin-tools: without
+    // it, configure would turn the built-in tools off.
     let configure = match needs_work.as_slice() {
         [] => None,
-        [one] => Some(format!("`keenable configure-mcp --{}`", one.flag)),
-        _ => Some("`keenable configure-mcp --all`".to_string()),
+        [one] => Some(format!(
+            "`{}`",
+            mcp_common::configure_command(one.flag, one.keeps_builtin_tools)
+        )),
+        many if many.iter().all(|c| !c.keeps_builtin_tools) => {
+            Some("`keenable configure-mcp --all`".to_string())
+        }
+        many => Some(
+            many.iter()
+                .map(|c| {
+                    format!(
+                        "`{}`",
+                        mcp_common::configure_command(c.flag, c.keeps_builtin_tools)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" and "),
+        ),
     };
     // configure-mcp refuses to rewrite a file it can't parse: that comes
     // first.
@@ -447,10 +472,15 @@ fn mcp_clients_check(clients: Vec<ClientReport>) -> Check {
         .filter_map(|c| c.unreadable.as_ref())
         .map(|path| path.display().to_string())
         .collect();
-    let fix = configure.map(|configure| match broken.as_slice() {
-        [] => format!("Run {configure}"),
-        paths => format!("Fix or remove {}, then run {configure}", paths.join(", ")),
-    });
+    let mut fixes: Vec<String> = configure
+        .map(|configure| match broken.as_slice() {
+            [] => format!("Run {configure}"),
+            paths => format!("Fix or remove {}, then run {configure}", paths.join(", ")),
+        })
+        .into_iter()
+        .collect();
+    fixes.extend(clients.iter().filter_map(|c| c.hand_fix.clone()));
+    let fix = (!fixes.is_empty()).then(|| fixes.join(". "));
     let mut check = match fix {
         None => Check::ok(CheckName::McpClients, message),
         fix => Check::warn(CheckName::McpClients, message, fix),
@@ -804,6 +834,52 @@ mod tests {
         );
         let v = serde_json::to_value(&broken).unwrap();
         assert!(v["clients"][0].get("unreadable").is_none(), "{v}");
+    }
+
+    #[test]
+    fn mcp_clients_fix_keeps_the_recorded_choice_and_names_hand_edits() {
+        let keep = |flag: &'static str, keeps: bool| ClientReport {
+            name: flag,
+            flag,
+            configured: true,
+            issues: vec!["Transport type missing".into()],
+            keeps_builtin_tools: keeps,
+            ..Default::default()
+        };
+        let one = mcp_clients_check(vec![keep("claude-code", true)]);
+        assert_eq!(
+            one.fix.as_deref(),
+            Some("Run `keenable configure-mcp --claude-code --keep-builtin-tools`")
+        );
+        let mixed = mcp_clients_check(vec![keep("claude-code", true), keep("cursor", false)]);
+        assert_eq!(
+            mixed.fix.as_deref(),
+            Some(
+                "Run `keenable configure-mcp --claude-code --keep-builtin-tools` and `keenable configure-mcp --cursor`"
+            )
+        );
+        let neither = mcp_clients_check(vec![keep("claude-code", false), keep("cursor", false)]);
+        assert_eq!(
+            neither.fix.as_deref(),
+            Some("Run `keenable configure-mcp --all`")
+        );
+
+        // Another server's Cursor entry: a hand edit, not configure-mcp.
+        let sibling = mcp_clients_check(vec![ClientReport {
+            name: "Cursor",
+            flag: "cursor",
+            configured: true,
+            issues: vec!["Cursor loads no server from this file …".into()],
+            hand_fix: Some("In /h/.cursor/mcp.json, set \"type\": \"http\" on other".into()),
+            ..Default::default()
+        }]);
+        assert_eq!(sibling.status, Status::Warn);
+        assert_eq!(
+            sibling.fix.as_deref(),
+            Some("In /h/.cursor/mcp.json, set \"type\": \"http\" on other")
+        );
+        let v = serde_json::to_value(&sibling).unwrap();
+        assert!(v["clients"][0].get("hand_fix").is_none(), "{v}");
     }
 
     #[test]

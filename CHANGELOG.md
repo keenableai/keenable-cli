@@ -16,7 +16,16 @@ that heading into the version number.
   `type` the client doesn't load as an issue (`Transport type "streamable-http" is not one
   Cursor loads. Run `keenable configure-mcp --cursor` to update it`), so a Cursor entry
   written by an older CLI no longer shows as healthy. A Cursor entry with no `type` or
-  `"type": "http"` is fine. An unknown `type` is reported as `invalid`, never quoted.
+  `"type": "http"` is fine, and so is a Claude Code entry with `"type": "streamable-http"` (Claude
+  Code reads it as `http`). An unknown `type` is reported as `invalid`, never quoted. The repair
+  command keeps a recorded `--keep-builtin-tools` (`keenable configure-mcp --claude-code
+  --keep-builtin-tools`), in status mode and in `doctor`'s fix, so following it doesn't turn the
+  built-in search tools off.
+- For Cursor, `keenable configure-mcp` (status and configure mode) and `keenable doctor` report
+  another server's entry with `"type": "streamable-http"`: cursor-agent drops the whole
+  `~/.cursor/mcp.json` when any entry has it, so Keenable doesn't load either. The message names
+  the entry and says to set its `"type"` to `"http"`; configure-mcp never rewrites another
+  server's entry, and `doctor`'s fix names the edit instead of `configure-mcp`.
 - `keenable feedback --search`, `--fetch` or `--session` with an id Keenable doesn't have
   (404 `feedback_target_not_found`) shows the API's `fix` as its `hint`. Before, the hint
   pointed at `keenable monitors list` / `deliveries`, which only helps for `--monitor` and
