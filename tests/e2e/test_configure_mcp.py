@@ -116,6 +116,27 @@ def test_an_unknown_type_is_reported_without_its_value(mcp):
 
 
 @pytest.mark.offline
+def test_entry_names_reach_the_terminal_without_control_characters(mcp):
+    # Entry names come from the client's config: an escape sequence in one
+    # must not reach the terminal, in status mode or while configuring.
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    evil = "dup\x1b]0;pwned\x07"
+    cursor_cfg(home).write_text(json.dumps({"mcpServers": {
+        "keenable": {"url": MCP_URL},
+        evil: {"url": MCP_URL},
+        "tavily\x1b[31m": {"command": "npx"},
+    }}))
+    status = mcp("configure-mcp", key=False)
+    assert "Duplicate entries: dup" in status.err, status.err
+    configured = mcp("configure-mcp", "--cursor", "--yes", key=False)
+    assert configured.code == 0, configured.err
+    assert "Removed duplicate entries: dup" in configured.err, configured.err
+    for res in (status, configured):
+        assert "\x1b]" not in res.err and "\x07" not in res.err and "\x1b[31m" not in res.err, res.err
+
+
+@pytest.mark.offline
 def test_configure_preserves_unrelated_mcp(mcp):
     home = Path(mcp.home)
     (home / ".cursor").mkdir()

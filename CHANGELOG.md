@@ -22,6 +22,10 @@ that heading into the version number.
   pointed at `keenable monitors list` / `deliveries`, which only helps for `--monitor` and
   `--delivery`.
 - `keenable setup skills --help` lists the `keenable-monitors` skill it installs.
+- **Security:** `keenable configure-mcp` strips control characters from the MCP entry names it
+  prints (`Duplicate entries`, `Other search MCPs found`, `Removed duplicate entries`). An entry
+  name in a client's config could carry terminal escape sequences; `keenable doctor` already
+  stripped them.
 
 ## 0.14.0 - 2026-12-20
 

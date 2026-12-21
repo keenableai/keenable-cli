@@ -572,14 +572,14 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
         config_changed = true;
         ui::sub_success(&format!(
             "Removed duplicate entries: {}",
-            duplicate_entries.join(", ")
+            ui::one_line(&duplicate_entries.join(", "))
         ));
     }
 
     if !conflicts.is_empty() {
         ui::sub_warning(&format!(
             "Other search MCPs found: {}",
-            conflicts.join(", ")
+            ui::one_line(&conflicts.join(", "))
         ));
     }
 
@@ -1191,8 +1191,9 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
 }
 
 fn show_status_issues(ide: &IDEDef, status: &ProductStatus) {
+    // Issues quote entry names from the client's config: strip controls.
     for issue in status_issues(ide, status) {
-        ui::sub_warning(&issue);
+        ui::sub_warning(&ui::one_line(&issue));
     }
 }
 
