@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.14.1 - 2026-12-21
+
 - **Breaking:** `--fields` with a name no result has (a typo such as `--fields titel`) now fails:
   the output is still printed, then `error: field "x" is not in any result` goes to stderr and
   the exit code is 2. Before, it was a `warning:` and exit 0, so a script with a typo silently
