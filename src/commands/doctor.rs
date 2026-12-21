@@ -78,6 +78,20 @@ pub(crate) struct Check {
     pub fix: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clients: Option<Vec<ClientReport>>,
+    /// `fix` laid out for people when it names several commands: each is
+    /// printed whole on a line of its own (a wrapped line could split a flag
+    /// from its command). JSON keeps `fix`.
+    #[serde(skip)]
+    pub steps: Option<FixSteps>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FixSteps {
+    /// "Run", or "Fix or remove <path>, then run".
+    pub lead: String,
+    pub commands: Vec<String>,
+    /// Hand edits, after the commands.
+    pub then: Vec<String>,
 }
 
 impl Check {
@@ -88,6 +102,7 @@ impl Check {
             message,
             fix,
             clients: None,
+            steps: None,
         }
     }
 
@@ -463,20 +478,29 @@ fn mcp_clients_check(clients: Vec<ClientReport>) -> Check {
         .filter_map(|c| c.unreadable.as_ref())
         .map(|path| path.display().to_string())
         .collect();
+    let lead = match broken.as_slice() {
+        [] => "Run".to_string(),
+        paths => format!("Fix or remove {}, then run", paths.join(", ")),
+    };
+    let hand: Vec<String> = clients.iter().filter_map(|c| c.hand_fix.clone()).collect();
     let mut fixes: Vec<String> = configure
-        .map(|configure| match broken.as_slice() {
-            [] => format!("Run {configure}"),
-            paths => format!("Fix or remove {}, then run {configure}", paths.join(", ")),
-        })
+        .map(|configure| format!("{lead} {configure}"))
         .into_iter()
         .collect();
-    fixes.extend(clients.iter().filter_map(|c| c.hand_fix.clone()));
+    fixes.extend(hand.iter().cloned());
     let fix = (!fixes.is_empty()).then(|| fixes.join(". "));
     let mut check = if clients.iter().all(is_fine) {
         Check::ok(CheckName::McpClients, message)
     } else {
         Check::warn(CheckName::McpClients, message, fix)
     };
+    if commands.len() > 1 && check.fix.is_some() {
+        check.steps = Some(FixSteps {
+            lead,
+            commands,
+            then: hand,
+        });
+    }
     check.clients = Some(clients);
     check
 }
@@ -658,7 +682,16 @@ fn print_human(checks: &[Check]) {
                 ));
             }
         }
-        if let Some(fix) = &check.fix {
+        if let Some(steps) = &check.steps {
+            ui::sub_info(&format!("Fix: {}:", steps.lead));
+            for command in &steps.commands {
+                // Never wrapped, so it can be copied whole.
+                eprintln!("          {}", ui::one_line(command).cyan());
+            }
+            for edit in &steps.then {
+                ui::sub_info(&format!("Then: {edit}"));
+            }
+        } else if let Some(fix) = &check.fix {
             ui::sub_info(&format!("Fix: {}", ui::color_commands(fix)));
         }
     }
@@ -852,6 +885,18 @@ mod tests {
                 "Run `keenable configure-mcp --claude-code --keep-builtin-tools` and `keenable configure-mcp --cursor`"
             )
         );
+        // For people, each command whole on a line of its own.
+        assert_eq!(
+            mixed.steps.map(|s| (s.lead, s.commands)),
+            Some((
+                "Run".to_string(),
+                vec![
+                    "keenable configure-mcp --claude-code --keep-builtin-tools".to_string(),
+                    "keenable configure-mcp --cursor".to_string()
+                ]
+            ))
+        );
+        assert_eq!(one.steps, None);
         // A healthy client keeping its tools rules out --all.
         let healthy_keeps = mcp_clients_check(vec![
             ClientReport {

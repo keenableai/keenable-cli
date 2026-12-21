@@ -227,9 +227,13 @@ def test_a_cursor_sibling_fix_follows_the_entry_shape(mcp):
         "fine": {"command": "other-mcp", "type": "stdio"},
     }}))
     check = mcp_clients_check(mcp)
-    assert 'set "type" on local to "stdio"' in check["fix"], check
-    assert 'set "type" on remote to "http" or "sse"' in check["fix"], check
-    assert "fine" not in check["fix"], check
+    # Past the "In <config path>, " prefix: the path may hold any name.
+    prefix = f"In {cursor_cfg(home)}, "
+    assert check["fix"].startswith(prefix), check
+    edits = check["fix"][len(prefix):]
+    assert 'set "type" on local to "stdio"' in edits, check
+    assert 'set "type" on remote to "http" or "sse"' in edits, check
+    assert "fine" not in edits, check
 
 
 @pytest.mark.offline
@@ -250,7 +254,7 @@ def test_another_search_mcp_alone_offers_no_configure_command(mcp):
 
 
 @pytest.mark.offline
-def test_status_prints_each_repair_command_on_a_line_of_its_own(mcp):
+def test_each_repair_command_is_printed_on_a_line_of_its_own(mcp):
     # Two clients need work and one keeps its tools, so --all is out: each
     # command is printed whole on its own line, never wrapped.
     home = Path(mcp.home)
@@ -261,9 +265,11 @@ def test_status_prints_each_repair_command_on_a_line_of_its_own(mcp):
     cfg = read_json(home / ".claude.json")
     del cfg["mcpServers"]["keenable"]["type"]
     (home / ".claude.json").write_text(json.dumps(cfg))
-    lines = [l.strip() for l in mcp("configure-mcp", key=False).err.splitlines()]
-    assert "keenable configure-mcp --claude-code --keep-builtin-tools" in lines, lines
-    assert "keenable configure-mcp --cursor" in lines, lines
+    # doctor without the network (NO_API: an invalid base it only reports).
+    for args, env in ((["configure-mcp"], None), (["doctor"], NO_API)):
+        lines = [l.strip() for l in mcp(*args, key=False, env=env).err.splitlines()]
+        assert "keenable configure-mcp --claude-code --keep-builtin-tools" in lines, (args, lines)
+        assert "keenable configure-mcp --cursor" in lines, (args, lines)
 
 
 @pytest.mark.offline

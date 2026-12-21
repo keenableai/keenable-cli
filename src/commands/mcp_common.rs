@@ -1259,19 +1259,12 @@ fn show_status_issues(issues: &[String]) {
 }
 
 /// Whether running configure-mcp for this client would change something:
-/// every issue but another server's Cursor entry (a hand edit) and other
-/// search MCPs (only reported).
+/// no Keenable entry yet, or any issue of kind `Configure`.
 fn needs_configure(ide: &IDEDef, status: &ProductStatus) -> bool {
     !status.has_entry
-        || status.wrong_api_key
-        || status.missing_api_key
-        || status.entry_key_without_login
-        || status.uses_legacy_npx
-        || status.outdated_url
-        || status.outdated_transport.is_some()
-        || !status.duplicate_entries.is_empty()
-        || standard_tools_issue(ide, status)
-        || status.has_legacy_deny_only
+        || classified_issues(ide, status)
+            .iter()
+            .any(|i| i.kind == IssueKind::Configure)
 }
 
 /// Built-in tools still on, and not because the user chose
@@ -1429,54 +1422,103 @@ pub fn configure_command(flag: &str, keeps_builtin_tools: bool) -> String {
     format!("keenable {CONFIGURE_CMD} --{flag}{keep}")
 }
 
+/// What a status issue needs: decided where the issue is made, so the
+/// warning and the offered repair command come from one list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum IssueKind {
+    /// Running configure-mcp for the client fixes it.
+    Configure,
+    /// The user edits the file: configure-mcp never rewrites it (another
+    /// server's Cursor entry).
+    HandEdit,
+    /// Only reported (other search MCPs): nothing to run.
+    Advisory,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusIssue {
+    pub kind: IssueKind,
+    pub message: String,
+}
+
 /// What is wrong with a configured client's Keenable setup, one message per
 /// issue: shown by `configure-mcp` (status mode) and `keenable doctor`.
 fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
+    classified_issues(ide, status)
+        .into_iter()
+        .map(|i| i.message)
+        .collect()
+}
+
+/// `status_issues` with each issue's kind. A new check is added here only.
+fn classified_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<StatusIssue> {
+    use IssueKind::*;
     let mut issues = Vec::new();
+    let mut push = |kind, message: String| issues.push(StatusIssue { kind, message });
     if status.uses_legacy_npx {
-        issues.push(format!(
-            "Uses npx mcp-remote (requires Node.js). Re-run {} to switch to a direct HTTP entry",
-            CONFIGURE_CMD
-        ));
+        push(
+            Configure,
+            format!(
+                "Uses npx mcp-remote (requires Node.js). Re-run {} to switch to a direct HTTP entry",
+                CONFIGURE_CMD
+            ),
+        );
     }
     if status.outdated_url {
-        issues.push(format!(
-            "Points at an older endpoint. Re-run {} to update it",
-            CONFIGURE_CMD
-        ));
+        push(
+            Configure,
+            format!(
+                "Points at an older endpoint. Re-run {} to update it",
+                CONFIGURE_CMD
+            ),
+        );
     }
     if let Some(transport) = &status.outdated_transport {
-        issues.push(format!(
-            "Transport type {} is not one {} loads. Run `{}` to update it",
-            transport,
-            ide.name,
-            configure_command(ide.flag, config::keeps_builtin_tools(ide.flag))
-        ));
+        push(
+            Configure,
+            format!(
+                "Transport type {} is not one {} loads. Run `{}` to update it",
+                transport,
+                ide.name,
+                configure_command(ide.flag, config::keeps_builtin_tools(ide.flag))
+            ),
+        );
     }
-    issues.extend(rejected_siblings_issue(ide, &status.rejected_siblings));
+    if let Some(issue) = rejected_siblings_issue(ide, &status.rejected_siblings) {
+        push(HandEdit, issue);
+    }
     if status.wrong_api_key {
-        issues.push("Different API key configured".to_string());
+        push(Configure, "Different API key configured".to_string());
     }
     if status.missing_api_key {
-        issues.push("Missing API key (configured for free tier)".to_string());
+        push(
+            Configure,
+            "Missing API key (configured for free tier)".to_string(),
+        );
     }
     if status.entry_key_without_login {
-        issues.push(format!(
-            "Configured with an API key, but none is stored locally — re-running {} would remove it",
-            CONFIGURE_CMD
-        ));
+        push(
+            Configure,
+            format!(
+                "Configured with an API key, but none is stored locally — re-running {} would remove it",
+                CONFIGURE_CMD
+            ),
+        );
     }
     if !status.duplicate_entries.is_empty() {
-        issues.push(format!(
-            "Duplicate entries: {}",
-            status.duplicate_entries.join(", ")
-        ));
+        push(
+            Configure,
+            format!("Duplicate entries: {}", status.duplicate_entries.join(", ")),
+        );
     }
     if !status.conflicting_mcps.is_empty() {
-        issues.push(format!(
-            "Other search MCPs found: {}",
-            status.conflicting_mcps.join(", ")
-        ));
+        push(
+            Advisory,
+            format!(
+                "Other search MCPs found: {}",
+                status.conflicting_mcps.join(", ")
+            ),
+        );
     }
     if standard_tools_issue(ide, status) {
         let tools = if ide.flag == "opencode" {
@@ -1484,13 +1526,19 @@ fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
         } else {
             CLAUDE_CODE_STANDARD_TOOLS.join(", ")
         };
-        issues.push(format!("Standard tools ({}) not disabled", tools));
+        push(
+            Configure,
+            format!("Standard tools ({}) not disabled", tools),
+        );
     }
     if status.has_legacy_deny_only {
-        issues.push(format!(
-            "Legacy deny found in .claude.json (ignored by Claude Code). Re-run {} to migrate",
-            CONFIGURE_CMD
-        ));
+        push(
+            Configure,
+            format!(
+                "Legacy deny found in .claude.json (ignored by Claude Code). Re-run {} to migrate",
+                CONFIGURE_CMD
+            ),
+        );
     }
     issues
 }
@@ -2730,7 +2778,11 @@ mod tests {
             "tavily": {"url": "https://example.com/mcp", "type": "remote"},
         }});
         let status = product_status_of(&cursor, &config, None);
-        assert_eq!(status_issues(&cursor, &status).len(), 2);
+        let kinds: Vec<IssueKind> = classified_issues(&cursor, &status)
+            .iter()
+            .map(|i| i.kind)
+            .collect();
+        assert_eq!(kinds, [IssueKind::HandEdit, IssueKind::Advisory]);
         assert!(!needs_configure(&cursor, &status));
         assert!(needs_configure(
             &cursor,
