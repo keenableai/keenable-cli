@@ -12,10 +12,11 @@ that heading into the version number.
 
 - `keenable configure-mcp --cursor` writes the Keenable entry without `"type": "streamable-http"`
   (a `url` alone), since cursor-agent ignores an entry with that type and loads no
-  Keenable server. `keenable configure-mcp` and `keenable doctor` now report an entry with a
-  different `type` as an issue ("Transport type … Re-run configure-mcp --cursor"), so a
-  Cursor entry written by an older CLI no longer shows as healthy; re-running
-  `keenable configure-mcp --cursor` rewrites it.
+  Keenable server. `keenable configure-mcp` and `keenable doctor` now report an entry whose
+  `type` the client doesn't load as an issue (`Transport type "streamable-http" is not one
+  Cursor loads. Run `keenable configure-mcp --cursor` to update it`), so a Cursor entry
+  written by an older CLI no longer shows as healthy. A Cursor entry with no `type` or
+  `"type": "http"` is fine. An unknown `type` is reported as `invalid`, never quoted.
 - `keenable feedback --search`, `--fetch` or `--session` with an id Keenable doesn't have
   (404 `feedback_target_not_found`) shows the API's `fix` as its `hint`. Before, the hint
   pointed at `keenable monitors list` / `deliveries`, which only helps for `--monitor` and

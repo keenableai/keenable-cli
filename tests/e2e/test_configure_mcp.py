@@ -58,8 +58,20 @@ def test_configure_is_idempotent(mcp):
     assert "already configured" in res.err.lower()
 
 
+# An invalid KEENABLE_API_URL makes doctor skip every live check, so these
+# runs stay offline. Keyless configure-mcp status mode sends no request.
+NO_API = {"KEENABLE_API_URL": "http://example.com"}
+
+
+def cursor_issues(mcp) -> list:
+    res = mcp("doctor", "--json", key=False, env=NO_API)
+    check = [c for c in res.json()["checks"] if c["name"] == "mcp_clients"][0]
+    return {c["name"]: c for c in check["clients"]}["Cursor"]["issues"]
+
+
+@pytest.mark.offline
 def test_streamable_http_cursor_entry_is_an_issue_until_rewritten(mcp):
-    # Entries written before 0.14.1 carry "type": "streamable-http", which
+    # CLI 0.14.0 and earlier wrote "type": "streamable-http", which
     # cursor-agent ignores (AL-090): status and doctor must not call it healthy.
     home = Path(mcp.home)
     (home / ".cursor").mkdir()
@@ -67,21 +79,40 @@ def test_streamable_http_cursor_entry_is_an_issue_until_rewritten(mcp):
         "mcpServers": {"keenable": {"url": MCP_URL, "type": "streamable-http"}}
     }))
 
-    res = mcp("doctor", "--json", key=False)
-    clients = {c["name"]: c for c in [
-        c for c in res.json()["checks"] if c["name"] == "mcp_clients"
-    ][0]["clients"]}
-    assert any("streamable-http" in i for i in clients["Cursor"]["issues"]), clients
+    issues = cursor_issues(mcp)
+    assert any('"streamable-http"' in i and "keenable configure-mcp --cursor" in i for i in issues), issues
+    status = mcp("configure-mcp", key=False)
+    assert '"streamable-http"' in status.err, status.err
+    assert "keenable configure-mcp --cursor" in status.err, status.err
 
     assert mcp("configure-mcp", "--cursor", "--yes", key=False).code == 0
     entry = read_json(cursor_cfg(home))["mcpServers"]["keenable"]
     assert entry == {"url": MCP_URL}
+    assert cursor_issues(mcp) == []
+    assert "streamable-http" not in mcp("configure-mcp", key=False).err
 
-    res = mcp("doctor", "--json", key=False)
-    clients = {c["name"]: c for c in [
-        c for c in res.json()["checks"] if c["name"] == "mcp_clients"
-    ][0]["clients"]}
-    assert clients["Cursor"]["issues"] == []
+
+@pytest.mark.offline
+def test_an_explicit_http_type_is_healthy_for_cursor(mcp):
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    cursor_cfg(home).write_text(json.dumps({
+        "mcpServers": {"keenable": {"url": MCP_URL, "type": "http"}}
+    }))
+    assert cursor_issues(mcp) == []
+
+
+@pytest.mark.offline
+def test_an_unknown_type_is_reported_without_its_value(mcp):
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    cursor_cfg(home).write_text(json.dumps({
+        "mcpServers": {"keenable": {"url": MCP_URL, "type": {"X-API-Key": "keen_SENTINEL0000"}}}
+    }))
+    issues = cursor_issues(mcp)
+    assert any("Transport type invalid" in i for i in issues), issues
+    assert "SENTINEL" not in json.dumps(issues)
+    assert "SENTINEL" not in mcp("configure-mcp", key=False).err
 
 
 @pytest.mark.offline

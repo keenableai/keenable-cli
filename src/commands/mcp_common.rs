@@ -107,11 +107,7 @@ fn product_status_of(ide: &IDEDef, config: &Value, api_key: Option<&str>) -> Pro
     } else {
         existing.as_ref().and_then(|e| {
             let wanted = build_keenable_entry(ide, existing_key.as_deref());
-            (e.get("type") != wanted.get("type")).then(|| match e.get("type") {
-                Some(Value::String(t)) => t.clone(),
-                Some(other) => other.to_string(),
-                None => "none".to_string(),
-            })
+            transport_problem(ide, e.get("type"), wanted.get("type"))
         })
     };
 
@@ -1206,6 +1202,41 @@ fn standard_tools_issue(ide: &IDEDef, status: &ProductStatus) -> bool {
     ide.has_standard_tools && !status.standard_tools_disabled && !status.builtin_tools_kept
 }
 
+/// Transport names that are printed back as they are; any other `type` is
+/// reported without its value (a malformed config may hold a key there, or
+/// terminal controls).
+const KNOWN_TRANSPORTS: &[&str] = &[
+    "http",
+    "streamable-http",
+    "streamableHttp",
+    "streamable_http",
+    "sse",
+    "stdio",
+    "remote",
+    "local",
+];
+
+/// Why an entry's `type` won't load, as a label safe to print, or `None`
+/// when the client accepts it: the type configure writes, or for Cursor,
+/// no type or `"http"` (cursor-agent loads both and skips
+/// `"streamable-http"`).
+fn transport_problem(
+    ide: &IDEDef,
+    found: Option<&Value>,
+    wanted: Option<&Value>,
+) -> Option<String> {
+    if found == wanted
+        || (ide.flag == "cursor" && (found.is_none() || found == Some(&json!("http"))))
+    {
+        return None;
+    }
+    Some(match found {
+        None => "missing".to_string(),
+        Some(Value::String(t)) if KNOWN_TRANSPORTS.contains(&t.as_str()) => format!("\"{t}\""),
+        Some(_) => "invalid".to_string(),
+    })
+}
+
 /// What is wrong with a configured client's Keenable setup, one message per
 /// issue: shown by `configure-mcp` (status mode) and `keenable doctor`.
 fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
@@ -1224,7 +1255,7 @@ fn status_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<String> {
     }
     if let Some(transport) = &status.outdated_transport {
         issues.push(format!(
-            "Transport type \"{}\" is not the one {} loads. Re-run {} --{} to update it",
+            "Transport type {} is not one {} loads. Run `keenable {} --{}` to update it",
             transport, ide.name, CONFIGURE_CMD, ide.flag
         ));
     }
@@ -2363,6 +2394,42 @@ mod tests {
     }
 
     // ── Claude Code deny list ───────────────────────────────────────
+
+    #[test]
+    fn transport_problems_never_quote_an_unknown_type() {
+        let ide = |flag: &str| {
+            crate::commands::ide::all_ides()
+                .into_iter()
+                .find(|i| i.flag == flag)
+                .unwrap()
+        };
+        let cursor = ide("cursor");
+        // Cursor loads no type and "http"; it skips "streamable-http".
+        assert_eq!(transport_problem(&cursor, None, None), None);
+        assert_eq!(transport_problem(&cursor, Some(&json!("http")), None), None);
+        assert_eq!(
+            transport_problem(&cursor, Some(&json!("streamable-http")), None).as_deref(),
+            Some("\"streamable-http\"")
+        );
+        // Other values are labelled, never echoed.
+        for bad in [
+            json!({"X-API-Key": "keen_SENTINEL"}),
+            json!("keen_SENTINEL"),
+            json!("a\u{1b}[31m"),
+        ] {
+            let label = transport_problem(&cursor, Some(&bad), None).unwrap();
+            assert_eq!(label, "invalid", "{bad}");
+        }
+        let claude = ide("claude-code");
+        assert_eq!(
+            transport_problem(&claude, Some(&json!("http")), Some(&json!("http"))),
+            None
+        );
+        assert_eq!(
+            transport_problem(&claude, None, Some(&json!("http"))).as_deref(),
+            Some("missing")
+        );
+    }
 
     #[test]
     fn deny_round_trip_keeps_user_denies_and_other_keys() {
