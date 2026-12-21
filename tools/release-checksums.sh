@@ -8,9 +8,22 @@
 set -euo pipefail
 
 dir=${1:?usage: tools/release-checksums.sh <dir>}
+# A wrong directory must fail the release, not pass with nothing rewritten.
+if [ ! -d "$dir" ]; then
+  echo "error: $dir is not a directory" >&2
+  exit 1
+fi
+if [ ! -f "$dir/sha256.sum" ]; then
+  echo "error: no sha256.sum in $dir" >&2
+  exit 1
+fi
 shopt -s nullglob
-for file in "$dir"/*.sha256 "$dir"/sha256.sum; do
-  [ -f "$file" ] || continue
+sums=("$dir"/*.sha256)
+if [ ${#sums[@]} -eq 0 ]; then
+  echo "error: no *.sha256 files in $dir" >&2
+  exit 1
+fi
+for file in "${sums[@]}" "$dir/sha256.sum"; do
   # $(...) drops every trailing newline; printf puts one back.
   body=$(cat "$file")
   if [ -z "$body" ]; then

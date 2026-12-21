@@ -39,4 +39,12 @@ bash "$here/release-checksums.sh" "$work"
 # An empty checksum file is an error, never uploaded as is.
 : >empty.sha256
 if bash "$here/release-checksums.sh" "$work" 2>/dev/null; then fail "an empty file passed"; fi
+# A missing directory, or one without the checksum files, is an error.
+if bash "$here/release-checksums.sh" "$work/nope" 2>/dev/null; then fail "a missing directory passed"; fi
+mkdir none
+if bash "$here/release-checksums.sh" "$work/none" 2>/dev/null; then fail "an empty directory passed"; fi
+mkdir only-sum && cp sha256.sum only-sum/
+if bash "$here/release-checksums.sh" "$work/only-sum" 2>/dev/null; then fail "no *.sha256 passed"; fi
+mkdir only-sha && cp keenable-cli-x86_64-pc-windows-msvc.zip.sha256 only-sha/
+if bash "$here/release-checksums.sh" "$work/only-sha" 2>/dev/null; then fail "no sha256.sum passed"; fi
 echo "release-checksums: all tests passed"

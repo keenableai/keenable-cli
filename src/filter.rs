@@ -411,27 +411,46 @@ pub fn run_jq(
 /// then `error: jq: …` on stderr, and exits 1. A field no result has (a typo
 /// a script must not miss) prints `error: field "x" is not in any result`
 /// after the output, which is still printed since the call was made, and
-/// exits 2, as for any invalid argument.
+/// exits 2, as for any invalid argument. When both happen (often the typo
+/// is why the filter failed), both lines are printed, the jq error first,
+/// and the exit is 2: the typo is the cause to fix.
 pub fn print(data: &Value, shape: Shape, selection: &Selection) {
     let (selected, missing) = select_fields(data, shape, &selection.fields);
-    print_selected(&selected, selection);
-    if !missing.is_empty() {
-        for field in &missing {
-            ui::error_line(&format!("field \"{field}\" is not in any result"));
-        }
-        std::process::exit(2);
+    let jq_error = print_selected(&selected, selection);
+    if let Some(err) = &jq_error {
+        ui::error_line(&format!("jq: {err}"));
+    }
+    for field in &missing {
+        ui::error_line(&format!("field \"{field}\" is not in any result"));
+    }
+    if let Some(code) = exit_code(jq_error.is_some(), !missing.is_empty()) {
+        std::process::exit(code);
     }
 }
 
-fn print_selected(selected: &Value, selection: &Selection) {
+/// The exit code after printing: a missing field (2) wins over a jq runtime
+/// error (1), since the typo is usually why the filter failed.
+fn exit_code(jq_failed: bool, field_missing: bool) -> Option<i32> {
+    if field_missing {
+        Some(2)
+    } else if jq_failed {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// Write the selection to stdout; a jq runtime error is returned, after the
+/// lines produced before it.
+fn print_selected(selected: &Value, selection: &Selection) -> Option<String> {
     match &selection.jq {
-        None => print_machine(selected, Output::Json),
+        None => {
+            print_machine(selected, Output::Json);
+            None
+        }
         Some(jq) => {
             let terminal = std::io::stdout().is_terminal();
-            if let Err(err) = run_jq(jq, selected, terminal, ui::stdout_open) {
-                ui::error_line(&format!("jq: {err}"));
-                std::process::exit(1);
-            }
+            run_jq(jq, selected, terminal, ui::stdout_open).err()
         }
     }
 }
@@ -521,6 +540,14 @@ mod tests {
         assert_eq!(out["results"][0], json!({"score": 0.5}));
         assert_eq!(out["results"][1], json!({"published_at": null}));
         assert_eq!(missing, ["nope"]);
+    }
+
+    #[test]
+    fn a_missing_field_wins_over_a_jq_error() {
+        assert_eq!(exit_code(true, true), Some(2));
+        assert_eq!(exit_code(false, true), Some(2));
+        assert_eq!(exit_code(true, false), Some(1));
+        assert_eq!(exit_code(false, false), None);
     }
 
     #[test]

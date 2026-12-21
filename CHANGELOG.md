@@ -13,7 +13,9 @@ that heading into the version number.
 - **Breaking:** `--fields` with a name no result has (a typo such as `--fields titel`) now fails:
   the output is still printed, then `error: field "x" is not in any result` goes to stderr and
   the exit code is 2. Before, it was a `warning:` and exit 0, so a script with a typo silently
-  got empty objects. A list with no items (no results) is still exit 0.
+  got empty objects. A list with no items (no results) is still exit 0. The call has already
+  run (`monitors create` has created the monitor): don't rerun a command that changes something.
+  With `--jq` too, a filter error the typo causes prints both errors and exits 2.
 - `keenable search` and `keenable fetch`: a network error seen through the background daemon
   stops only that API base's daemon. Before, it stopped every daemon, including those for other
   `KEENABLE_API_URL` bases.

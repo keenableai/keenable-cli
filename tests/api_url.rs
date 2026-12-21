@@ -725,7 +725,33 @@ async fn a_network_failure_stops_only_its_own_bases_daemon() {
         }
     });
 
-    let base = format!("http://127.0.0.1:{}", closed_port().await);
+    // This base's daemon first serves a search from a live stub...
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let log = Log::default();
+    let seen_by_stub = log.clone();
+    let stub = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let seen = seen_by_stub.clone();
+            tokio::spawn(async move {
+                let _ = serve(stream, seen).await;
+            });
+        }
+    });
+    let out = keenable(&home, &base, &["search", "q"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(log.lock().unwrap().len(), 1);
+    let own = home.join(format!(".keenable/{}.sock", daemon_stem(&base)));
+    assert!(
+        own.exists(),
+        "the daemon for {base} must be running: {own:?}"
+    );
+
+    // ...then the API goes away (the stub closes each connection after one
+    // answer, so no pooled connection survives) and the next search fails
+    // through that daemon.
+    stub.abort();
+    let _ = stub.await;
     let out = keenable(&home, &base, &["search", "q"]).await;
     assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
     assert!(
@@ -735,7 +761,6 @@ async fn a_network_failure_stops_only_its_own_bases_daemon() {
     );
     assert!(other_sock.exists() && other_pid.exists());
     // This base's daemon was stopped and its files removed.
-    let own = home.join(format!(".keenable/{}.sock", daemon_stem(&base)));
     assert!(!own.exists(), "{own:?}");
     std::fs::remove_dir_all(&home).ok();
 }
