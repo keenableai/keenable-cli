@@ -25,13 +25,14 @@ def test_search_fields_keep_only_those_keys(kn):
     assert res.err == ""
 
 
-def test_search_fields_repeat_and_warn_on_an_unknown_field(kn):
+def test_search_fields_repeat_and_fail_on_an_unknown_field(kn):
+    # A field no result has is a typo: exit 2, after the output.
     res = kn("search", SEARCH_QUERY, "--max-results", "2",
              "--fields", "url", "--fields", "no_such_field")
-    assert res.code == 0, res.err
+    assert res.code == 2, res.err
     for r in results_of(res.json()):
         assert list(r) == ["url"], r
-    assert res.err == 'warning: field "no_such_field" is not in any result\n'
+    assert res.err == 'error: field "no_such_field" is not in any result\n'
 
 
 def test_search_jq_prints_urls_one_per_line(kn):

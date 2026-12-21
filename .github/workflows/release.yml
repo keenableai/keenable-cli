@@ -317,6 +317,11 @@ jobs:
         run: |
           # Remove the granular manifests
           rm -f artifacts/*-dist-manifest.json
+      # Hand-added (allow-dirty = ["ci"]), re-add after `dist generate`: dist
+      # ends each checksum file with a blank line, which BusyBox
+      # `sha256sum -c` (Alpine) rejects (CLI-28). Hashes are unchanged.
+      - name: One newline at the end of each checksum file
+        run: bash tools/release-checksums.sh artifacts
       - name: Create GitHub Release
         env:
           PRERELEASE_FLAG: "${{ fromJson(steps.host.outputs.manifest).announcement_is_prerelease && '--prerelease' || '' }}"

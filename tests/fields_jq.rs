@@ -172,17 +172,18 @@ async fn search_fields_keep_only_those_keys_in_each_result() {
         assert_eq!(keys(item), ["title", "url"]);
     }
 
-    // Repeatable, and a field no result has is a warning, not an error.
+    // Repeatable. A field no result has is an error (exit 2) after the
+    // output, so a typo in a script never passes.
     let out = keenable(
         &home,
         port,
         &["search", "q", "--fields", "url", "--fields", "nope"],
     )
     .await;
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     assert_eq!(
         text(&out.stderr),
-        "warning: field \"nope\" is not in any result\n"
+        "error: field \"nope\" is not in any result\n"
     );
     let data: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(data["results"][0], json!({"url": "https://a.example/"}));
@@ -276,6 +277,33 @@ async fn a_jq_runtime_error_exits_1_after_the_earlier_lines() {
     let stderr = text(&out.stderr);
     assert!(stderr.starts_with("error: jq: "), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn a_jq_error_caused_by_a_field_typo_reports_both_and_exits_2() {
+    let (port, _) = spawn_stub().await;
+    let home = temp_home("jqtypo");
+    let out = keenable(
+        &home,
+        port,
+        &[
+            "search",
+            "q",
+            "--fields",
+            "titel",
+            "--jq",
+            ".results[0].titel[]",
+        ],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(text(&out.stdout), "");
+    let stderr = text(&out.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
+    assert!(lines[0].starts_with("error: jq: "), "{stderr}");
+    assert_eq!(lines[1], "error: field \"titel\" is not in any result");
     std::fs::remove_dir_all(&home).ok();
 }
 

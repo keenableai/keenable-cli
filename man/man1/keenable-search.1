@@ -119,7 +119,8 @@ A query of "\-" reads the query from stdin: all of it, trimmed, its lines joined
 Output: YAML on stdout by default. \-\-json prints the same data as compact one\-line JSON.
 \-\-fields a,b keeps only those keys in each result; other top\-level keys stay. \-\-jq EXPR runs a
 jq filter over the JSON and prints each value on its own line, strings without quotes. Both imply
-\-\-json; a field no result has is a warning on stderr. Errors print the JSON error, unfiltered.
+\-\-json; a field no result has is an error (exit 2, after the output). Errors print the JSON
+error, unfiltered.
 \-p prints the results on stdout; the header, warnings, hints and errors go to stderr.
 
 Exit codes:
