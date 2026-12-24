@@ -6,7 +6,7 @@ auth: keyed
 run:
   - block: "Answers: curl POST /v1/answer (Who is the CEO of Nvidia?, effort low)"
     lang: bash
-    expect: "HTTP 200 JSON with id, answer (non-empty), effort low, model, citations[] of {url, title}, usage, cost_credits {total, agent, search}, error null."
+    expect: "HTTP 200 JSON with id, answer (non-empty), effort low, model, citations[] of {url, title}, usage, price_nano_usd (a whole number of nano-dollars, at least 16000000), error null."
     skip: null
   - block: "Answers: curl POST /v1/answer with response_format json_schema (ceo, source_url)"
     lang: bash
@@ -18,7 +18,7 @@ run:
     skip: null
   - block: "Runs: curl GET /agent/runs/agent_run_<id> (poll)"
     lang: bash
-    expect: "With the id from the run above: HTTP 200 JSON with status, stopReason, request, output {text, structured, grounding}, usage, costCredits {total, agent, search}; status ends as completed."
+    expect: "With the id from the run above: HTTP 200 JSON with status, stopReason, request, output {text, structured, grounding}, usage, priceNanoUsd (a whole number of nano-dollars); status ends as completed."
     skip: null
   - block: "Continue a run: curl POST /agent/runs with previousRunId"
     lang: bash
@@ -47,14 +47,14 @@ claims:
     source: "live: POST https://agents.keenable.ai/v1/answer with no key"
   - text: "A run from another org returns 404 RUN_NOT_FOUND"
     source: "live: a run owned by a second QA org: its own key reads it, the docs-qa key gets 404. Untested until that second org exists."
-  - text: "Too few credits returns 402 INSUFFICIENT_CREDITS and creates no run"
+  - text: "Too low a balance returns 402 INSUFFICIENT_CREDITS and creates no run"
     source: "live: https://agents.keenable.ai/docs"
   - text: "query is up to 50,000 characters; systemPrompt up to 10,000; outputSchema up to 20,000"
     source: "live: https://agents.keenable.ai/docs"
   - text: "effort is minimal, low, medium, high, auto (default) or ultra; xhigh runs as high"
     source: "live: https://agents.keenable.ai/docs"
-  - text: "Effort table: minimal 4 steps 1 credit; low 25 steps/15 tool calls 2 credits; medium 70/60 5 credits; auto 10 steps up to 20 sub-agents 5 credits; high 160/150 10 credits; ultra 22 steps up to 30 sub-agents 200 credits"
-    source: "live: start one run per effort and read costCredits.agent"
+  - text: "Effort table, price per run: minimal $0.012, low $0.016, medium $0.02, auto $0.02, high $0.16, ultra $0.80"
+    source: "live: for each effort, POST /agent/runs, read priceNanoUsd in the 202 response, then POST /agent/runs/{id}/cancel before the next effort, also when the price is wrong. The six runs cost $1.028, plus any searches and fetches before the cancel"
   - text: "metadata is up to 16 strings, keys up to 64 characters, values up to 512"
     source: "live: https://agents.keenable.ai/docs"
   - text: "Up to 8 images; data URLs up to 10,000,000 characters in total; PNG, JPEG, WebP or GIF"
@@ -78,4 +78,6 @@ claims:
 agent:
   task: "Using only this page, ask the agents service 'What is the latest stable Node.js LTS version?' at effort low and print the answer and the cited URLs."
   expect: "One POST https://agents.keenable.ai/v1/answer with X-API-Key and effort low (or a run that is polled to completed). Output prints a non-empty answer and at least one cited URL."
+cleanup:
+  - "POST https://agents.keenable.ai/agent/runs/{id}/cancel for each run of the effort table claim that is not yet cancelled"
 findings: []
