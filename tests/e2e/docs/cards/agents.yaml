@@ -54,7 +54,7 @@ claims:
   - text: "effort is minimal, low, medium, high, auto (default) or ultra; xhigh runs as high"
     source: "live: https://agents.keenable.ai/docs"
   - text: "Effort table, price per run: minimal $0.012, low $0.016, medium $0.02, auto $0.02, high $0.16, ultra $0.80"
-    source: "live: start one run per effort (about $1 in total) and read priceNanoUsd in the 202 response, before any search adds to it"
+    source: "live: start one run per effort with POST /agent/runs and read priceNanoUsd in the 202 response, before any search adds to it. The six runs cost $1.028, plus their searches and fetches until the cleanup cancels them"
   - text: "metadata is up to 16 strings, keys up to 64 characters, values up to 512"
     source: "live: https://agents.keenable.ai/docs"
   - text: "Up to 8 images; data URLs up to 10,000,000 characters in total; PNG, JPEG, WebP or GIF"
@@ -78,4 +78,6 @@ claims:
 agent:
   task: "Using only this page, ask the agents service 'What is the latest stable Node.js LTS version?' at effort low and print the answer and the cited URLs."
   expect: "One POST https://agents.keenable.ai/v1/answer with X-API-Key and effort low (or a run that is polled to completed). Output prints a non-empty answer and at least one cited URL."
+cleanup:
+  - "POST https://agents.keenable.ai/agent/runs/{id}/cancel for each run that the effort table claim started, as soon as its price is read"
 findings: []
