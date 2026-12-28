@@ -543,6 +543,38 @@ async fn a_key_given_as_an_argument_is_refused_and_never_sent() {
 }
 
 #[tokio::test]
+async fn a_key_given_as_an_argument_is_refused_before_any_other_check() {
+    // A bad API URL and a missing CA file each stop login with their own
+    // error; the refusal comes first, so its hint is never lost.
+    let home = Home::new("argv-key-first");
+    for (api_url, env) in [
+        ("http://example.com", &[][..]),
+        (
+            "http://127.0.0.1:9",
+            &[("SSL_CERT_FILE", "/nonexistent/ca.pem")][..],
+        ),
+    ] {
+        let out = keenable_with_env(
+            &home,
+            api_url,
+            &["login", "--api-key", "keen_argv"],
+            "",
+            env,
+        )
+        .await;
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        let said = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            said.contains("An API key given as an argument is not accepted"),
+            "{stderr}"
+        );
+        assert!(said.contains("keenable login --api-key -"), "{stderr}");
+        assert!(!stderr.contains("keen_argv"), "{stderr}");
+    }
+}
+
+#[tokio::test]
 async fn a_key_given_as_an_argument_never_replaces_the_saved_key() {
     let stub = Stub::start(vec![(USER, vec![(200, json!({"id": "u_1"}))])]).await;
     let home = Home::new("argv-key-keeps");

@@ -668,6 +668,22 @@ async fn poll_for_token(
     }
 }
 
+/// Refuse `login --api-key <KEY>`: exit 2 with the stdin hint. `main` calls
+/// this right after the arguments are parsed, before the API URL check, the
+/// update check and login's own checks, so nothing is sent and the hint is
+/// never lost behind another error. The key is never checked, saved or
+/// printed. `-` (stdin) and a blank value (the blank-key error) pass.
+pub fn refuse_key_in_argv(api_key: Option<&str>) {
+    let Some(key) = api_key else { return };
+    if key == "-" || key.trim().is_empty() {
+        return;
+    }
+    crate::ui::error(KEY_IN_ARGV);
+    crate::ui::hint(STDIN_KEY_HINT);
+    eprintln!();
+    std::process::exit(2);
+}
+
 pub async fn login(api_key: Option<&str>) {
     use crate::ui;
 
@@ -706,15 +722,8 @@ pub async fn login(api_key: Option<&str>) {
                 std::process::exit(1);
             }
         },
-        // A key as the value is refused before any request: it is never
-        // checked, saved or printed. A blank value falls through to the
-        // blank-key error below.
-        Some(key) if !key.trim().is_empty() => {
-            ui::error(KEY_IN_ARGV);
-            ui::hint(STDIN_KEY_HINT);
-            eprintln!();
-            std::process::exit(2);
-        }
+        // `main` has already refused a key given as the value
+        // (`refuse_key_in_argv`); a blank value gets the blank-key error below.
         Some(_) | None => None,
     };
     let api_key = from_stdin.as_deref().or(api_key);

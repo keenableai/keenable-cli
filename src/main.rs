@@ -877,6 +877,9 @@ async fn run(mut cli: Cli) {
     apply_live_alias(&mut cli.command);
     net::set_verbose(cli.verbose);
     check_fetch_urls(&cli.command);
+    if let Commands::Login { api_key, .. } = &cli.command {
+        commands::login::refuse_key_in_argv(api_key.as_deref());
+    }
     check_api_base(&cli.command, mode);
     // `-` as the query or among the URLs: read stdin now, after the flags
     // and the API URL are known to be valid and before any request.
