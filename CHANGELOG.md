@@ -10,11 +10,13 @@ that heading into the version number.
 
 ## Unreleased
 
-- `keenable login --api-key <KEY>` (the key as an argument) is deprecated and will stop working
-  in a later release. It still saves the key; its warning now says so. Give the key on stdin:
-  `printenv KEENABLE_API_KEY | keenable login --api-key -`. `--api-key -` and plain
-  `keenable login` are unchanged. `--api-key <KEY>` on `search`, `fetch`, `status`, `doctor` and
-  the other commands is not part of this change.
+- **Breaking:** `keenable login --api-key <KEY>` (the key as an argument) is refused: it prints
+  an error that names the stdin form, exits 2, sends nothing and saves nothing. A key given as
+  an argument is visible to other users of the machine while the command runs and stays in the
+  shell history. Give the key on stdin: `printenv KEENABLE_API_KEY | keenable login --api-key -`
+  (at a terminal, `keenable login --api-key -` asks for it without showing it). `--api-key -`
+  and plain `keenable login` are unchanged, and so is `--api-key <KEY>` on `search`, `fetch`,
+  `status`, `doctor` and the other commands. A blank value (`--api-key ""`) is still exit 1.
 
 ## 0.14.1 - 2026-12-21
 

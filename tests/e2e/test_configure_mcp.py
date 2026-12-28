@@ -498,7 +498,7 @@ def test_configure_embeds_stored_api_key(mcp):
     """
     home = Path(mcp.home)
     (home / ".cursor").mkdir()
-    assert mcp("login", "--api-key", API_KEY, key=False).code == 0
+    assert mcp("login", "--api-key", "-", key=False, input=API_KEY + "\n").code == 0
 
     res = mcp("configure-mcp", "--cursor", "--yes", key=False)
     assert res.code == 0, res.err
@@ -545,7 +545,7 @@ def test_configure_verify_alone_configures_nothing(mcp):
 def test_configure_verify_uses_the_stored_key(mcp):
     home = Path(mcp.home)
     (home / ".cursor").mkdir()
-    assert mcp("login", "--api-key", API_KEY, key=False).code == 0
+    assert mcp("login", "--api-key", "-", key=False, input=API_KEY + "\n").code == 0
 
     res = mcp("configure-mcp", "--cursor", "--yes", "--verify", key=False)
     assert res.code == 0, res.err

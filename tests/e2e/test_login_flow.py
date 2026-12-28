@@ -34,7 +34,7 @@ def _kill_daemon(home: str):
 @pytest.fixture
 def logged_in(short_home):
     kn = Runner(short_home)
-    res = kn("login", "--api-key", API_KEY, key=False)
+    res = kn("login", "--api-key", "-", key=False, input=API_KEY + "\n")
     assert res.code == 0, res.err
     assert "API key saved" in res.err
     yield kn
@@ -86,7 +86,7 @@ def test_invalid_login_key_rejected_at_login(tmp_path):
     """Since 0.1.19, login --api-key validates the key up front and refuses
     to save one the server rejects."""
     kn = Runner(str(tmp_path))
-    res = kn("login", "--api-key", "keen_bad_key", key=False)
+    res = kn("login", "--api-key", "-", key=False, input="keen_bad_key\n")
     assert res.code == 1
     assert "invalid" in res.err.lower()
     cfg = Path(kn.home) / ".keenable" / "config.json"

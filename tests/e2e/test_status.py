@@ -64,7 +64,7 @@ def test_status_human_with_a_key(home):
 
 
 def test_status_after_login_reads_the_saved_key(home):
-    res = home("login", "--api-key", API_KEY, key=False)
+    res = home("login", "--api-key", "-", key=False, input=API_KEY + "\n")
     assert res.code == 0, res.err
     res = home("status", "--json", key=False)
     assert res.code == 0, res.out + res.err

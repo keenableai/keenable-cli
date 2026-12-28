@@ -98,7 +98,7 @@ def test_doctor_with_a_key(mcp):
 
 
 def test_doctor_reads_the_saved_key(mcp):
-    assert mcp("login", "--api-key", API_KEY, key=False).code == 0
+    assert mcp("login", "--api-key", "-", key=False, input=API_KEY + "\n").code == 0
     res = mcp("doctor", "--json", key=False)
     assert res.code == 0, res.out + res.err
     key = check(res.json(), "api_key")

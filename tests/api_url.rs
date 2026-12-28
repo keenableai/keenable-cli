@@ -209,7 +209,7 @@ async fn invalid_value_exits_with_message_and_hint() {
 
     // Management commands: the same message and fix on stderr.
     for args in [
-        &["login", "--api-key", "keen_test"][..],
+        &["login", "--api-key", "-"][..],
         &["configure-mcp"][..],
         &["fetch", "https://example.org", "-p"][..],
     ] {
@@ -309,7 +309,7 @@ async fn key_saved_under_an_override_is_sent_only_there() {
 
     // A production key saved earlier must survive logging in elsewhere.
     write_config(&home, r#"{"api_key":"keen_prod"}"#);
-    let out = keenable(&home, &base, &["login", "--api-key", "keen_local"]).await;
+    let out = keenable_with_input(&home, &base, &["login", "--api-key", "-"], "keen_local\n").await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     let config: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(home.join(".keenable/config.json")).unwrap())
@@ -395,7 +395,13 @@ async fn concurrent_logins_for_different_bases_keep_every_key() {
         let base = base.clone();
         async move {
             let key = format!("keen_{i}");
-            keenable(&home, &base, &["login", "--api-key", &key]).await
+            keenable_with_input(
+                &home,
+                &base,
+                &["login", "--api-key", "-"],
+                &format!("{key}\n"),
+            )
+            .await
         }
     });
     for out in futures_join_all(logins).await {
@@ -432,7 +438,7 @@ async fn unparseable_config_is_never_overwritten() {
     let base = format!("http://127.0.0.1:{port}");
 
     for args in [
-        &["login", "--api-key", "keen_new"][..],
+        &["login", "--api-key", "-"][..],
         &["config", "set", "default_search_mode", "pro"][..],
         &["logout"][..],
     ] {
