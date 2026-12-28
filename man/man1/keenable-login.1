@@ -73,8 +73,8 @@ Examples:
   printenv KEENABLE_API_KEY | keenable login \-\-api\-key \-
                                              Save a key from stdin (stays out of
                                              the process list and shell history)
-  keenable login \-\-api\-key "$KEY"            Save API key directly (visible to other
-                                             processes; an empty key is refused, exit 1)
+  keenable login \-\-api\-key "$KEY"            Deprecated: a key as an argument is visible
+                                             to other processes; use the stdin form
   keenable login \-v                          Show proxy, trusted CAs and full errors
 
 Behind a corporate proxy: set HTTPS_PROXY, and SSL_CERT_FILE to your company\*(Aqs CA bundle

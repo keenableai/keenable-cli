@@ -704,7 +704,7 @@ pub async fn login(api_key: Option<&str>) {
         },
         Some(_) => {
             ui::warning(
-                "The API key is on the command line, where other users of this machine can read it, and in your shell history. Next time pipe it in: printenv KEENABLE_API_KEY | keenable login --api-key -",
+                "The API key is on the command line, where other users of this machine can read it, and in your shell history. A key given as an argument is deprecated and will stop working in a later release. Pipe it in: printenv KEENABLE_API_KEY | keenable login --api-key -",
             );
             None
         }

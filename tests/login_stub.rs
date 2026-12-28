@@ -529,6 +529,12 @@ async fn a_key_given_as_an_argument_is_saved_with_a_warning() {
         said.contains("The API key is on the command line"),
         "{stderr}"
     );
+    // The argument form is on its way out: the warning says so and names the stdin form.
+    assert!(
+        said.contains("deprecated and will stop working in a later release"),
+        "{stderr}"
+    );
+    assert!(said.contains("keenable login --api-key -"), "{stderr}");
     assert!(!stderr.contains("keen_argv"), "{stderr}");
 }
 

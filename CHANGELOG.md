@@ -10,6 +10,12 @@ that heading into the version number.
 
 ## Unreleased
 
+- `keenable login --api-key <KEY>` (the key as an argument) is deprecated and will stop working
+  in a later release. It still saves the key; its warning now says so. Give the key on stdin:
+  `printenv KEENABLE_API_KEY | keenable login --api-key -`. `--api-key -` and plain
+  `keenable login` are unchanged. `--api-key <KEY>` on `search`, `fetch`, `status`, `doctor` and
+  the other commands is not part of this change.
+
 ## 0.14.1 - 2026-12-21
 
 - **Breaking:** `--fields` with a name no result has (a typo such as `--fields titel`) now fails:
