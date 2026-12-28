@@ -465,7 +465,13 @@ async fn a_code_response_without_a_user_code_fails() {
 async fn an_invalid_key_is_not_saved() {
     let stub = Stub::start(vec![(USER, vec![(401, json!({"error": "Unauthorized"}))])]).await;
     let home = Home::new("invalid");
-    let out = keenable(&home, &stub.base, &["login", "--api-key", "keen_bad"], "").await;
+    let out = keenable(
+        &home,
+        &stub.base,
+        &["login", "--api-key", "-"],
+        "keen_bad\n",
+    )
+    .await;
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
@@ -487,7 +493,7 @@ async fn a_key_is_saved_when_the_server_is_unreachable() {
         }
     });
     let home = Home::new("unreachable");
-    let out = keenable(&home, &base, &["login", "--api-key", "keen_maybe"], "").await;
+    let out = keenable(&home, &base, &["login", "--api-key", "-"], "keen_maybe\n").await;
     let stderr = text(&out.stderr);
     assert!(out.status.success(), "{stderr}");
     assert!(
@@ -516,20 +522,73 @@ async fn a_key_piped_on_stdin_is_saved() {
 }
 
 #[tokio::test]
-async fn a_key_given_as_an_argument_is_saved_with_a_warning() {
+async fn a_key_given_as_an_argument_is_refused_and_never_sent() {
+    // The stub would accept the key: the refusal must come before any request.
     let stub = Stub::start(vec![(USER, vec![(200, json!({"id": "u_1"}))])]).await;
     let home = Home::new("argv-key");
     let out = keenable(&home, &stub.base, &["login", "--api-key", "keen_argv"], "").await;
     let stderr = text(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
-    assert_eq!(home.saved_key(&stub.base).as_deref(), Some("keen_argv"));
-    // Other users of the machine can read arguments; the warning names no key.
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert_eq!(home.saved_key(&stub.base), None);
+    assert!(stub.seen(USER).is_empty(), "the key was sent to the API");
+    // Other users of the machine can read arguments; the error names the
+    // stdin form and never the key.
     let said = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        said.contains("The API key is on the command line"),
+        said.contains("An API key given as an argument is not accepted"),
         "{stderr}"
     );
+    assert!(said.contains("keenable login --api-key -"), "{stderr}");
     assert!(!stderr.contains("keen_argv"), "{stderr}");
+}
+
+#[tokio::test]
+async fn a_key_given_as_an_argument_is_refused_before_any_other_check() {
+    // A bad API URL and a missing CA file each stop login with their own
+    // error; the refusal comes first, so its hint is never lost.
+    let home = Home::new("argv-key-first");
+    for (api_url, env) in [
+        ("http://example.com", &[][..]),
+        (
+            "http://127.0.0.1:9",
+            &[("SSL_CERT_FILE", "/nonexistent/ca.pem")][..],
+        ),
+    ] {
+        let out = keenable_with_env(
+            &home,
+            api_url,
+            &["login", "--api-key", "keen_argv"],
+            "",
+            env,
+        )
+        .await;
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        let said = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            said.contains("An API key given as an argument is not accepted"),
+            "{stderr}"
+        );
+        assert!(said.contains("keenable login --api-key -"), "{stderr}");
+        assert!(!stderr.contains("keen_argv"), "{stderr}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_given_as_an_argument_never_replaces_the_saved_key() {
+    let stub = Stub::start(vec![(USER, vec![(200, json!({"id": "u_1"}))])]).await;
+    let home = Home::new("argv-key-keeps");
+    let saved = keenable(
+        &home,
+        &stub.base,
+        &["login", "--api-key", "-"],
+        "keen_first\n",
+    )
+    .await;
+    assert!(saved.status.success(), "{}", text(&saved.stderr));
+    let out = keenable(&home, &stub.base, &["login", "--api-key", "keen_argv"], "").await;
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert_eq!(home.saved_key(&stub.base).as_deref(), Some("keen_first"));
 }
 
 #[tokio::test]
@@ -687,8 +746,8 @@ async fn keenable_non_interactive_leaves_login_api_key_alone() {
     let out = keenable_with_env(
         &home,
         &stub.base,
-        &["login", "--api-key", "keen_test"],
-        "",
+        &["login", "--api-key", "-"],
+        "keen_test\n",
         &[("KEENABLE_NON_INTERACTIVE", "1")],
     )
     .await;

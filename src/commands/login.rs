@@ -83,15 +83,19 @@ fn read_key(input: impl std::io::BufRead) -> Result<String, &'static str> {
 }
 
 const BLANK_KEY: &str = "The API key is empty — nothing saved";
-const BLANK_KEY_HINT: &str =
-    "Pass the key itself, or pipe it in: printenv KEENABLE_API_KEY | keenable login --api-key -";
+/// The one way to hand `login` a key: on stdin, out of the process list.
+const STDIN_KEY_HINT: &str =
+    "Pipe the key in: printenv KEENABLE_API_KEY | keenable login --api-key -";
+/// A key as the value of `--api-key` is refused: arguments are in the process
+/// list, which every user of the machine can read, and in the shell history.
+const KEY_IN_ARGV: &str = "An API key given as an argument is not accepted — nothing saved. Other users of this machine can read arguments, and they stay in your shell history";
 
 /// Save the key, or stop: a blank key is refused by `config::set_api_key`
 /// whatever path it came from.
 fn save_key(key: &str) {
     if !config::set_api_key(key) {
         crate::ui::error(BLANK_KEY);
-        crate::ui::hint(BLANK_KEY_HINT);
+        crate::ui::hint(STDIN_KEY_HINT);
         eprintln!();
         std::process::exit(1);
     }
@@ -664,6 +668,22 @@ async fn poll_for_token(
     }
 }
 
+/// Refuse `login --api-key <KEY>`: exit 2 with the stdin hint. `main` calls
+/// this right after the arguments are parsed, before the API URL check, the
+/// update check and login's own checks, so nothing is sent and the hint is
+/// never lost behind another error. The key is never checked, saved or
+/// printed. `-` (stdin) and a blank value (the blank-key error) pass.
+pub fn refuse_key_in_argv(api_key: Option<&str>) {
+    let Some(key) = api_key else { return };
+    if key == "-" || key.trim().is_empty() {
+        return;
+    }
+    crate::ui::error(KEY_IN_ARGV);
+    crate::ui::hint(STDIN_KEY_HINT);
+    eprintln!();
+    std::process::exit(2);
+}
+
 pub async fn login(api_key: Option<&str>) {
     use crate::ui;
 
@@ -697,18 +717,14 @@ pub async fn login(api_key: Option<&str>) {
             Ok(key) => Some(key),
             Err(why) => {
                 ui::error(why);
-                ui::hint("Pipe the key in: printenv KEENABLE_API_KEY | keenable login --api-key -");
+                ui::hint(STDIN_KEY_HINT);
                 eprintln!();
                 std::process::exit(1);
             }
         },
-        Some(_) => {
-            ui::warning(
-                "The API key is on the command line, where other users of this machine can read it, and in your shell history. Next time pipe it in: printenv KEENABLE_API_KEY | keenable login --api-key -",
-            );
-            None
-        }
-        None => None,
+        // `main` has already refused a key given as the value
+        // (`refuse_key_in_argv`); a blank value gets the blank-key error below.
+        Some(_) | None => None,
     };
     let api_key = from_stdin.as_deref().or(api_key);
 
@@ -718,7 +734,7 @@ pub async fn login(api_key: Option<&str>) {
         // sent, and the stored key and the daemon are left alone.
         if key.trim().is_empty() {
             ui::error(BLANK_KEY);
-            ui::hint(BLANK_KEY_HINT);
+            ui::hint(STDIN_KEY_HINT);
             eprintln!();
             std::process::exit(1);
         }

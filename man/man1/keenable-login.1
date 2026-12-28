@@ -10,7 +10,7 @@ Authenticate with Keenable and provision an API key
 .SH OPTIONS
 .TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
-API key to save directly (skips browser login); `\-` reads it from stdin
+`\-` reads the API key from stdin and saves it (skips browser login). A key given as the value is refused (exit 2): other processes can read arguments
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
@@ -73,8 +73,6 @@ Examples:
   printenv KEENABLE_API_KEY | keenable login \-\-api\-key \-
                                              Save a key from stdin (stays out of
                                              the process list and shell history)
-  keenable login \-\-api\-key "$KEY"            Save API key directly (visible to other
-                                             processes; an empty key is refused, exit 1)
   keenable login \-v                          Show proxy, trusted CAs and full errors
 
 Behind a corporate proxy: set HTTPS_PROXY, and SSL_CERT_FILE to your company\*(Aqs CA bundle
