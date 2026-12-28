@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.15.0 - 2026-12-28
+
 - **Breaking:** `keenable login --api-key <KEY>` (the key as an argument) is refused: it prints
   an error that names the stdin form, exits 2, sends nothing and saves nothing. A key given as
   an argument is visible to other users of the machine while the command runs and stays in the
