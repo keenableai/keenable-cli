@@ -84,7 +84,7 @@ fn read_key(input: impl std::io::BufRead) -> Result<String, &'static str> {
 
 const BLANK_KEY: &str = "The API key is empty — nothing saved";
 const BLANK_KEY_HINT: &str =
-    "Pass the key itself, or pipe it in: printenv KEENABLE_API_KEY | keenable login --api-key -";
+    "Pipe the key in: printenv KEENABLE_API_KEY | keenable login --api-key -";
 
 /// Save the key, or stop: a blank key is refused by `config::set_api_key`
 /// whatever path it came from.
