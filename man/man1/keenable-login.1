@@ -4,12 +4,12 @@
 .SH NAME
 keenable\-login \- Authenticate with Keenable and provision an API key
 .SH SYNOPSIS
-\fBkeenable login\fR [\fB\-\-api\-key\fR <\fIAPI_KEY\fR>] [\fB\-\-non\-interactive\fR] [\fB\-\-complete\fR [<\fIDEVICE_CODE\fR>]] [\fB\-\-attempt\fR <\fIID\fR>] [\fB\-\-interval\fR <\fISECS\fR>] [\fB\-\-expires\-at\fR <\fIUNIX_TIME\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
+\fBkeenable login\fR [\fB\-\-api\-key\fR <\fI\-\fR>] [\fB\-\-non\-interactive\fR] [\fB\-\-complete\fR [<\fIDEVICE_CODE\fR>]] [\fB\-\-attempt\fR <\fIID\fR>] [\fB\-\-interval\fR <\fISECS\fR>] [\fB\-\-expires\-at\fR <\fIUNIX_TIME\fR>] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR]
 .SH DESCRIPTION
 Authenticate with Keenable and provision an API key
 .SH OPTIONS
 .TP
-\fB\-\-api\-key\fR \fI<API_KEY>\fR
+\fB\-\-api\-key\fR \fI<\->\fR
 `\-` reads the API key from stdin and saves it (skips browser login). A key given as the value is refused (exit 2): other processes can read arguments
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
@@ -37,7 +37,8 @@ Print help
 Agent\-friendly device flow: shows a code for the user to approve.
 Works on local machines, remote servers, and agent environments.
 
-With \-\-api\-key, saves the key directly (useful for CI and servers).
+With \-\-api\-key \-, saves a key read from stdin (CI, servers):
+  printenv KEENABLE_API_KEY | keenable login \-\-api\-key \-
 
 Agents that can\*(Aqt wait on one command can log in in two steps:
   1. keenable login \-\-non\-interactive prints one line of JSON and exits:

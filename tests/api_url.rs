@@ -507,7 +507,7 @@ async fn keyless_fetch_is_one_post_and_refuses_what_needs_a_key() {
         &["fetch", "https://example.org", "--images", "0"][..],
     ] {
         let out = keenable(&home, &base, args).await;
-        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert_eq!(out.status.code(), Some(3), "{args:?}");
         let stdout = text(&out.stdout);
         assert!(stdout.contains("error: API key required"), "{stdout}");
         assert!(stdout.contains("--api-key"), "{stdout}");
@@ -1141,7 +1141,7 @@ async fn keyless_fetch_dash_takes_one_url() {
         "https://a.example\nhttps://b.example\n",
     )
     .await;
-    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
     assert!(text(&out.stdout).contains("error: API key required"));
 
     let seen = log.lock().unwrap().clone();
