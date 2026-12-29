@@ -57,7 +57,9 @@ jobs:
         # overwrite an existing binary — skip when it's already present.
         run: command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit --locked
       - name: audit
-        run: cargo audit
+        run: |
+          cargo audit
+          npm audit --prefix tools/npm-package --package-lock-only
       - name: shells for the installer line test
         run: sudo apt-get update -q && sudo apt-get install -yq fish zsh
       - name: release script tests

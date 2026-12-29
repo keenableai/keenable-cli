@@ -8,17 +8,16 @@
 //   - breaks on Windows when the temp or install path has a space or npm runs
 //     from PowerShell 7, and calls an install without a binary a success.
 // dist also locks the libraries that download the binary (npm-shrinkwrap.json)
-// to versions with known vulnerabilities. This puts in the versions of
-// tools/npm-package/package-lock.json: to update them, run
-// `npm update --package-lock-only` there. npm 12 ignores a shrinkwrap in a
-// package and installs the newest versions that fit package.json.
+// to versions with known vulnerabilities, and npm 12 ignores that lock. This
+// ships the versions of tools/npm-package/package-lock.json inside the package
+// instead. To update them, run `npm update --package-lock-only` there.
 //
 // release.yml's build-global-artifacts job runs this (tools/release-npm-patch.sh). Every edit must
 // match dist's text exactly once, so a dist upgrade that changes it fails here
 // and in tools/test-patch-npm-package.mjs (CI) instead of losing a fix.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,15 +102,10 @@ export function patch(source) {
 
 const readJson = (...path) => JSON.parse(readFileSync(join(...path), "utf8"));
 
-// dist's shrinkwrap with its own entry kept and every library from our lockfile.
-export function lockDependencies(shrinkwrap, lockfile, manifest) {
-  const { "": own, ...libraries } = lockfile.packages;
-  const root = shrinkwrap.packages[""];
-  for (const { dependencies } of [manifest, root]) {
-    assert.deepEqual(own.dependencies, dependencies, "dist's npm dependencies have changed: update tools/npm-package");
-  }
-  assert.equal(lockfile.lockfileVersion, shrinkwrap.lockfileVersion);
-  return { ...shrinkwrap, packages: { "": root, ...libraries } };
+// dist's package.json, with every library it needs marked as shipped inside.
+export function bundleDependencies(manifest, ours) {
+  assert.deepEqual(ours.dependencies, manifest.dependencies, "dist's npm dependencies have changed: update tools/npm-package");
+  return { ...manifest, bundleDependencies: Object.keys(manifest.dependencies) };
 }
 
 // tar runs inside the archive's folder: GNU tar on Windows reads `C:` as a host.
@@ -125,10 +119,21 @@ export function patchPackage(input, output) {
     tar(work, "-xzf", "in.tar.gz");
     const launcher = join(work, "package", "binary-install.js");
     writeFileSync(launcher, patch(readFileSync(launcher, "utf8")));
-    const shrinkwrap = join(work, "package", "npm-shrinkwrap.json");
-    const lockfile = readJson(dirname(fileURLToPath(import.meta.url)), "npm-package", "package-lock.json");
-    const manifest = readJson(work, "package", "package.json");
-    writeFileSync(shrinkwrap, JSON.stringify(lockDependencies(readJson(shrinkwrap), lockfile, manifest), null, 2) + "\n");
+    const manifest = join(work, "package", "package.json");
+    const ours = join(dirname(fileURLToPath(import.meta.url)), "npm-package");
+    writeFileSync(manifest, JSON.stringify(bundleDependencies(readJson(manifest), readJson(ours, "package.json")), null, 2) + "\n");
+    rmSync(join(work, "package", "npm-shrinkwrap.json"));
+    const libraries = join(work, "libraries");
+    mkdirSync(libraries);
+    for (const file of ["package.json", "package-lock.json"]) copyFileSync(join(ours, file), join(libraries, file));
+    // npm drops symlinks from a package, so no node_modules/.bin.
+    execFileSync("npm", ["ci", "--ignore-scripts", "--no-bin-links", "--no-audit", "--no-fund", "--loglevel=error"], {
+      cwd: libraries,
+      shell: process.platform === "win32",
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    rmSync(join(libraries, "node_modules", ".package-lock.json"));
+    renameSync(join(libraries, "node_modules"), join(work, "package", "node_modules"));
     tar(work, "-czf", "out.tar.gz", "package");
     writeFileSync(output, readFileSync(join(work, "out.tar.gz")));
   } finally {
