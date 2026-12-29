@@ -871,7 +871,7 @@ fn main() {
         .enable_all()
         .build()
         .expect("failed to start the async runtime")
-        .block_on(run(cli));
+        .block_on(run(cli, argv));
 }
 
 /// Every value given to `--api-key` in `argv` (without the program name):
@@ -896,16 +896,13 @@ fn api_key_values(argv: &[String]) -> Vec<&str> {
     values
 }
 
-async fn run(mut cli: Cli) {
+/// `argv` is the command line without the program name, read once in `main`.
+async fn run(mut cli: Cli, argv: Vec<String>) {
     apply_non_interactive_env(&mut cli.command);
     // Worked out once; exits 2 on `-p` with `--json`, `--fields` or `--jq`.
     let mode = tool_output(&cli.command);
     // `--jq` already compiled while the flags were parsed (a bad filter is
     // exit 2 before this line), so no request is sent for a typo.
-    let argv: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
     filter::install(tool_selection(&cli.command, &argv));
     apply_live_alias(&mut cli.command);
     net::set_verbose(cli.verbose);
@@ -1703,7 +1700,13 @@ mod tests {
     fn every_api_key_flag_is_spelled_so_the_argv_check_sees_it() {
         fn walk(cmd: &clap::Command, path: String, found: &mut Vec<String>) {
             for arg in cmd.get_arguments() {
-                if arg.get_id() == "api_key" {
+                // By the public name, whatever the field is called: the
+                // primary long name or any long alias.
+                let named = arg.get_long() == Some("api-key")
+                    || arg
+                        .get_all_aliases()
+                        .is_some_and(|aliases| aliases.contains(&"api-key"));
+                if named {
                     assert_eq!(arg.get_long(), Some("api-key"), "{path}");
                     assert!(arg.get_short().is_none(), "{path}");
                     assert!(arg.get_all_aliases().is_none(), "{path}");

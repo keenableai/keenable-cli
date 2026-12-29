@@ -140,8 +140,11 @@ fn command(home: &Path, api_url: &str, args: &[&str]) -> tokio::process::Command
     cmd.args(args)
         .env("KEENABLE_HOME", home)
         .env("KEENABLE_API_URL", api_url)
-        .env("KEENABLE_APP_TITLE", "keenable-cli-test");
+        .env("KEENABLE_APP_TITLE", "keenable-cli-test")
+        // Plain text, so lines compare as printed (no ANSI styling).
+        .env("NO_COLOR", "1");
     for var in [
+        "CLICOLOR_FORCE",
         "KEENABLE_CLIENT_MODEL",
         "KEENABLE_API_KEY",
         "KEENABLE_YES",
