@@ -453,7 +453,7 @@ fn mcp_clients_check(clients: Vec<ClientReport>) -> Check {
     // server's Cursor entry) or another search MCP alone.
     let needs_work: Vec<&ClientReport> = clients
         .iter()
-        .filter(|c| !c.configured || c.needs_configure || c.unreadable.is_some())
+        .filter(|c| (!c.configured && !c.relocated) || c.needs_configure || c.unreadable.is_some())
         .collect();
     // Each command keeps the client's recorded --keep-builtin-tools, and
     // --all is offered only when no detected client keeps its tools (it

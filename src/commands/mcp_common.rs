@@ -326,6 +326,7 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
 
     if selected_flags.is_empty() {
         show_configure_status(&detected, &not_detected, api_key.as_deref());
+        warn_relocated(&not_detected, &[]);
         if verify {
             eprintln!();
             // Nothing was rewritten: verify with the keys the configured
@@ -343,29 +344,23 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
     } else {
         let is_all = selected_flags.contains(&"all".to_string());
 
-        let targets: Vec<&IDEDef> = if is_all {
-            detected.clone()
-        } else {
-            detected
-                .iter()
-                .filter(|ide| selected_flags.contains(&ide.flag.to_string()))
-                .copied()
-                .collect()
-        };
-
-        if is_all && selected_flags.len() > 1 {
-            ui::warning("--all selects every detected client; individual client flags are ignored");
-        }
-        if !is_all {
-            warn_unmatched_flags(&selected_flags, &all, &detected);
+        // --all: the detected clients. Named by the user: configured even
+        // when not detected, since the app may be somewhere we don't look.
+        let targets: Vec<&IDEDef> = all
+            .iter()
+            .filter(|ide| {
+                selected_flags.iter().any(|f| f == ide.flag)
+                    || (is_all && detected.iter().any(|d| d.flag == ide.flag))
+            })
+            .collect();
+        warn_undetected(&selected_flags, &detected, &targets);
+        if is_all {
+            warn_relocated(&not_detected, &targets);
         }
 
         if targets.is_empty() {
             ui::error("No matching clients found to configure");
-            ui::hint(&format!(
-                "Run `keenable {}` to see available clients",
-                CONFIGURE_CMD
-            ));
+            ui::hint(NAME_A_CLIENT_HINT);
             eprintln!();
             std::process::exit(1);
         }
@@ -386,10 +381,18 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
         }
 
         let mut all_ok = true;
+        let mut configured: Vec<(&IDEDef, bool)> = Vec::new();
         for ide in &targets {
             ui::label(ide.name);
-            all_ok &= configure_ide(ide, api_key.as_deref(), &plan);
+            let ok = configure_ide(ide, api_key.as_deref(), &plan);
+            all_ok &= ok;
+            configured.push((ide, ok));
             show_recommendations(ide);
+        }
+        if !keep_builtin {
+            for (ide, ok) in configured {
+                print_builtin_tools_off(ide, ok);
+            }
         }
 
         eprintln!();
@@ -406,6 +409,78 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
     }
 
     eprintln!();
+}
+
+/// What to do when no client is detected.
+const NAME_A_CLIENT_HINT: &str = "If a client is installed but wasn't found, name it: for example \
+     `keenable configure-mcp --cursor`. `keenable configure-mcp --help` lists the clients";
+
+/// The built-in tools configure turns off for `ide`.
+fn standard_tools(ide: &IDEDef) -> &'static [&'static str] {
+    if ide.flag == "opencode" {
+        OPENCODE_STANDARD_TOOLS
+    } else {
+        CLAUDE_CODE_STANDARD_TOOLS
+    }
+}
+
+/// The standard tools of `ide` that its config denies now.
+fn standard_tools_off(ide: &IDEDef) -> Vec<&'static str> {
+    if ide.flag == "opencode" {
+        let config = read_config_lenient(&ide.config_path);
+        let denied =
+            |tool: &str| config.pointer(&format!("/permission/{tool}")) == Some(&json!("deny"));
+        return standard_tools(ide)
+            .iter()
+            .copied()
+            .filter(|t| denied(t))
+            .collect();
+    }
+    let settings = claude_code_settings_path()
+        .map(|p| read_config_lenient(&p))
+        .unwrap_or_default();
+    let denied = permission_list(&settings, "deny");
+    standard_tools(ide)
+        .iter()
+        .copied()
+        .filter(|t| denied.iter().any(|d| d == t))
+        .collect()
+}
+
+/// Said after configuring, so nobody finds the tools missing later. Read
+/// from the config, not from `ok`: the tools can be off although adding
+/// Keenable failed (Claude Code keeps them in two files).
+fn print_builtin_tools_off(ide: &IDEDef, ok: bool) {
+    // A client that reads another config: these denies are not its state.
+    if !ide.has_standard_tools || relocated_by(ide.flag).is_some() {
+        return;
+    }
+    let off = standard_tools_off(ide);
+    if off.is_empty() {
+        return;
+    }
+    let state = format!(
+        "{}'s built-in {} {} off",
+        ide.name,
+        off.join(" and "),
+        if off.len() == 1 { "is" } else { "are" },
+    );
+    let reset = format!("keenable {RESET_CMD} --{}", ide.flag);
+    eprintln!();
+    // The commands are never wrapped: a flag on the next line is lost when
+    // copied. `--keep-builtin-tools` alone turns nothing on: reset comes first.
+    if ok {
+        ui::info(&format!(
+            "{state}, so it searches with Keenable. To have both, undo what configure-mcp turned off (denies you added yourself stay), then add Keenable again:"
+        ));
+        ui::command_hint(&reset);
+        ui::command_hint(&configure_command(ide.flag, true));
+    } else {
+        ui::warning(&format!(
+            "{state}, although its setup did not finish. To turn on what configure-mcp turned off:"
+        ));
+        ui::command_hint(&reset);
+    }
 }
 
 // ── --verify ────────────────────────────────────────────────────────
@@ -675,23 +750,32 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
     // Step 3: Disable standard tools where the client has them, unless the
     // user chose to keep them.
     if ide.has_standard_tools {
+        // A fresh setup that leaves the denies as they are: record that
+        // configure owns none, so reset leaves the user's own. An existing
+        // entry (under any name) without a record is an older setup whose
+        // denies configure made: leave it unrecorded, so reset removes them
+        // as before. Denies this run adds are recorded once written; until
+        // then reset must be able to remove them too.
+        let leaves_denies = plan.keep_builtin
+            || relocated_by(ide.flag).is_some()
+            || standard_tools_off(ide).len() == standard_tools(ide).len();
+        if existing.is_none() && duplicate_entries.is_empty() && leaves_denies {
+            if ide.flag == "claude-code" && config::get_managed_deny_tools().is_none() {
+                config::add_managed_deny_tools(&[]);
+            }
+            if ide.flag == "opencode" && config::get_opencode_deny_managed().is_none() {
+                config::set_opencode_deny_managed(false);
+            }
+        }
         if plan.keep_builtin {
             ui::sub_done(&format!(
                 "Built-in search tools left as they are ({})",
                 "--keep-builtin-tools"
             ));
-            // A fresh setup: record that configure owns no deny, so reset
-            // leaves the user's own. An existing entry without a record is
-            // an older setup whose denies configure made: leave it
-            // unrecorded, so reset removes them as before.
-            if existing.is_none() {
-                if ide.flag == "claude-code" && config::get_managed_deny_tools().is_none() {
-                    config::add_managed_deny_tools(&[]);
-                }
-                if ide.flag == "opencode" && config::get_opencode_deny_managed().is_none() {
-                    config::set_opencode_deny_managed(false);
-                }
-            }
+        } else if let Some(var) = relocated_by(ide.flag) {
+            ui::sub_done(&format!(
+                "Built-in search tools left as they are ({var} is set)"
+            ));
         } else if ide.flag == "opencode" {
             opencode_deny_added = disable_opencode_standard_tools(&mut config, &mut config_changed);
         } else if !plan.changes_claude_code_permissions {
@@ -775,7 +859,9 @@ impl ConfigurePlan {
         let claude = targets
             .iter()
             .find(|i| i.flag == "claude-code")
-            .filter(|_| !keep_builtin);
+            // With CLAUDE_CONFIG_DIR set, Claude Code may read our denies but
+            // not our entry: it would have no search at all.
+            .filter(|ide| !keep_builtin && relocated_by(ide.flag).is_none());
         let (projects, changes_claude_code_permissions) = match claude {
             Some(ide) => {
                 let projects = scan_project_allow_lists();
@@ -842,6 +928,9 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
     ui::label("Planned changes");
     for ide in targets {
         ui::label(ide.name);
+        if let Some(issue) = relocated_issue(ide) {
+            ui::sub_warning(&issue);
+        }
         ui::sub_info(&format!(
             "{}: add or update the {} MCP entry, remove duplicate Keenable entries",
             display_path(&ide.config_path),
@@ -852,9 +941,11 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
         }
         if plan.keep_builtin {
             ui::sub_info("Built-in search tools stay on (--keep-builtin-tools)");
+        } else if relocated_by(ide.flag).is_some() {
+            ui::sub_info("Built-in search tools are left as they are");
         } else if ide.flag == "opencode" {
             ui::sub_info(&format!(
-                "{}: set {} to \"deny\" (disables the built-in search tool)",
+                "{}: turn off the built-in search tool (set {} to \"deny\"); --keep-builtin-tools leaves it on",
                 display_path(&ide.config_path),
                 OPENCODE_STANDARD_TOOLS
                     .iter()
@@ -870,7 +961,7 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
             ));
             if let Some(settings) = claude_code_settings_path() {
                 ui::sub_info(&format!(
-                    "{}: deny {tools} (built-in search and fetch), and remove them from its allow list",
+                    "{}: turn off the built-in {tools} (add them to permissions.deny, remove them from its allow list); --keep-builtin-tools leaves them on",
                     display_path(&settings)
                 ));
             }
@@ -1179,6 +1270,7 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
 
     if detected.is_empty() {
         ui::info("No supported clients detected.");
+        ui::hint(NAME_A_CLIENT_HINT);
         return;
     }
 
@@ -1197,7 +1289,10 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
         let issues = status_issues(ide, &status);
         let has_issues = !issues.is_empty();
 
-        if !status.has_entry {
+        if !status.has_entry && relocated_by(ide.flag).is_some() {
+            eprintln!("   {} {}", "⚠".yellow(), ide.name.yellow());
+            show_status_issues(&Vec::from_iter(relocated_issue(ide)));
+        } else if !status.has_entry {
             needs.push((ide.flag, keeps));
             eprintln!("   {} {}", "✗".red(), ide.name);
             eprintln!(
@@ -1229,7 +1324,7 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
         eprintln!();
         ui::info(&format!(
             "{} {}",
-            "Not installed:".dimmed(),
+            "Not found:".dimmed(),
             names.join(", ").dimmed()
         ));
     }
@@ -1259,18 +1354,31 @@ fn show_status_issues(issues: &[String]) {
 }
 
 /// Whether running configure-mcp for this client would change something:
-/// no Keenable entry yet, or any issue of kind `Configure`.
+/// no Keenable entry yet (in the config the client reads), or any issue of
+/// kind `Configure`.
 fn needs_configure(ide: &IDEDef, status: &ProductStatus) -> bool {
-    !status.has_entry
+    (!status.has_entry && relocated_by(ide.flag).is_none())
         || classified_issues(ide, status)
             .iter()
             .any(|i| i.kind == IssueKind::Configure)
 }
 
+/// Said wherever a client reads a config we neither check nor write.
+fn relocated_issue(ide: &IDEDef) -> Option<String> {
+    let var = relocated_by(ide.flag)?;
+    Some(format!(
+        "{var} is set, so {} reads another config, which configure-mcp doesn't check or write: add Keenable there by hand, if it isn't there yet",
+        ide.name
+    ))
+}
+
 /// Built-in tools still on, and not because the user chose
-/// `--keep-builtin-tools`.
+/// `--keep-builtin-tools` or because configure leaves them (moved config).
 fn standard_tools_issue(ide: &IDEDef, status: &ProductStatus) -> bool {
-    ide.has_standard_tools && !status.standard_tools_disabled && !status.builtin_tools_kept
+    ide.has_standard_tools
+        && !status.standard_tools_disabled
+        && !status.builtin_tools_kept
+        && relocated_by(ide.flag).is_none()
 }
 
 /// Transport names that are printed back as they are; any other `type` is
@@ -1429,7 +1537,7 @@ pub enum IssueKind {
     /// Running configure-mcp for the client fixes it.
     Configure,
     /// The user edits the file: configure-mcp never rewrites it (another
-    /// server's Cursor entry).
+    /// server's Cursor entry, a config moved by a variable).
     HandEdit,
     /// Only reported (other search MCPs): nothing to run.
     Advisory,
@@ -1455,6 +1563,9 @@ fn classified_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<StatusIssue> {
     use IssueKind::*;
     let mut issues = Vec::new();
     let mut push = |kind, message: String| issues.push(StatusIssue { kind, message });
+    if let Some(issue) = relocated_issue(ide) {
+        push(HandEdit, issue);
+    }
     if status.uses_legacy_npx {
         push(
             Configure,
@@ -1521,11 +1632,7 @@ fn classified_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<StatusIssue> {
         );
     }
     if standard_tools_issue(ide, status) {
-        let tools = if ide.flag == "opencode" {
-            OPENCODE_STANDARD_TOOLS.join(", ")
-        } else {
-            CLAUDE_CODE_STANDARD_TOOLS.join(", ")
-        };
+        let tools = standard_tools(ide).join(", ");
         push(
             Configure,
             format!("Standard tools ({}) not disabled", tools),
@@ -1566,10 +1673,14 @@ pub struct ClientReport {
     /// Recorded `--keep-builtin-tools`: the repair command keeps it.
     #[serde(skip)]
     pub keeps_builtin_tools: bool,
-    /// Cursor entries of other servers that make cursor-agent drop the file,
-    /// with what to change: configure-mcp doesn't fix those.
+    /// What to change by hand, since configure-mcp doesn't: Cursor entries
+    /// of other servers that make cursor-agent drop the file, or a config
+    /// moved by a variable.
     #[serde(skip)]
     pub hand_fix: Option<String>,
+    /// It reads another config than the one checked here.
+    #[serde(skip)]
+    pub relocated: bool,
     /// Running configure-mcp for it would change something (see
     /// `needs_configure`): not for a hand edit or another search MCP alone.
     #[serde(skip)]
@@ -1601,7 +1712,8 @@ pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
             if status.has_entry {
                 issues.extend(status_issues(ide, &status));
             } else {
-                // Configuring alone won't make the file load: say so now.
+                // Configuring alone won't make it load: say so now.
+                issues.extend(relocated_issue(ide));
                 issues.extend(rejected_siblings_issue(ide, &status.rejected_siblings));
             }
             ClientReport {
@@ -1613,12 +1725,22 @@ pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
                 unreadable,
                 keeps_builtin_tools: config::keeps_builtin_tools(ide.flag),
                 needs_configure: needs_configure(ide, &status),
-                hand_fix: (!status.rejected_siblings.is_empty()).then(|| {
-                    ui::one_line(&rejected_siblings_fix(
-                        &status.rejected_siblings,
-                        &ide.config_path,
-                    ))
-                }),
+                hand_fix: relocated_by(ide.flag)
+                    .map(|var| {
+                        format!(
+                            "Add Keenable by hand to the config {} reads with {var} set",
+                            ide.name
+                        )
+                    })
+                    .or_else(|| {
+                        (!status.rejected_siblings.is_empty()).then(|| {
+                            ui::one_line(&rejected_siblings_fix(
+                                &status.rejected_siblings,
+                                &ide.config_path,
+                            ))
+                        })
+                    }),
+                relocated: relocated_by(ide.flag).is_some(),
             }
         })
         .collect()
@@ -1714,19 +1836,30 @@ pub fn clients_holding_api_key() -> Vec<&'static str> {
         .collect()
 }
 
-fn warn_unmatched_flags(selected_flags: &[String], all: &[IDEDef], detected: &[&IDEDef]) {
+fn warn_undetected(selected_flags: &[String], detected: &[&IDEDef], targets: &[&IDEDef]) {
     for flag in selected_flags {
-        let matched = all.iter().any(|ide| ide.flag == flag.as_str());
-        let detected_match = detected.iter().any(|ide| ide.flag == flag.as_str());
-        if !matched {
-            ui::warning(&format!("Unknown client: --{}", flag));
-        } else if !detected_match {
-            let ide_name = all
-                .iter()
-                .find(|ide| ide.flag == flag.as_str())
-                .unwrap()
-                .name;
-            ui::warning(&format!("{} is not installed", ide_name));
+        if flag != "all" && !targets.iter().any(|ide| ide.flag == flag) {
+            ui::warning(&format!("Unknown client: --{flag}"));
+        }
+    }
+    for ide in targets {
+        if !detected.iter().any(|d| d.flag == ide.flag) {
+            ui::warning(&format!(
+                "{} was not found on this machine: configuring it anyway, since you named it",
+                ide.name
+            ));
+        }
+    }
+}
+
+/// Clients left out only because a variable moves their config.
+fn warn_relocated(not_detected: &[&IDEDef], targets: &[&IDEDef]) {
+    for ide in not_detected {
+        if !targets.iter().any(|t| t.flag == ide.flag)
+            && installed_but_relocated(ide)
+            && let Some(issue) = relocated_issue(ide)
+        {
+            ui::warning(&issue);
         }
     }
 }
@@ -2607,17 +2740,17 @@ fn clean_codex_apps_cache() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::Path;
 
     /// A fresh directory under the system temp dir, removed when dropped.
-    struct TempDir(PathBuf);
+    pub(crate) struct TempDir(pub(crate) PathBuf);
 
     impl TempDir {
         /// Creates a new directory with `create_dir`, which fails if the path
         /// exists, so the guard only ever deletes a directory it made.
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
