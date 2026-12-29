@@ -9,7 +9,9 @@
 //     from PowerShell 7, and calls an install without a binary a success.
 // dist also locks the libraries that download the binary (npm-shrinkwrap.json)
 // to versions with known vulnerabilities. This puts in the versions of
-// tools/npm-package/package-lock.json: to update them, run `npm update` there.
+// tools/npm-package/package-lock.json: to update them, run
+// `npm update --package-lock-only` there. npm 12 ignores a shrinkwrap in a
+// package and installs the newest versions that fit package.json.
 //
 // release.yml's build-global-artifacts job runs this (tools/release-npm-patch.sh). Every edit must
 // match dist's text exactly once, so a dist upgrade that changes it fails here
@@ -102,10 +104,12 @@ export function patch(source) {
 const readJson = (...path) => JSON.parse(readFileSync(join(...path), "utf8"));
 
 // dist's shrinkwrap with its own entry kept and every library from our lockfile.
-export function lockDependencies(shrinkwrap, lockfile) {
+export function lockDependencies(shrinkwrap, lockfile, manifest) {
   const { "": own, ...libraries } = lockfile.packages;
   const root = shrinkwrap.packages[""];
-  assert.deepEqual(own.dependencies, root.dependencies, "dist's npm dependencies have changed: update tools/npm-package");
+  for (const { dependencies } of [manifest, root]) {
+    assert.deepEqual(own.dependencies, dependencies, "dist's npm dependencies have changed: update tools/npm-package");
+  }
   assert.equal(lockfile.lockfileVersion, shrinkwrap.lockfileVersion);
   return { ...shrinkwrap, packages: { "": root, ...libraries } };
 }
@@ -123,7 +127,8 @@ export function patchPackage(input, output) {
     writeFileSync(launcher, patch(readFileSync(launcher, "utf8")));
     const shrinkwrap = join(work, "package", "npm-shrinkwrap.json");
     const lockfile = readJson(dirname(fileURLToPath(import.meta.url)), "npm-package", "package-lock.json");
-    writeFileSync(shrinkwrap, JSON.stringify(lockDependencies(readJson(shrinkwrap), lockfile), null, 2) + "\n");
+    const manifest = readJson(work, "package", "package.json");
+    writeFileSync(shrinkwrap, JSON.stringify(lockDependencies(readJson(shrinkwrap), lockfile, manifest), null, 2) + "\n");
     tar(work, "-czf", "out.tar.gz", "package");
     writeFileSync(output, readFileSync(join(work, "out.tar.gz")));
   } finally {
