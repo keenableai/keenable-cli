@@ -499,7 +499,8 @@ The CLI checks for updates automatically (once per hour). To update manually:
 ```bash
 keenable update                                        # Installer-script installs
 brew update && brew upgrade keenable-cli               # Homebrew
-npm install -g @keenable/cli@latest                    # npm
+npm install -g @keenable/cli@latest                    # npm, global install
+npm install @keenable/cli@latest                       # npm, a dependency of your project
 ```
 
 The npm package downloads the binary for your platform from the GitHub release, on install or, when npm blocks install scripts, on the first run.

@@ -244,6 +244,10 @@ jobs:
           dist build ${{ needs.plan.outputs.tag-flag }} --output-format=json "--artifacts=global" > dist-manifest.json
           echo "dist ran successfully"
 
+          # Hand-added (allow-dirty = ["ci"]), re-add after `dist generate`:
+          # fix dist's npm launcher before anything reads the package.
+          bash tools/release-npm-patch.sh target/distrib dist-manifest.json
+
           # Parse out what we just built and upload it to scratch storage
           echo "paths<<EOF" >> "$GITHUB_OUTPUT"
           jq --raw-output ".upload_files[]" dist-manifest.json >> "$GITHUB_OUTPUT"

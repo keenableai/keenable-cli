@@ -79,8 +79,20 @@ pub fn update_hint() -> String {
 /// How Homebrew installs update.
 const BREW_UPGRADE: &str = "brew update && brew upgrade keenable-cli";
 
-/// How npm installs update.
-const NPM_UPGRADE: &str = "npm install -g @keenable/cli@latest";
+/// How the npm install at this executable path updates: a copy npx cached, a
+/// project's dependency (npm's `node_modules` sits next to a `package.json`) or
+/// a global install. `is_file` looks for that `package.json`.
+fn npm_update_command(exe: &str, is_file: impl Fn(&str) -> bool) -> &'static str {
+    let path = exe.replace('\\', "/");
+    let owner = path.split("/node_modules/").next().unwrap_or_default();
+    if path.contains("/_npx/") {
+        "npx @keenable/cli@latest"
+    } else if path.contains("/node_modules/") && is_file(&format!("{owner}/package.json")) {
+        "npm install @keenable/cli@latest"
+    } else {
+        "npm install -g @keenable/cli@latest"
+    }
+}
 
 /// The installer one-liner for this platform: installs (or reinstalls) the
 /// latest release.
@@ -131,7 +143,13 @@ impl InstallMethod {
         match self {
             Self::Installer => "keenable update".to_string(),
             Self::Homebrew => BREW_UPGRADE.to_string(),
-            Self::Npm => NPM_UPGRADE.to_string(),
+            Self::Npm => {
+                let exe = std::env::current_exe().unwrap_or_default();
+                npm_update_command(&exe.to_string_lossy(), |p| {
+                    std::path::Path::new(p).is_file()
+                })
+                .to_string()
+            }
             Self::Other => installer_command().to_string(),
         }
     }
@@ -536,6 +554,35 @@ mod tests {
         ] {
             assert_eq!(package_manager_of(exe), want, "{exe}");
         }
+    }
+
+    #[test]
+    fn npm_command_updates_the_copy_that_runs() {
+        let bin = "node_modules/@keenable/cli/node_modules/.bin_real/keenable";
+        let command = |root: &str, manifest: &str| {
+            npm_update_command(&format!("{root}/{bin}"), |p| p == manifest)
+        };
+        assert_eq!(
+            command("/usr/local/lib", ""),
+            "npm install -g @keenable/cli@latest"
+        );
+        assert_eq!(
+            command("/home/u/app", "/home/u/app/package.json"),
+            "npm install @keenable/cli@latest"
+        );
+        // npx keeps a package.json in its cache folder too.
+        assert_eq!(
+            command(
+                "/home/u/.npm/_npx/0a1b",
+                "/home/u/.npm/_npx/0a1b/package.json"
+            ),
+            "npx @keenable/cli@latest"
+        );
+        assert_eq!(
+            npm_update_command(&format!(r"C:\app\{}", bin.replace('/', r"\")), |p| p
+                == "C:/app/package.json"),
+            "npm install @keenable/cli@latest"
+        );
     }
 
     #[test]
