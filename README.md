@@ -45,6 +45,15 @@ results:
 brew install keenableai/tap/keenable-cli
 ```
 
+**npm (macOS, Linux and Windows; needs Node.js):**
+
+```bash
+npm install -g @keenable/cli
+```
+
+Or run it without installing: `npx @keenable/cli search "rust async patterns" -p`. (`npm install
+keenable` is the TypeScript SDK, not the CLI.)
+
 **Shell script (macOS and Linux):**
 
 ```bash

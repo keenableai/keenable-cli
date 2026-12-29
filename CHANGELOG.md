@@ -10,6 +10,11 @@ that heading into the version number.
 
 ## Unreleased
 
+- The CLI is on npm: `npm install -g @keenable/cli`, or `npx @keenable/cli search "query"` without
+  installing. The package downloads the same binary as the installer scripts from the GitHub release.
+  `keenable update --check` reports such an install as `npm` (a new `install_method` value) with
+  `npm install -g @keenable/cli@latest` as its update command, and `keenable update` points there.
+
 ## 0.15.0 - 2026-12-28
 
 - **Breaking:** `keenable login --api-key <KEY>` (the key as an argument) is refused: it prints

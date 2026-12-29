@@ -43,27 +43,44 @@ pub fn now_epoch() -> u64 {
         .as_secs()
 }
 
-pub fn is_homebrew_install() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let path = exe.to_string_lossy();
-    path.contains("/Cellar/") || path.contains("/homebrew/") || path.contains("/linuxbrew/")
+/// The package manager that owns this executable, by its path: npm or
+/// Homebrew. `None` for the installer script and everything else.
+pub fn package_manager_install() -> Option<InstallMethod> {
+    let exe = std::env::current_exe().ok()?;
+    package_manager_of(&exe.to_string_lossy())
 }
 
-/// Command to suggest in the update notification. Homebrew installs
-/// cannot self-update (no install receipt), so they get the brew command.
-pub fn update_hint() -> String {
-    if is_homebrew_install() {
-        InstallMethod::Homebrew
+/// npm comes first: with Homebrew's Node, global npm packages live under
+/// `/opt/homebrew/lib/node_modules`, which is not a Homebrew formula.
+fn package_manager_of(exe: &str) -> Option<InstallMethod> {
+    let path = exe.replace('\\', "/");
+    // The npm package keeps the binary inside its own folder, under
+    // `node_modules/.bin_real`.
+    if path.contains("/@keenable/cli/") {
+        Some(InstallMethod::Npm)
+    } else if path.contains("/Cellar/")
+        || path.contains("/homebrew/")
+        || path.contains("/linuxbrew/")
+    {
+        Some(InstallMethod::Homebrew)
     } else {
-        InstallMethod::Installer
+        None
     }
-    .update_command()
+}
+
+/// Command to suggest in the update notification. Homebrew and npm installs
+/// cannot self-update (no install receipt), so they get their own command.
+pub fn update_hint() -> String {
+    package_manager_install()
+        .unwrap_or(InstallMethod::Installer)
+        .update_command()
 }
 
 /// How Homebrew installs update.
 const BREW_UPGRADE: &str = "brew update && brew upgrade keenable-cli";
+
+/// How npm installs update.
+const NPM_UPGRADE: &str = "npm install -g @keenable/cli@latest";
 
 /// The installer one-liner for this platform: installs (or reinstalls) the
 /// latest release.
@@ -75,15 +92,12 @@ fn installer_command() -> &'static str {
     }
 }
 
-/// Command to suggest when `keenable update` can't run: brew for a
-/// Homebrew install, else the installer one-liner.
+/// Command to suggest when `keenable update` can't run: the package
+/// manager's for a Homebrew or npm install, else the installer one-liner.
 pub fn install_hint() -> String {
-    if is_homebrew_install() {
-        InstallMethod::Homebrew
-    } else {
-        InstallMethod::Other
-    }
-    .update_command()
+    package_manager_install()
+        .unwrap_or(InstallMethod::Other)
+        .update_command()
 }
 
 /// How this binary was installed, which decides how it updates.
@@ -94,6 +108,8 @@ pub enum InstallMethod {
     Installer,
     /// Homebrew: updates through brew.
     Homebrew,
+    /// The npm package `@keenable/cli`: updates through npm.
+    Npm,
     /// Anything else (cargo, a copied binary, a receipt for another path):
     /// it can't self-update, so the installer reinstalls it.
     Other,
@@ -105,6 +121,7 @@ impl InstallMethod {
         match self {
             Self::Installer => "installer",
             Self::Homebrew => "homebrew",
+            Self::Npm => "npm",
             Self::Other => "other",
         }
     }
@@ -114,6 +131,7 @@ impl InstallMethod {
         match self {
             Self::Installer => "keenable update".to_string(),
             Self::Homebrew => BREW_UPGRADE.to_string(),
+            Self::Npm => NPM_UPGRADE.to_string(),
             Self::Other => installer_command().to_string(),
         }
     }
@@ -492,12 +510,47 @@ mod tests {
     }
 
     #[test]
+    fn package_manager_comes_from_the_executable_path() {
+        let npm = Some(InstallMethod::Npm);
+        let brew = Some(InstallMethod::Homebrew);
+        for (exe, want) in [
+            // Homebrew's Node: an npm package, not a formula.
+            (
+                "/opt/homebrew/lib/node_modules/@keenable/cli/node_modules/.bin_real/keenable",
+                npm,
+            ),
+            (
+                "/home/u/.npm/_npx/0a1b/node_modules/@keenable/cli/node_modules/.bin_real/keenable",
+                npm,
+            ),
+            (
+                r"C:\Users\u\AppData\Roaming\npm\node_modules\@keenable\cli\node_modules\.bin_real\keenable.exe",
+                npm,
+            ),
+            (
+                "/opt/homebrew/Cellar/keenable-cli/0.15.0/bin/keenable",
+                brew,
+            ),
+            ("/home/linuxbrew/.linuxbrew/bin/keenable", brew),
+            ("/home/u/.cargo/bin/keenable", None),
+        ] {
+            assert_eq!(package_manager_of(exe), want, "{exe}");
+        }
+    }
+
+    #[test]
     fn report_command_follows_the_install_method() {
         let brew = CheckReport::new("0.6.1", "0.7.0", InstallMethod::Homebrew);
         assert_eq!(brew.to_value()["install_method"], "homebrew");
         assert_eq!(
             brew.to_value()["update_command"],
             "brew update && brew upgrade keenable-cli"
+        );
+        let npm = CheckReport::new("0.6.1", "0.7.0", InstallMethod::Npm);
+        assert_eq!(npm.to_value()["install_method"], "npm");
+        assert_eq!(
+            npm.to_value()["update_command"],
+            "npm install -g @keenable/cli@latest"
         );
         let other = CheckReport::new("0.6.1", "0.7.0", InstallMethod::Other);
         assert_eq!(other.to_value()["install_method"], "other");
