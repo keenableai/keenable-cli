@@ -10,6 +10,10 @@ that heading into the version number.
 
 ## Unreleased
 
+- `npm install -g keenable-cli` works too: it is an alias that installs `@keenable/cli`. For such an
+  install, `keenable update` and `keenable update --check` now name `npm install -g
+  keenable-cli@latest`; the `@keenable/cli` command they named fails there.
+
 ## 0.15.1 - 2026-12-29
 
 - The CLI is on npm: `npm install -g @keenable/cli`, or `npx @keenable/cli search "query"` without

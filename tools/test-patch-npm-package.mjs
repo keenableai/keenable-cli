@@ -6,7 +6,7 @@
 // dist 0.31.0's package without the patch, and it installs a real binary.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,6 +42,12 @@ try {
   assert.deepEqual(run("--version"), { code: 0, text: "keenable 0.15.0\n" });
   readFileSync(binary);
   assert.equal(run("no-such-command").code, 2);
+
+  // The alias package keenable-cli runs the launcher by this path.
+  const alias = join(work, "node_modules", "keenable-cli");
+  cpSync(join(root, "npm", "keenable-cli"), alias, { recursive: true });
+  const aliased = spawnSync(process.execPath, [join(alias, "run.js"), "--version"], { encoding: "utf8", env });
+  assert.deepEqual([aliased.status, aliased.stdout], [0, "keenable 0.15.0\n"]);
 
   // A binary that can't start: the arguments must not reach the output.
   writeFileSync(binary, "not a program");
