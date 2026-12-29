@@ -602,7 +602,7 @@ fn is_edited(skill: &str, record: &config::SkillRecord, rel: &str) -> bool {
     let as_written = record
         .hashes
         .get(rel)
-        .is_some_and(|h| file_hash(&path).as_ref() == Some(h));
+        .is_some_and(|h| small_file_hash(&path).as_ref() == Some(h));
     !as_shipped && !as_written
 }
 
@@ -611,7 +611,21 @@ fn content_hash(bytes: &[u8]) -> String {
     format!("{:016x}", crate::daemon::fnv1a(bytes))
 }
 
-/// The hash of a file, or None when it can't be read.
+/// No skill file keenable writes comes near this size.
+const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
+
+/// The hash of a file, or None when it can't be read or is larger than any
+/// skill file: planning never reads such a file through.
+fn small_file_hash(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > MAX_SKILL_FILE_BYTES {
+        return None;
+    }
+    copy_hashed(file.take(MAX_SKILL_FILE_BYTES + 1), std::io::sink()).ok()
+}
+
+/// The hash of a file of any size, or None when it can't be read.
 fn file_hash(path: &Path) -> Option<String> {
     copy_hashed(std::fs::File::open(path).ok()?, std::io::sink()).ok()
 }
@@ -643,13 +657,13 @@ type Copies = std::collections::BTreeMap<String, String>;
 /// Copy the edited files of `p` to `backup` (a folder this run created),
 /// under the skill folder's own path, so skills of the same name in two
 /// agents don't collide. Never follows a link or replaces a file there.
-fn back_up_edited(p: &Planned, backup: &Path) -> std::io::Result<Copies> {
+/// `copies` gets each finished copy, also when a later one fails.
+fn back_up_edited(p: &Planned, backup: &Path, copies: &mut Copies) -> std::io::Result<()> {
     let folder: PathBuf = p
         .dir
         .components()
         .filter(|c| matches!(c, std::path::Component::Normal(_)))
         .collect();
-    let mut copies = Copies::new();
     for rel in &p.edited {
         let from = std::fs::File::open(p.dir.join(rel))?;
         let to = folder.join(rel);
@@ -665,7 +679,7 @@ fn back_up_edited(p: &Planned, backup: &Path) -> std::io::Result<Copies> {
         })?;
         copies.insert(rel.clone(), hash);
     }
-    Ok(copies)
+    Ok(())
 }
 
 /// Refuse to overwrite or delete `rel` when it holds text that is not in
@@ -879,19 +893,18 @@ fn install(req: &SkillsRequest) {
         let p = &plan[i];
         let mut changes = Vec::new();
         // No copy, no update: the edits would be lost.
-        let copies = if p.edited.is_empty() {
-            Ok(Copies::new())
+        let mut copies = Copies::new();
+        let backed_up = if p.edited.is_empty() {
+            Ok(())
         } else {
             match &backup {
                 Some(dir) => Ok(dir.clone()),
                 None => config::create_skill_backup_dir(),
             }
-            .and_then(|dir| back_up_edited(p, backup.insert(dir)))
+            .and_then(|dir| back_up_edited(p, backup.insert(dir), &mut copies))
         };
-        let result = copies.and_then(|copies| {
-            saved.extend(copies.keys().map(|rel| format!("{}/{rel}", p.skill)));
-            write_skill(p, &copies, &mut changes)
-        });
+        saved.extend(copies.keys().map(|rel| format!("{}/{rel}", p.skill)));
+        let result = backed_up.and_then(|()| write_skill(p, &copies, &mut changes));
         // Whatever was written is logged, even when a later step failed.
         change_log::record("setup skills", &p.agents, &p.dir, changes);
         match result {
@@ -2061,7 +2074,8 @@ mod tests {
         };
         let backup = base.join("backup");
         std::fs::create_dir(&backup).unwrap();
-        let copies = back_up_edited(&p, &backup).unwrap();
+        let mut copies = Copies::new();
+        back_up_edited(&p, &backup, &mut copies).unwrap();
         assert!(check_backed_up(&p, &record, "SKILL.md", &copies).is_ok());
         assert!(check_backed_up(&p, &record, "old.md", &copies).is_err());
         std::fs::write(dir.join("SKILL.md"), "saved later").unwrap();
@@ -2087,7 +2101,27 @@ mod tests {
         );
         assert_eq!(copy, large);
         // A second copy never replaces the first.
-        assert!(back_up_edited(&p, &backup).is_err());
+        assert!(back_up_edited(&p, &backup, &mut Copies::new()).is_err());
+        // When a later file fails, the copies already made are still known.
+        let p = Planned {
+            edited: vec!["SKILL.md".into(), "gone.md".into()],
+            ..p
+        };
+        let second = base.join("second");
+        std::fs::create_dir(&second).unwrap();
+        let mut copies = Copies::new();
+        assert!(back_up_edited(&p, &second, &mut copies).is_err());
+        assert_eq!(copies.keys().collect::<Vec<_>>(), ["SKILL.md"]);
+        // A file larger than any skill file is an edit, told without
+        // reading it: its real hash on record makes no difference.
+        let path = dir.join("SKILL.md");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_SKILL_FILE_BYTES + 1).unwrap();
+        let mut record = record.clone();
+        record
+            .hashes
+            .insert("SKILL.md".into(), file_hash(&path).unwrap());
+        assert!(is_edited("keenable", &record, "SKILL.md"));
         let _ = std::fs::remove_dir_all(&base);
     }
 

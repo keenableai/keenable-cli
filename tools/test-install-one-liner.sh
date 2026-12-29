@@ -39,12 +39,12 @@ grep -qx installed "$work/out" || fail "the installer did not run"
 # The line is pasted into whatever shell the user has. PATH is set inside the
 # shell, after its startup files, which could put the real curl back on it.
 in_shell() {
-  local flags=() set_path="export PATH='$2'"
+  local flags=() set_path='export PATH="$STUB_PATH"'
   case $1 in
     */zsh) flags=(-f) ;;
-    */fish) flags=(--no-config) set_path="set -gx PATH '$2'" ;;
+    */fish) flags=(--no-config) set_path='set -gx PATH "$STUB_PATH"' ;;
   esac
-  env -i HOME="$work" "$1" ${flags[@]+"${flags[@]}"} -c "$set_path; $line"
+  env -i HOME="$work" STUB_PATH="$2" "$1" ${flags[@]+"${flags[@]}"} -c "$set_path; $line"
 }
 for user_shell in bash zsh fish; do
   if ! path=$(command -v "$user_shell"); then

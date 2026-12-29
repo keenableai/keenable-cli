@@ -157,6 +157,31 @@ def test_a_linked_backup_folder_is_refused_and_the_edit_kept(mcp, tmp_path):
     assert list(shared.iterdir()) == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="uses ulimit")
+def test_a_failed_backup_still_names_the_copies_already_made(mcp, tmp_path):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("setup", "skills", "--yes", key=False).code == 0
+    folder = home / ".claude" / "skills" / "keenable"
+    first, second = folder / "SKILL.md", folder / "rules" / "install.md"
+    first.write_text("my own version")
+    second.write_text("x" * 600_000)
+    # No file may grow past 256 KiB, so the second copy fails.
+    limited = tmp_path / "limited"
+    limited.write_text(f"#!/bin/bash\ntrap '' XFSZ\nulimit -f 256\nexec '{mcp.bin}' \"$@\"\n")
+    limited.chmod(0o755)
+
+    res = type(mcp)(mcp.home, bin=str(limited))("setup", "skills", "--yes", key=False)
+    assert res.code == 1
+    copied = " ".join(res.err.split()).split("Copied to ")[1]
+    assert "keenable/SKILL.md" in copied
+    assert "keenable/rules/install.md" not in copied
+    kept = [p for p in (home / ".keenable" / "skill-backups").rglob("*") if p.is_file()]
+    assert [p.read_text() for p in kept] == ["my own version"]
+    assert first.read_text() == "my own version"
+    assert second.read_text() == "x" * 600_000
+
+
 def test_an_older_versions_text_is_updated_without_a_backup(mcp):
     home = Path(mcp.home)
     (home / ".claude").mkdir()
