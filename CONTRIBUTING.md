@@ -55,7 +55,7 @@ uv run --project tests/e2e pytest tests/e2e -v -m "not latency and not semantic 
 - One change per pull request. Say what changed and why; the template lists
   the rest.
 - A user-facing change (a command, flag, output field, error message or exit
-  code) also updates its `--help` text, the README and `CHANGELOG.md` (under
+  code) also updates its `--help` text, `docs/reference.md` and `CHANGELOG.md` (under
   "Unreleased"). Maintainers handle the matching change on
   [docs.keenable.ai](https://docs.keenable.ai) if you don't.
 - The man pages in `man/man1/` are generated from the `--help` text: after
