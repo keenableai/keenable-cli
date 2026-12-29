@@ -12,6 +12,9 @@ that heading into the version number.
 
 - The npm package installs current versions of the libraries that download the binary, so
   `npm install @keenable/cli` no longer reports vulnerabilities.
+- `npm install -g keenable-cli` works too: it is an alias that installs `@keenable/cli`. For such an
+  install, `keenable update` and `keenable update --check` now name `npm install -g
+  keenable-cli@latest`; the `@keenable/cli` command they named fails there.
 
 ## 0.15.1 - 2026-12-29
 
