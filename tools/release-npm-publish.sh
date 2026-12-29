@@ -5,7 +5,8 @@
 # archive for the user's platform from GitHub Release vX.Y.Z. So this waits
 # until that release is public with every archive the package names, then runs
 # `npm publish`. A version already on npm is done, so "Re-run failed jobs" is
-# safe. Prereleases go to the `next` dist-tag; `latest` stays on the stable one.
+# safe. Prereleases go to the `next` dist-tag. An older release published after a
+# newer one goes to `old`, so `latest` never moves back.
 # release.yml's publish-npm job runs it, with npm Trusted Publishing (OIDC).
 # Tested by tools/test-release-npm-publish.sh.
 set -euo pipefail
@@ -54,7 +55,12 @@ done
 
 case "$version" in
   *-*) tag=next ;;
-  *) tag=latest ;;
+  *)
+    tag=latest
+    current=$(npm view "$name" dist-tags.latest) || die "could not ask npm for the latest $name"
+    if [ -n "$current" ] && [ "$(printf '%s\n' "$current" "$version" | sort -V | tail -1)" != "$version" ]; then
+      tag=old
+    fi ;;
 esac
 echo "Publishing $name@$version with dist-tag $tag"
 npm publish "$tarball" --access public --tag "$tag"

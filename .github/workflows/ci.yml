@@ -64,6 +64,7 @@ jobs:
           bash tools/test-release-wait.sh
           bash tools/test-release-checksums.sh
           bash tools/test-release-npm-publish.sh
+          node tools/test-patch-npm-package.mjs
 
   # Line coverage of the Rust tests plus the offline e2e tests (marker
   # `offline`: configure-mcp, reset, config, help; no key, no network), which
@@ -202,3 +203,5 @@ jobs:
           restore-keys: cargo-${{ runner.os }}-
       - name: clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: npm package installs and runs
+        run: node tools/test-patch-npm-package.mjs

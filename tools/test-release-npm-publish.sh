@@ -20,6 +20,7 @@ cat >bin/npm <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
   view)
+    if [ "${3:-}" = dist-tags.latest ]; then echo "${FAKE_LATEST-1.2.2}"; exit 0; fi
     case "$FAKE_VIEW" in
       published) echo "$2" ;;
       missing) echo "npm error code E404" >&2; exit 1 ;;
@@ -54,6 +55,10 @@ published_as latest
 scenario="waits for the GitHub Release"
 FAKE_VIEW=missing FAKE_RELEASE=$full FAKE_RELEASE_AFTER=3 run 0 1.2.3
 published_as latest
+
+scenario="older release after a newer one"
+FAKE_LATEST=1.10.0 FAKE_VIEW=missing FAKE_RELEASE=$full run 0 1.2.3
+published_as old
 
 scenario="already on npm"
 FAKE_VIEW=published FAKE_RELEASE=$full run 0 1.2.3
