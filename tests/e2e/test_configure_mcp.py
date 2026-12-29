@@ -88,6 +88,9 @@ def fresh_client(mcp, command: str, **env) -> dict:
     tool.parent.mkdir()
     tool.write_text("#!/bin/sh\n")
     tool.chmod(0o755)
+    # The npm launcher runs on node.
+    if node := shutil.which("node"):
+        (tool.parent / "node").symlink_to(node)
     unset = ("KEENABLE_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME")
     return {**dict.fromkeys(unset), "PATH": str(tool.parent), **env}
 
@@ -109,10 +112,41 @@ def test_a_client_with_a_relocated_profile_is_not_set_up_silently(mcp, tmp_path)
     # Codex reads CODEX_HOME: a new ~/.codex would never be loaded.
     home = Path(mcp.home)
     env = fresh_client(mcp, "codex", CODEX_HOME=str(tmp_path / "work"))
-    mcp("configure-mcp", "--all", "--yes", key=False, env=env)
+    (home / ".cursor").mkdir()
+    res = mcp("configure-mcp", "--all", "--yes", key=False, env=env)
+    assert res.code == 0 and cursor_cfg(home).exists(), res.err
+    assert "Codex is installed, but CODEX_HOME is set" in " ".join(res.err.split()), res.err
     assert not (home / ".codex").exists()
     named = mcp("configure-mcp", "--codex", "--yes", key=False, env=env)
     assert "CODEX_HOME is set" in named.err, named.err
+
+
+@requires_posix
+@pytest.mark.offline
+def test_a_set_claude_config_dir_keeps_the_builtin_tools(mcp):
+    # Even set to ~/.claude, Claude Code reads the settings there but not
+    # ~/.claude.json: denies without the entry would leave it no search.
+    home = Path(mcp.home)
+    env = fresh_client(mcp, "claude", CLAUDE_CONFIG_DIR=str(home / ".claude"))
+    res = mcp("configure-mcp", "--claude-code", "--yes", key=False, env=env)
+    assert res.code == 0 and "CLAUDE_CONFIG_DIR is set" in res.err, res.err
+    assert not (home / ".claude" / "settings.json").exists()
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("flag,file,own", [
+    ("--claude-code", ".claude/settings.json", {"permissions": {"deny": ["WebSearch", "WebFetch"]}}),
+    ("--opencode", ".config/opencode/opencode.json", {"permission": {"websearch": "deny"}}),
+])
+def test_reset_after_a_fresh_setup_keeps_the_users_own_denies(mcp, flag, file, own):
+    path = Path(mcp.home) / file
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(own))
+    for command in ("configure-mcp", "reset"):
+        res = mcp(command, flag, "--yes", key=False)
+        assert res.code == 0, res.err
+    (key, value), = own.items()
+    assert read_json(path)[key] == value
 
 
 @pytest.mark.offline

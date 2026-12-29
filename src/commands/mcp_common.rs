@@ -326,6 +326,7 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
 
     if selected_flags.is_empty() {
         show_configure_status(&detected, &not_detected, api_key.as_deref());
+        warn_relocated(&not_detected, &[]);
         if verify {
             eprintln!();
             // Nothing was rewritten: verify with the keys the configured
@@ -353,6 +354,9 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
             })
             .collect();
         warn_undetected(&selected_flags, &detected, &targets);
+        if is_all {
+            warn_relocated(&not_detected, &targets);
+        }
 
         if targets.is_empty() {
             ui::error("No matching clients found to configure");
@@ -447,7 +451,8 @@ fn standard_tools_off(ide: &IDEDef) -> Vec<&'static str> {
 /// from the config, not from `ok`: the tools can be off although adding
 /// Keenable failed (Claude Code keeps them in two files).
 fn print_builtin_tools_off(ide: &IDEDef, ok: bool) {
-    if !ide.has_standard_tools {
+    // A client that reads another config: these denies are not its state.
+    if !ide.has_standard_tools || relocated_by(ide.flag).is_some() {
         return;
     }
     let off = standard_tools_off(ide);
@@ -745,23 +750,27 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
     // Step 3: Disable standard tools where the client has them, unless the
     // user chose to keep them.
     if ide.has_standard_tools {
+        // A fresh setup: record that configure owns no deny so far, so reset
+        // leaves the user's own. An existing entry without a record is an
+        // older setup whose denies configure made: leave it unrecorded, so
+        // reset removes them as before.
+        if existing.is_none() {
+            if ide.flag == "claude-code" && config::get_managed_deny_tools().is_none() {
+                config::add_managed_deny_tools(&[]);
+            }
+            if ide.flag == "opencode" && config::get_opencode_deny_managed().is_none() {
+                config::set_opencode_deny_managed(false);
+            }
+        }
         if plan.keep_builtin {
             ui::sub_done(&format!(
                 "Built-in search tools left as they are ({})",
                 "--keep-builtin-tools"
             ));
-            // A fresh setup: record that configure owns no deny, so reset
-            // leaves the user's own. An existing entry without a record is
-            // an older setup whose denies configure made: leave it
-            // unrecorded, so reset removes them as before.
-            if existing.is_none() {
-                if ide.flag == "claude-code" && config::get_managed_deny_tools().is_none() {
-                    config::add_managed_deny_tools(&[]);
-                }
-                if ide.flag == "opencode" && config::get_opencode_deny_managed().is_none() {
-                    config::set_opencode_deny_managed(false);
-                }
-            }
+        } else if let Some(var) = relocated_by(ide.flag) {
+            ui::sub_done(&format!(
+                "Built-in search tools left as they are ({var} is set)"
+            ));
         } else if ide.flag == "opencode" {
             opencode_deny_added = disable_opencode_standard_tools(&mut config, &mut config_changed);
         } else if !plan.changes_claude_code_permissions {
@@ -845,7 +854,9 @@ impl ConfigurePlan {
         let claude = targets
             .iter()
             .find(|i| i.flag == "claude-code")
-            .filter(|_| !keep_builtin);
+            // With CLAUDE_CONFIG_DIR set, Claude Code may read our denies but
+            // not our entry: it would have no search at all.
+            .filter(|ide| !keep_builtin && relocated_by(ide.flag).is_none());
         let (projects, changes_claude_code_permissions) = match claude {
             Some(ide) => {
                 let projects = scan_project_allow_lists();
@@ -914,7 +925,7 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
         ui::label(ide.name);
         if let Some(var) = relocated_by(ide.flag) {
             ui::sub_warning(&format!(
-                "{var} is set, so {} reads its config from another folder, which configure-mcp doesn't write: add Keenable there by hand",
+                "{var} is set, so {} reads another config, which configure-mcp doesn't write: add Keenable there by hand",
                 ide.name
             ));
         }
@@ -928,6 +939,8 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
         }
         if plan.keep_builtin {
             ui::sub_info("Built-in search tools stay on (--keep-builtin-tools)");
+        } else if relocated_by(ide.flag).is_some() {
+            ui::sub_info("Built-in search tools are left as they are");
         } else if ide.flag == "opencode" {
             ui::sub_info(&format!(
                 "{}: turn off the built-in search tool (set {} to \"deny\"); --keep-builtin-tools leaves it on",
@@ -1797,6 +1810,20 @@ fn warn_undetected(selected_flags: &[String], detected: &[&IDEDef], targets: &[&
         if !detected.iter().any(|d| d.flag == ide.flag) {
             ui::warning(&format!(
                 "{} was not found on this machine: configuring it anyway, since you named it",
+                ide.name
+            ));
+        }
+    }
+}
+
+/// Clients left out only because a variable moves their config.
+fn warn_relocated(not_detected: &[&IDEDef], targets: &[&IDEDef]) {
+    for ide in not_detected {
+        if !targets.iter().any(|t| t.flag == ide.flag)
+            && let Some(var) = installed_but_relocated(ide)
+        {
+            ui::warning(&format!(
+                "{} is installed, but {var} is set, so it reads another config, which configure-mcp doesn't write: add Keenable there by hand",
                 ide.name
             ));
         }

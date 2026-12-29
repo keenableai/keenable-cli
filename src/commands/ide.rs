@@ -213,7 +213,15 @@ pub fn relocated_by(flag: &str) -> Option<&'static str> {
     };
     let value = std::env::var_os(var).filter(|v| !v.is_empty())?;
     let default = crate::config::home_dir()?.join(default);
-    (!home_overridden() && Path::new(&value) != default).then_some(var)
+    // Set at all, even to ~/.claude, it moves ~/.claude.json into the folder.
+    let moved = flag == "claude-code" || Path::new(&value) != default;
+    (moved && !home_overridden()).then_some(var)
+}
+
+/// The variable that keeps an installed client from being detected: it is
+/// here, but reads a config we don't write.
+pub fn installed_but_relocated(ide: &IDEDef) -> Option<&'static str> {
+    relocated_by(ide.flag).filter(|_| !is_detected(ide) && app_installed(&ide.app))
 }
 
 /// Whether the client is installed on this machine.
@@ -248,15 +256,33 @@ fn any_exists(dirs: &[PathBuf], names: &[&str]) -> bool {
         .any(|dir| names.iter().any(|name| dir.join(name).exists()))
 }
 
-/// The folders WSL mounts Windows drives on, from `/proc/mounts`: those
-/// lines name `drvfs` as the type, the source or an option, by WSL version.
+/// The folders WSL mounts Windows drives on, from `/proc/mounts`: DrvFs is
+/// the type or the source, or `aname=drvfs` in the options, by WSL version.
 fn windows_drives(mounts: &str) -> Vec<PathBuf> {
     mounts
         .lines()
-        .filter(|line| line.contains("drvfs"))
-        .filter_map(|line| line.split_whitespace().nth(1))
-        .map(PathBuf::from)
+        .filter_map(|line| {
+            let mut fields = line.split(' ');
+            let (source, folder) = (fields.next()?, fields.next()?);
+            let (kind, options) = (fields.next()?, fields.next()?);
+            let drvfs = source == "drvfs"
+                || kind == "drvfs"
+                || options
+                    .split([',', ';'])
+                    .any(|option| option == "aname=drvfs");
+            drvfs.then(|| PathBuf::from(unescape_mount(folder)))
+        })
         .collect()
+}
+
+/// `/proc/mounts` writes a space, tab, newline or backslash in a path as an
+/// octal escape. The backslash goes last, so none is decoded twice.
+fn unescape_mount(folder: &str) -> String {
+    folder
+        .replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
 }
 
 /// Whether one of the client's commands is in `path` (a `PATH` value) or
@@ -845,10 +871,12 @@ mod tests {
         let mounts = "/dev/sdb1 /mnt/d ext4 rw 0 0\n\
                       C:\\134 /c 9p rw,aname=drvfs;path=C:\\;uid=1000 0 0\n\
                       E: /mnt/e drvfs rw 0 0\n\
+                      drvfs /mnt/Windows\\040Drive 9p rw 0 0\n\
+                      /dev/sdc1 /mnt/drvfs-backup ext4 rw 0 0\n\
                       host /share 9p rw,trans=virtio 0 0\n";
         assert_eq!(
             windows_drives(mounts),
-            [PathBuf::from("/c"), PathBuf::from("/mnt/e")]
+            ["/c", "/mnt/e", "/mnt/Windows Drive"].map(PathBuf::from)
         );
     }
 

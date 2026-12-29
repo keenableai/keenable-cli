@@ -46,9 +46,12 @@ that heading into the version number.
 - `keenable configure-mcp` finds a client that is installed but hasn't run yet, by its command or
   app; before, it looked only for the client's config folder. The status view says "Not found"
   instead of "Not installed". It also warns when `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or
-  `XDG_CONFIG_HOME` makes a client read another config than the one it writes.
+  `XDG_CONFIG_HOME` makes a client read another config than the one it writes, and then leaves the
+  client's built-in search tools as they are.
 - `keenable configure-mcp` says plainly, in the plan and at the end, that Claude Code's built-in
   WebSearch and WebFetch (OpenCode's websearch) are turned off, and how to have both.
+- `keenable reset` no longer turns the built-in tools back on when you had turned them all off
+  yourself before the first `configure-mcp`.
 
 ## 0.15.1 - 2026-12-29
 
