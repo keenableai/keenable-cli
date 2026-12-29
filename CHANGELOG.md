@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+## 0.15.1 - 2026-12-29
+
 - The CLI is on npm: `npm install -g @keenable/cli`, or `npx @keenable/cli search "query"` without
   installing. The package downloads the same binary as the installer scripts from the GitHub release.
   `keenable update --check` reports such an install as `npm` (a new `install_method` value) with
