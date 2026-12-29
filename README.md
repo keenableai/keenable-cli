@@ -64,7 +64,7 @@ cargo install --git https://github.com/keenableai/keenable-cli
 ```
 
 `keenable update --check` shows whether a newer version is out and how to get it. There are also
-[shell completions](docs/reference.md#shell-completions) and [man pages](docs/reference.md#man-pages).
+[shell completions](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#shell-completions) and [man pages](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#man-pages).
 
 ## Use it with your coding agent
 
@@ -76,7 +76,8 @@ Desktop and Windsurf:
 keenable configure-mcp --all
 ```
 
-It lists every change and asks before making it. It also turns off the built-in web search in
+It lists every change and, by default, asks before making it (`keenable configure-mcp` alone only
+shows which clients are set up). It also turns off the built-in web search in
 Claude Code and OpenCode so the agent uses Keenable; add `--keep-builtin-tools` to leave it on.
 `keenable reset --all` undoes the setup.
 
@@ -88,21 +89,21 @@ keenable setup skills                    # skills that match your installed CLI
 npx skills add keenableai/keenable-cli   # the same skills, through skills.sh
 ```
 
-More: [MCP setup](docs/reference.md#mcp-setup) · [Agent skills](docs/reference.md#use-with-coding-agents-agent-skills)
+More: [MCP setup](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#mcp-setup) · [Agent skills](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#use-with-coding-agents-agent-skills)
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| [`keenable search`](docs/reference.md#search) | Search the web, with filters for site, date and excluded domains |
-| [`keenable fetch`](docs/reference.md#fetch) | Read pages as markdown, or pull out only what a `--prompt` or JSON `--schema` asks for |
-| [`keenable monitors`](docs/reference.md#monitors) | Watch the web for news about a topic, delivered to a webhook or read from the terminal |
-| [`keenable configure-mcp`](docs/reference.md#mcp-setup) | Add Keenable to your AI clients |
-| [`keenable setup skills`](docs/reference.md#use-with-coding-agents-agent-skills) | Install the agent skills |
-| [`keenable login`](docs/reference.md#authentication) | Sign in for higher rate limits and monitors |
-| [`keenable status`](docs/reference.md#checking-the-login-keenable-status) | Show the account, key and balance in use |
-| [`keenable doctor`](docs/reference.md#checking-the-setup-keenable-doctor) | Check the network, key and client setup, with a fix for each problem |
-| [`keenable feedback`](docs/reference.md#feedback) | Tell Keenable whether a result helped |
+| [`keenable search`](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#search) | Search the web, with filters for site, date and excluded domains |
+| [`keenable fetch`](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#fetch) | Read pages as markdown, or pull out only what a `--prompt` or JSON `--schema` asks for |
+| [`keenable monitors`](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#monitors) | Watch the web for news about a topic, delivered to a webhook or read from the terminal |
+| [`keenable configure-mcp`](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#mcp-setup) | Add Keenable to your AI clients |
+| [`keenable setup skills`](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#use-with-coding-agents-agent-skills) | Install the agent skills |
+| [`keenable login`](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#authentication) | Sign in for higher rate limits and monitors |
+| [`keenable status`](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#checking-the-login-keenable-status) | Show the account, key and balance in use |
+| [`keenable doctor`](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#checking-the-setup-keenable-doctor) | Check the network, key and client setup, with a fix for each problem |
+| [`keenable feedback`](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#feedback) | Tell Keenable whether a result helped |
 
 A few things to try:
 
@@ -110,14 +111,21 @@ A few things to try:
 keenable search "AI news" --site techcrunch.com --published-after 2026-12-01 -p
 keenable search "rust async" --jq '.results[].url'                     # one URL per line, no jq needed
 keenable fetch https://docs.keenable.ai/pricing --prompt "List every plan and its price"
-keenable monitors create "OpenSSL CVEs" --live                         # needs keenable login
 ```
 
-In scripts, the [exit code](docs/reference.md#errors-and-exit-codes-in-scripts) says what went
+To follow a topic over time, create a monitor (needs `keenable login`). It runs until you pause or
+delete it, and each delivery with results is [billed](https://docs.keenable.ai/pricing):
+
+```bash
+keenable monitors create "OpenSSL CVEs" --live
+keenable monitors pause <ID>             # the id that create printed
+```
+
+In scripts, the [exit code](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#errors-and-exit-codes-in-scripts) says what went
 wrong: rate limited, out of credits, page not found, and so on.
 
 Full reference: [docs.keenable.ai/cli](https://docs.keenable.ai/cli),
-[docs/reference.md](docs/reference.md) or `keenable <command> --help`.
+[docs/reference.md](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md) or `keenable <command> --help`.
 
 ## What it costs
 
