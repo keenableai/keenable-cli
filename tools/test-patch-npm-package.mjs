@@ -53,31 +53,41 @@ try {
   readFileSync(binary);
   assert.equal(run("no-such-command").code, 2);
 
-  // The alias package, installed by npm: its command runs the published CLI.
-  const alias = join(work, "alias");
-  mkdirSync(alias);
-  writeFileSync(join(alias, "package.json"), "{}");
-  cpSync(join(root, "npm", "keenable-cli"), join(work, "alias-src"), { recursive: true });
-  npm(["pack", "./alias-src"]);
-  const { version } = JSON.parse(readFileSync(join(work, "alias-src", "package.json"), "utf8"));
-  npm(["install", "--prefix", "alias", `./keenable-cli-${version}.tgz`]);
-  const aliased = spawnSync("npm", ["exec", "--no", "--", "keenable", "--version"], { cwd: alias, encoding: "utf8", shell: windows });
-  assert.match(aliased.stdout, /^keenable \d+\.\d+\.\d+\n$/, aliased.stderr);
+  // The alias package, installed globally on top of this patched package. Only
+  // the alias itself gets a command there, not the package inside it.
+  const source = join(work, "alias");
+  cpSync(join(root, "npm", "keenable-cli"), source, { recursive: true });
+  const alias = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
+  assert.deepEqual(alias.dependencies, { "@keenable/cli": "latest" });
+  alias.dependencies["@keenable/cli"] = `file:${join(work, "patched.tar.gz")}`;
+  writeFileSync(join(source, "package.json"), JSON.stringify(alias));
+  npm(["pack", "./alias"]);
+  const prefix = join(work, "global");
+  mkdirSync(join(prefix, "lib"), { recursive: true });
+  npm(["install", "--global", `./keenable-cli-${alias.version}.tgz`], { ...env, npm_config_prefix: prefix });
+  const shim = windows ? join(prefix, "keenable.cmd") : join(prefix, "bin", "keenable");
+  const aliased = spawnSync(`"${shim}" --version`, { encoding: "utf8", shell: true, env });
+  assert.deepEqual([aliased.status, aliased.stdout], [0, "keenable 0.15.0\n"], aliased.stderr);
 
   // A main package that hides or lacks the file published aliases load is refused.
   const tar = (...args) => execFileSync("tar", args, { cwd: work });
-  const refused = () => {
+  const refused = (why) => {
     tar("-czf", "broken.tgz", "package");
-    assert.throws(() => patchPackage(join(work, "broken.tgz"), join(work, "out.tar.gz")), /keep that path/);
+    assert.throws(() => patchPackage(join(work, "broken.tgz"), join(work, "out.tar.gz")), /keep that path/, why);
   };
   tar("-xzf", "keenable-cli-0.15.0.tgz");
   const manifest = join(work, "package", "package.json");
   const original = readFileSync(manifest, "utf8");
-  writeFileSync(manifest, JSON.stringify({ ...JSON.parse(original), exports: "./binary.js" }));
-  refused();
+  for (const exports of ["./binary.js", ""]) {
+    writeFileSync(manifest, JSON.stringify({ ...JSON.parse(original), exports }));
+    refused(`exports ${JSON.stringify(exports)}`);
+  }
   writeFileSync(manifest, original);
-  rmSync(join(work, "package", "run-keenable.js"));
-  refused();
+  const entry = join(work, "package", "run-keenable.js");
+  rmSync(entry);
+  refused("missing file");
+  mkdirSync(entry);
+  refused("a folder in its place");
 
   // A binary that can't start: the arguments must not reach the output.
   writeFileSync(binary, "not a program");

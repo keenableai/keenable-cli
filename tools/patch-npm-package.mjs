@@ -17,7 +17,7 @@
 // and in tools/test-patch-npm-package.mjs (CI) instead of losing a fix.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -108,7 +108,8 @@ const ALIAS_ENTRY = "run-keenable.js";
 
 function checkAliasEntry(pkg) {
   const { exports } = readJson(pkg, "package.json");
-  if (exports || !existsSync(join(pkg, ALIAS_ENTRY))) {
+  // Node takes any `exports` but null as the full list of loadable paths.
+  if (exports != null || !lstatSync(join(pkg, ALIAS_ENTRY), { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`published keenable-cli aliases require("@keenable/cli/${ALIAS_ENTRY}"): keep that path`);
   }
 }
