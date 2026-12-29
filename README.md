@@ -118,8 +118,9 @@ delete it, and each delivery with results is [billed](https://docs.keenable.ai/p
 
 ```bash
 keenable monitors create "OpenSSL CVEs" --live
-keenable monitors pause <ID>             # the id that create printed
 ```
+
+To stop it, run `keenable monitors pause mon_123` with the `id` that `create` printed.
 
 In scripts, the [exit code](https://github.com/keenableai/keenable-cli/blob/main/docs/reference.md#errors-and-exit-codes-in-scripts) says what went
 wrong: rate limited, out of credits, page not found, and so on.
