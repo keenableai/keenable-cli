@@ -65,8 +65,9 @@ try {
   const prefix = join(work, "global");
   mkdirSync(join(prefix, "lib"), { recursive: true });
   npm(["install", "--global", `./keenable-cli-${alias.version}.tgz`], { ...env, npm_config_prefix: prefix });
-  const shim = windows ? join(prefix, "keenable.cmd") : join(prefix, "bin", "keenable");
-  const aliased = spawnSync(`"${shim}" --version`, { encoding: "utf8", shell: true, env });
+  // The folder stays out of the command, where a shell would expand a `$` in it.
+  const shim = windows ? ".\\keenable.cmd" : join(prefix, "bin", "keenable");
+  const aliased = spawnSync(shim, ["--version"], { cwd: prefix, encoding: "utf8", shell: windows, env });
   assert.deepEqual([aliased.status, aliased.stdout], [0, "keenable 0.15.0\n"], aliased.stderr);
 
   // A main package that hides or lacks the file published aliases load is refused.
