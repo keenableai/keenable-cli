@@ -187,42 +187,60 @@ pub fn all_ides() -> Vec<IDEDef> {
 }
 
 /// Check if an IDE is "detected": its folder exists (it has run), or the
-/// client itself is installed.
+/// client itself is installed and reads the profile we write.
 pub fn is_detected(ide: &IDEDef) -> bool {
     let has_folder = match &ide.detect_path {
         Some(p) => p.exists() || ide.config_path.exists(),
         None => ide.config_path.parent().is_some_and(|p| p.exists()),
     };
-    has_folder || app_installed(&ide.app)
+    has_folder || (relocated_by(ide.flag).is_none() && app_installed(&ide.app))
 }
 
-/// Whether the client is installed on this machine. Never under a
-/// `KEENABLE_HOME` override, which keeps a run away from the real profile.
+/// A `KEENABLE_HOME` override keeps a run away from the real profile: its
+/// apps and its profile variables don't count.
+fn home_overridden() -> bool {
+    std::env::var_os("KEENABLE_HOME").is_some_and(|v| !v.is_empty())
+}
+
+/// The variable that makes this client read its config from another folder
+/// than the one we write, if it is set. We don't follow it.
+pub fn relocated_by(flag: &str) -> Option<&'static str> {
+    let (var, default) = match flag {
+        "claude-code" => ("CLAUDE_CONFIG_DIR", ".claude"),
+        "codex" => ("CODEX_HOME", ".codex"),
+        "opencode" | "devin" => ("XDG_CONFIG_HOME", ".config"),
+        _ => return None,
+    };
+    let value = std::env::var_os(var).filter(|v| !v.is_empty())?;
+    let default = crate::config::home_dir()?.join(default);
+    (!home_overridden() && Path::new(&value) != default).then_some(var)
+}
+
+/// Whether the client is installed on this machine.
 fn app_installed(app: &AppPaths) -> bool {
-    if std::env::var_os("KEENABLE_HOME").is_some_and(|v| !v.is_empty()) {
+    if home_overridden() {
         return false;
     }
     let Some(home) = crate::config::home_dir() else {
         return false;
     };
     let path = std::env::var_os("PATH").unwrap_or_default();
-    if command_in(&path, &home, app) {
-        return true;
-    }
-    if cfg!(target_os = "macos") {
-        let dirs = [PathBuf::from("/Applications"), home.join("Applications")];
-        return any_exists(&dirs, app.mac_apps);
-    }
-    if cfg!(windows) {
-        let dir = |var: &str| std::env::var_os(var).map(PathBuf::from);
-        let dirs: Vec<PathBuf> = dir("LOCALAPPDATA")
-            .map(|d| d.join("Programs"))
-            .into_iter()
-            .chain(dir("ProgramFiles"))
-            .collect();
-        return any_exists(&dirs, app.windows_apps);
-    }
-    false
+    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    command_in(&path, &home, app, &windows_drives(&mounts))
+        || (cfg!(target_os = "macos") && any_exists(&mac_app_dirs(&home), app.mac_apps))
+        || (cfg!(windows)
+            && any_exists(&windows_app_dirs(|v| std::env::var_os(v)), app.windows_apps))
+}
+
+fn mac_app_dirs(home: &Path) -> Vec<PathBuf> {
+    vec![PathBuf::from("/Applications"), home.join("Applications")]
+}
+
+/// Per-user installs, then machine-wide ones.
+fn windows_app_dirs(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let local = var("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs"));
+    let machine = var("ProgramFiles").map(PathBuf::from);
+    local.into_iter().chain(machine).collect()
 }
 
 fn any_exists(dirs: &[PathBuf], names: &[&str]) -> bool {
@@ -230,25 +248,38 @@ fn any_exists(dirs: &[PathBuf], names: &[&str]) -> bool {
         .any(|dir| names.iter().any(|name| dir.join(name).exists()))
 }
 
-/// Whether one of the client's commands is in `path` (a `PATH` value) or
-/// where its installer puts it under `home`. Relative entries are skipped (a
-/// file in the current folder is not an install), and so are WSL's Windows
-/// drives (`/mnt/c/…`): a Windows client reads the Windows profile.
-fn command_in(path: &std::ffi::OsStr, home: &Path, app: &AppPaths) -> bool {
-    std::env::split_paths(path)
-        .filter(|dir| dir.is_absolute() && !is_wsl_drive(dir))
-        .chain([home.join(".local/bin")])
-        .any(|dir| app.commands.iter().any(|c| is_command(&dir.join(c))))
-        || app.home_command.is_some_and(|c| is_command(&home.join(c)))
+/// The folders WSL mounts Windows drives on, from `/proc/mounts`: those
+/// lines name `drvfs` as the type, the source or an option, by WSL version.
+fn windows_drives(mounts: &str) -> Vec<PathBuf> {
+    mounts
+        .lines()
+        .filter(|line| line.contains("drvfs"))
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .map(PathBuf::from)
+        .collect()
 }
 
-fn is_wsl_drive(dir: &Path) -> bool {
-    cfg!(target_os = "linux")
-        && dir
-            .strip_prefix("/mnt")
-            .ok()
-            .and_then(|rest| rest.components().next())
-            .is_some_and(|drive| drive.as_os_str().len() == 1)
+/// Whether one of the client's commands is in `path` (a `PATH` value) or
+/// where its installer puts it under `home`. Relative entries are skipped (a
+/// file in the current folder is not an install), and so are commands on
+/// `windows_drives`: a Windows client started from WSL reads the Windows
+/// profile.
+fn command_in(
+    path: &std::ffi::OsStr,
+    home: &Path,
+    app: &AppPaths,
+    windows_drives: &[PathBuf],
+) -> bool {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .chain([home.join(".local/bin")])
+        .flat_map(|dir| app.commands.iter().map(move |c| dir.join(c)))
+        .chain(app.home_command.map(|c| home.join(c)))
+        .filter(|command| is_command(command))
+        .any(|command| {
+            let real = command.canonicalize().unwrap_or(command);
+            !windows_drives.iter().any(|drive| real.starts_with(drive))
+        })
 }
 
 /// An executable file at `path` (on Windows, with an executable extension).
@@ -557,6 +588,7 @@ pub fn extract_entry_api_key(entry: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::mcp_common::tests::TempDir;
 
     #[test]
     fn a_toml_parse_error_never_quotes_the_file() {
@@ -769,38 +801,99 @@ mod tests {
     #[test]
     fn a_client_command_is_found_before_its_first_run() {
         use std::os::unix::fs::PermissionsExt;
-        let home = std::env::temp_dir().join(format!("keenable-app-{}", std::process::id()));
+        let root = TempDir::new("commands");
+        // As command_in resolves it (macOS: /var is a link).
+        let home = root.0.canonicalize().unwrap();
         let bin = home.join("bin");
         let command = |path: PathBuf, mode: u32| {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, "").unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         };
-        let found = |flag: &str| command_in(bin.as_os_str(), &home, &ide(flag).app);
+        let found = |flag: &str| command_in(bin.as_os_str(), &home, &ide(flag).app, &[]);
 
         command(bin.join("codex"), 0o755);
         command(bin.join("claude"), 0o644); // not executable
         command(bin.join("agent"), 0o755); // Cursor's CLI or Grok's: can't tell
         command(bin.join("devin"), 0o755); // the Devin CLI, not Devin Desktop
-        let first: Vec<bool> = ["codex", "claude-code", "cursor", "devin", "opencode"]
-            .iter()
-            .map(|f| found(f))
-            .collect();
+        assert!(found("codex"));
+        for flag in ["claude-code", "cursor", "devin", "opencode"] {
+            assert!(!found(flag), "{flag}");
+        }
         // Installer folders that may not be on PATH.
         command(home.join(".local/bin/cursor-agent"), 0o755);
         command(home.join(".opencode/bin/opencode"), 0o755);
-        let second = (found("cursor"), found("opencode"));
-        fs::remove_dir_all(&home).unwrap();
+        assert!(found("cursor") && found("opencode"));
 
-        assert_eq!(first, [true, false, false, false, false]);
-        assert_eq!(second, (true, true));
+        // On a Windows drive, directly or through a link: not this profile's.
+        let drive = home.join("c");
+        command(drive.join("cursor"), 0o755);
+        let links = home.join("links");
+        fs::create_dir(&links).unwrap();
+        std::os::unix::fs::symlink(drive.join("cursor"), links.join("cursor")).unwrap();
+        let other = home.join("other-home");
+        for dir in [&drive, &links] {
+            let on = |drives: &[PathBuf]| {
+                command_in(dir.as_os_str(), &other, &ide("cursor").app, drives)
+            };
+            assert!(on(&[]) && !on(std::slice::from_ref(&drive)), "{dir:?}");
+        }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn only_wsl_drives_are_skipped() {
-        assert!(is_wsl_drive(Path::new("/mnt/c/Users/x/bin")));
-        assert!(!is_wsl_drive(Path::new("/mnt/data/bin")));
-        assert!(!is_wsl_drive(Path::new("/usr/bin")));
+    fn windows_drives_are_told_by_their_mount_not_their_name() {
+        let mounts = "/dev/sdb1 /mnt/d ext4 rw 0 0\n\
+                      C:\\134 /c 9p rw,aname=drvfs;path=C:\\;uid=1000 0 0\n\
+                      E: /mnt/e drvfs rw 0 0\n\
+                      host /share 9p rw,trans=virtio 0 0\n";
+        assert_eq!(
+            windows_drives(mounts),
+            [PathBuf::from("/c"), PathBuf::from("/mnt/e")]
+        );
+    }
+
+    #[test]
+    fn a_desktop_app_is_found_in_the_user_and_the_machine_folder() {
+        let root = TempDir::new("apps");
+        let var = |name: &str| match name {
+            "LOCALAPPDATA" => Some(root.0.join("local").into_os_string()),
+            "ProgramFiles" => Some(root.0.join("machine").into_os_string()),
+            _ => None,
+        };
+        let windows = windows_app_dirs(var);
+        assert_eq!(
+            windows,
+            [root.0.join("local/Programs"), root.0.join("machine")]
+        );
+        let mac = mac_app_dirs(&root.0);
+        assert_eq!(
+            mac,
+            [PathBuf::from("/Applications"), root.0.join("Applications")]
+        );
+
+        let found_in = |dir: &Path, name: &str, names: &[&str], dirs: &[PathBuf]| {
+            assert!(!any_exists(dirs, names), "{name}");
+            fs::create_dir_all(dir.join(name)).unwrap();
+            let found = any_exists(dirs, names);
+            fs::remove_dir_all(dir.join(name)).unwrap();
+            found
+        };
+        for flag in ["cursor", "windsurf"] {
+            let app = ide(flag).app;
+            for dir in &windows {
+                assert!(found_in(
+                    dir,
+                    app.windows_apps[0],
+                    app.windows_apps,
+                    &windows
+                ));
+            }
+        }
+        for flag in ["cursor", "windsurf", "devin", "codex", "opencode"] {
+            let app = ide(flag).app;
+            for name in app.mac_apps {
+                assert!(found_in(&mac[1], name, app.mac_apps, &mac[1..]), "{name}");
+            }
+        }
     }
 }

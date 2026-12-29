@@ -343,22 +343,16 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
     } else {
         let is_all = selected_flags.contains(&"all".to_string());
 
-        let targets: Vec<&IDEDef> = if is_all {
-            detected.clone()
-        } else {
-            // Named by the user, so configured even when not detected: the
-            // app may be somewhere we don't look, or not have run yet.
-            all.iter()
-                .filter(|ide| selected_flags.contains(&ide.flag.to_string()))
-                .collect()
-        };
-
-        if is_all && selected_flags.len() > 1 {
-            ui::warning("--all selects every detected client; individual client flags are ignored");
-        }
-        if !is_all {
-            warn_unmatched_flags(&selected_flags, &all, &detected);
-        }
+        // --all: the detected clients. Named by the user: configured even
+        // when not detected, since the app may be somewhere we don't look.
+        let targets: Vec<&IDEDef> = all
+            .iter()
+            .filter(|ide| {
+                selected_flags.iter().any(|f| f == ide.flag)
+                    || (is_all && detected.iter().any(|d| d.flag == ide.flag))
+            })
+            .collect();
+        warn_undetected(&selected_flags, &detected, &targets);
 
         if targets.is_empty() {
             ui::error("No matching clients found to configure");
@@ -383,19 +377,18 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
         }
 
         let mut all_ok = true;
-        let mut tools_off: Vec<&IDEDef> = Vec::new();
+        let mut configured: Vec<(&IDEDef, bool)> = Vec::new();
         for ide in &targets {
             ui::label(ide.name);
             let ok = configure_ide(ide, api_key.as_deref(), &plan);
             all_ok &= ok;
-            if ok && ide.has_standard_tools && !keep_builtin {
-                tools_off.push(ide);
-            }
+            configured.push((ide, ok));
             show_recommendations(ide);
         }
-        for ide in tools_off {
-            eprintln!();
-            ui::info(&builtin_tools_off_note(ide));
+        if !keep_builtin {
+            for (ide, ok) in configured {
+                print_builtin_tools_off(ide, ok);
+            }
         }
 
         eprintln!();
@@ -427,18 +420,62 @@ fn standard_tools(ide: &IDEDef) -> &'static [&'static str] {
     }
 }
 
-/// Said after configuring, so nobody finds the tools missing later.
-/// (`--keep-builtin-tools` alone turns nothing back on: reset comes first.)
-fn builtin_tools_off_note(ide: &IDEDef) -> String {
-    let tools = standard_tools(ide);
-    format!(
-        "{}'s built-in {} {} off, so it searches with Keenable. To have both, run `keenable {RESET_CMD} --{}`, then `{}`",
+/// The standard tools of `ide` that its config denies now.
+fn standard_tools_off(ide: &IDEDef) -> Vec<&'static str> {
+    if ide.flag == "opencode" {
+        let config = read_config_lenient(&ide.config_path);
+        let denied =
+            |tool: &str| config.pointer(&format!("/permission/{tool}")) == Some(&json!("deny"));
+        return standard_tools(ide)
+            .iter()
+            .copied()
+            .filter(|t| denied(t))
+            .collect();
+    }
+    let settings = claude_code_settings_path()
+        .map(|p| read_config_lenient(&p))
+        .unwrap_or_default();
+    let denied = permission_list(&settings, "deny");
+    standard_tools(ide)
+        .iter()
+        .copied()
+        .filter(|t| denied.iter().any(|d| d == t))
+        .collect()
+}
+
+/// Said after configuring, so nobody finds the tools missing later. Read
+/// from the config, not from `ok`: the tools can be off although adding
+/// Keenable failed (Claude Code keeps them in two files).
+fn print_builtin_tools_off(ide: &IDEDef, ok: bool) {
+    if !ide.has_standard_tools {
+        return;
+    }
+    let off = standard_tools_off(ide);
+    if off.is_empty() {
+        return;
+    }
+    let state = format!(
+        "{}'s built-in {} {} off",
         ide.name,
-        tools.join(" and "),
-        if tools.len() == 1 { "is" } else { "are" },
-        ide.flag,
-        configure_command(ide.flag, true)
-    )
+        off.join(" and "),
+        if off.len() == 1 { "is" } else { "are" },
+    );
+    let reset = format!("keenable {RESET_CMD} --{}", ide.flag);
+    eprintln!();
+    // The commands are never wrapped: a flag on the next line is lost when
+    // copied. `--keep-builtin-tools` alone turns nothing on: reset comes first.
+    if ok {
+        ui::info(&format!(
+            "{state}, so it searches with Keenable. To have both, undo what configure-mcp turned off (denies you added yourself stay), then add Keenable again:"
+        ));
+        ui::command_hint(&reset);
+        ui::command_hint(&configure_command(ide.flag, true));
+    } else {
+        ui::warning(&format!(
+            "{state}, although its setup did not finish. To turn on what configure-mcp turned off:"
+        ));
+        ui::command_hint(&reset);
+    }
 }
 
 // ── --verify ────────────────────────────────────────────────────────
@@ -875,6 +912,12 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
     ui::label("Planned changes");
     for ide in targets {
         ui::label(ide.name);
+        if let Some(var) = relocated_by(ide.flag) {
+            ui::sub_warning(&format!(
+                "{var} is set, so {} reads its config from another folder, which configure-mcp doesn't write: add Keenable there by hand",
+                ide.name
+            ));
+        }
         ui::sub_info(&format!(
             "{}: add or update the {} MCP entry, remove duplicate Keenable entries",
             display_path(&ide.config_path),
@@ -1744,20 +1787,17 @@ pub fn clients_holding_api_key() -> Vec<&'static str> {
         .collect()
 }
 
-fn warn_unmatched_flags(selected_flags: &[String], all: &[IDEDef], detected: &[&IDEDef]) {
+fn warn_undetected(selected_flags: &[String], detected: &[&IDEDef], targets: &[&IDEDef]) {
     for flag in selected_flags {
-        let matched = all.iter().any(|ide| ide.flag == flag.as_str());
-        let detected_match = detected.iter().any(|ide| ide.flag == flag.as_str());
-        if !matched {
-            ui::warning(&format!("Unknown client: --{}", flag));
-        } else if !detected_match {
-            let ide_name = all
-                .iter()
-                .find(|ide| ide.flag == flag.as_str())
-                .unwrap()
-                .name;
+        if flag != "all" && !targets.iter().any(|ide| ide.flag == flag) {
+            ui::warning(&format!("Unknown client: --{flag}"));
+        }
+    }
+    for ide in targets {
+        if !detected.iter().any(|d| d.flag == ide.flag) {
             ui::warning(&format!(
-                "{ide_name} was not found on this machine: configuring it anyway, since you named it"
+                "{} was not found on this machine: configuring it anyway, since you named it",
+                ide.name
             ));
         }
     }
@@ -2639,17 +2679,17 @@ fn clean_codex_apps_cache() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::Path;
 
     /// A fresh directory under the system temp dir, removed when dropped.
-    struct TempDir(PathBuf);
+    pub(crate) struct TempDir(pub(crate) PathBuf);
 
     impl TempDir {
         /// Creates a new directory with `create_dir`, which fails if the path
         /// exists, so the guard only ever deletes a directory it made.
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

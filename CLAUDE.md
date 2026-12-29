@@ -409,9 +409,9 @@ Both modes share a common structure: a "Keenable CLI" section (API key check) fo
 
 **Client detection:**
 - Supported: Claude Code, Cursor, Devin Desktop (`~/.config/devin/mcp_config.json`, URL under `url`), Windsurf (legacy `~/.codeium/windsurf/mcp_config.json`, URL under `serverUrl`), Codex, OpenCode
-- Detection (`ide::is_detected`): the client's folder exists (`detect_path`, else the config file's parent), or the client is installed (`AppPaths`: a command on `PATH`, in `~/.local/bin` or where its installer puts it; a macOS bundle; a Windows executable), for one that hasn't run yet. Names shared with another product (`agent`, `devin`) don't count, nor do relative `PATH` entries or WSL's `/mnt/<drive>`. The app lookup is off under `KEENABLE_HOME`, so tests never see the machine's own clients.
-- `--all` takes the detected clients (none: exit 1). A client named by its flag is configured even when not detected, with a warning (`warn_unmatched_flags`), never skipped.
-- After configuring, `builtin_tools_off_note` says for each client which built-in tools are off and how to have both.
+- Detection (`ide::is_detected`): the client's folder exists (`detect_path`, else the config file's parent), or the client is installed (`AppPaths`: a command on `PATH`, in `~/.local/bin` or where its installer puts it; a macOS bundle; a Windows executable), for one that hasn't run yet. Names shared with another product (`agent`, `devin`) don't count, nor do relative `PATH` entries or commands on a Windows drive under WSL (`windows_drives`, from `/proc/mounts`). A client whose profile a variable moves (`relocated_by`: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CONFIG_HOME`) isn't detected by its app, and the plan warns, since only the default files are written. The app lookup is off under `KEENABLE_HOME`, so tests never see the machine's own clients.
+- `--all` takes the detected clients (none: exit 1). A client named by its flag is configured even when not detected, with a warning (`warn_undetected`), never skipped, also next to `--all`.
+- After configuring, `print_builtin_tools_off` reads which built-in tools each client now denies and says how to have both, or how to undo it when that client's setup failed.
 
 **Client-specific flags:**
 `--claude-code`, `--cursor`, `--devin`, `--windsurf`, `--codex`, `--opencode`, `--all`
