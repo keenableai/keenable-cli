@@ -218,10 +218,9 @@ pub fn relocated_by(flag: &str) -> Option<&'static str> {
     (moved && !home_overridden()).then_some(var)
 }
 
-/// The variable that keeps an installed client from being detected: it is
-/// here, but reads a config we don't write.
-pub fn installed_but_relocated(ide: &IDEDef) -> Option<&'static str> {
-    relocated_by(ide.flag).filter(|_| !is_detected(ide) && app_installed(&ide.app))
+/// Installed, but not detected because it reads a config we don't write.
+pub fn installed_but_relocated(ide: &IDEDef) -> bool {
+    relocated_by(ide.flag).is_some() && !is_detected(ide) && app_installed(&ide.app)
 }
 
 /// Whether the client is installed on this machine.

@@ -750,11 +750,16 @@ fn configure_ide(ide: &IDEDef, api_key: Option<&str>, plan: &ConfigurePlan) -> b
     // Step 3: Disable standard tools where the client has them, unless the
     // user chose to keep them.
     if ide.has_standard_tools {
-        // A fresh setup: record that configure owns no deny so far, so reset
-        // leaves the user's own. An existing entry without a record is an
-        // older setup whose denies configure made: leave it unrecorded, so
-        // reset removes them as before.
-        if existing.is_none() {
+        // A fresh setup that leaves the denies as they are: record that
+        // configure owns none, so reset leaves the user's own. An existing
+        // entry (under any name) without a record is an older setup whose
+        // denies configure made: leave it unrecorded, so reset removes them
+        // as before. Denies this run adds are recorded once written; until
+        // then reset must be able to remove them too.
+        let leaves_denies = plan.keep_builtin
+            || relocated_by(ide.flag).is_some()
+            || standard_tools_off(ide).len() == standard_tools(ide).len();
+        if existing.is_none() && duplicate_entries.is_empty() && leaves_denies {
             if ide.flag == "claude-code" && config::get_managed_deny_tools().is_none() {
                 config::add_managed_deny_tools(&[]);
             }
@@ -923,11 +928,8 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
     ui::label("Planned changes");
     for ide in targets {
         ui::label(ide.name);
-        if let Some(var) = relocated_by(ide.flag) {
-            ui::sub_warning(&format!(
-                "{var} is set, so {} reads another config, which configure-mcp doesn't write: add Keenable there by hand",
-                ide.name
-            ));
+        if let Some(issue) = relocated_issue(ide) {
+            ui::sub_warning(&issue);
         }
         ui::sub_info(&format!(
             "{}: add or update the {} MCP entry, remove duplicate Keenable entries",
@@ -1287,7 +1289,10 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
         let issues = status_issues(ide, &status);
         let has_issues = !issues.is_empty();
 
-        if !status.has_entry {
+        if !status.has_entry && relocated_by(ide.flag).is_some() {
+            eprintln!("   {} {}", "⚠".yellow(), ide.name.yellow());
+            show_status_issues(&Vec::from_iter(relocated_issue(ide)));
+        } else if !status.has_entry {
             needs.push((ide.flag, keeps));
             eprintln!("   {} {}", "✗".red(), ide.name);
             eprintln!(
@@ -1349,18 +1354,31 @@ fn show_status_issues(issues: &[String]) {
 }
 
 /// Whether running configure-mcp for this client would change something:
-/// no Keenable entry yet, or any issue of kind `Configure`.
+/// no Keenable entry yet (in the config the client reads), or any issue of
+/// kind `Configure`.
 fn needs_configure(ide: &IDEDef, status: &ProductStatus) -> bool {
-    !status.has_entry
+    (!status.has_entry && relocated_by(ide.flag).is_none())
         || classified_issues(ide, status)
             .iter()
             .any(|i| i.kind == IssueKind::Configure)
 }
 
+/// Said wherever a client reads a config we neither check nor write.
+fn relocated_issue(ide: &IDEDef) -> Option<String> {
+    let var = relocated_by(ide.flag)?;
+    Some(format!(
+        "{var} is set, so {} reads another config, which configure-mcp doesn't check or write: add Keenable there by hand, if it isn't there yet",
+        ide.name
+    ))
+}
+
 /// Built-in tools still on, and not because the user chose
-/// `--keep-builtin-tools`.
+/// `--keep-builtin-tools` or because configure leaves them (moved config).
 fn standard_tools_issue(ide: &IDEDef, status: &ProductStatus) -> bool {
-    ide.has_standard_tools && !status.standard_tools_disabled && !status.builtin_tools_kept
+    ide.has_standard_tools
+        && !status.standard_tools_disabled
+        && !status.builtin_tools_kept
+        && relocated_by(ide.flag).is_none()
 }
 
 /// Transport names that are printed back as they are; any other `type` is
@@ -1519,7 +1537,7 @@ pub enum IssueKind {
     /// Running configure-mcp for the client fixes it.
     Configure,
     /// The user edits the file: configure-mcp never rewrites it (another
-    /// server's Cursor entry).
+    /// server's Cursor entry, a config moved by a variable).
     HandEdit,
     /// Only reported (other search MCPs): nothing to run.
     Advisory,
@@ -1545,6 +1563,9 @@ fn classified_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<StatusIssue> {
     use IssueKind::*;
     let mut issues = Vec::new();
     let mut push = |kind, message: String| issues.push(StatusIssue { kind, message });
+    if let Some(issue) = relocated_issue(ide) {
+        push(HandEdit, issue);
+    }
     if status.uses_legacy_npx {
         push(
             Configure,
@@ -1652,10 +1673,14 @@ pub struct ClientReport {
     /// Recorded `--keep-builtin-tools`: the repair command keeps it.
     #[serde(skip)]
     pub keeps_builtin_tools: bool,
-    /// Cursor entries of other servers that make cursor-agent drop the file,
-    /// with what to change: configure-mcp doesn't fix those.
+    /// What to change by hand, since configure-mcp doesn't: Cursor entries
+    /// of other servers that make cursor-agent drop the file, or a config
+    /// moved by a variable.
     #[serde(skip)]
     pub hand_fix: Option<String>,
+    /// It reads another config than the one checked here.
+    #[serde(skip)]
+    pub relocated: bool,
     /// Running configure-mcp for it would change something (see
     /// `needs_configure`): not for a hand edit or another search MCP alone.
     #[serde(skip)]
@@ -1687,7 +1712,8 @@ pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
             if status.has_entry {
                 issues.extend(status_issues(ide, &status));
             } else {
-                // Configuring alone won't make the file load: say so now.
+                // Configuring alone won't make it load: say so now.
+                issues.extend(relocated_issue(ide));
                 issues.extend(rejected_siblings_issue(ide, &status.rejected_siblings));
             }
             ClientReport {
@@ -1699,12 +1725,22 @@ pub fn client_reports(api_key: Option<&str>) -> Vec<ClientReport> {
                 unreadable,
                 keeps_builtin_tools: config::keeps_builtin_tools(ide.flag),
                 needs_configure: needs_configure(ide, &status),
-                hand_fix: (!status.rejected_siblings.is_empty()).then(|| {
-                    ui::one_line(&rejected_siblings_fix(
-                        &status.rejected_siblings,
-                        &ide.config_path,
-                    ))
-                }),
+                hand_fix: relocated_by(ide.flag)
+                    .map(|var| {
+                        format!(
+                            "Add Keenable by hand to the config {} reads with {var} set",
+                            ide.name
+                        )
+                    })
+                    .or_else(|| {
+                        (!status.rejected_siblings.is_empty()).then(|| {
+                            ui::one_line(&rejected_siblings_fix(
+                                &status.rejected_siblings,
+                                &ide.config_path,
+                            ))
+                        })
+                    }),
+                relocated: relocated_by(ide.flag).is_some(),
             }
         })
         .collect()
@@ -1820,12 +1856,10 @@ fn warn_undetected(selected_flags: &[String], detected: &[&IDEDef], targets: &[&
 fn warn_relocated(not_detected: &[&IDEDef], targets: &[&IDEDef]) {
     for ide in not_detected {
         if !targets.iter().any(|t| t.flag == ide.flag)
-            && let Some(var) = installed_but_relocated(ide)
+            && installed_but_relocated(ide)
+            && let Some(issue) = relocated_issue(ide)
         {
-            ui::warning(&format!(
-                "{} is installed, but {var} is set, so it reads another config, which configure-mcp doesn't write: add Keenable there by hand",
-                ide.name
-            ));
+            ui::warning(&issue);
         }
     }
 }

@@ -115,7 +115,7 @@ def test_a_client_with_a_relocated_profile_is_not_set_up_silently(mcp, tmp_path)
     (home / ".cursor").mkdir()
     res = mcp("configure-mcp", "--all", "--yes", key=False, env=env)
     assert res.code == 0 and cursor_cfg(home).exists(), res.err
-    assert "Codex is installed, but CODEX_HOME is set" in " ".join(res.err.split()), res.err
+    assert "CODEX_HOME is set, so Codex reads another config" in " ".join(res.err.split()), res.err
     assert not (home / ".codex").exists()
     named = mcp("configure-mcp", "--codex", "--yes", key=False, env=env)
     assert "CODEX_HOME is set" in named.err, named.err
@@ -131,6 +131,27 @@ def test_a_set_claude_config_dir_keeps_the_builtin_tools(mcp):
     res = mcp("configure-mcp", "--claude-code", "--yes", key=False, env=env)
     assert res.code == 0 and "CLAUDE_CONFIG_DIR is set" in res.err, res.err
     assert not (home / ".claude" / "settings.json").exists()
+    # Running it again would change nothing, so neither command offers it.
+    status = mcp("configure-mcp", key=False, env=env)
+    assert "CLAUDE_CONFIG_DIR is set" in status.err, status.err
+    assert "--claude-code" not in status.err and "not disabled" not in status.err, status.err
+    doctor = mcp("doctor", "--json", key=False, env={**env, "KEENABLE_API_URL": "http://example.com"})
+    check = next(c for c in json.loads(doctor.out)["checks"] if c["name"] == "mcp_clients")
+    assert "CLAUDE_CONFIG_DIR" in check["fix"] and "--claude-code" not in check["fix"], check
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("name", ["keenable", "my-search"])
+def test_reset_after_an_older_setup_still_removes_its_deny(mcp, name):
+    # Set up before ownership was recorded, or interrupted before it was.
+    path = Path(mcp.home) / ".config" / "opencode" / "opencode.json"
+    path.parent.mkdir(parents=True)
+    entry = {"type": "remote", "url": MCP_URL}
+    path.write_text(json.dumps({"mcp": {name: entry}, "permission": {"websearch": "deny"}}))
+    for command in ("configure-mcp", "reset"):
+        res = mcp(command, "--opencode", "--yes", key=False)
+        assert res.code == 0, res.err
+    assert "websearch" not in read_json(path).get("permission", {})
 
 
 @pytest.mark.offline
