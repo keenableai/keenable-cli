@@ -20,6 +20,10 @@ that heading into the version number.
   still exit 1, and `keenable login --api-key -` is unchanged. `--api-key -` on the other commands,
   which was sent as the key `-`, is refused the same way: only `login` reads a key from stdin.
   Hints and help no longer suggest `--api-key` for a one-off key.
+- The CLI is on npm: `npm install -g @keenable/cli`, or `npx @keenable/cli search "query"` without
+  installing. The package downloads the same binary as the installer scripts from the GitHub release.
+  `keenable update --check` reports such an install as `npm` (a new `install_method` value) with
+  `npm install -g @keenable/cli@latest` as its update command, and `keenable update` points there.
 
 ## 0.15.0 - 2026-12-28
 

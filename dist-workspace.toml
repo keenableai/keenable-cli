@@ -8,7 +8,11 @@ cargo-dist-version = "0.31.0"
 # CI backends to support
 ci = "github"
 # The installers to generate for each app
-installers = ["shell", "powershell", "homebrew"]
+installers = ["shell", "powershell", "homebrew", "npm"]
+# The npm package, @keenable/cli: a small wrapper that downloads this release's
+# archive for the user's platform from the GitHub Release
+npm-scope = "@keenable"
+npm-package = "cli"
 # Target platforms to build apps for (Rust target-triple syntax)
 targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"]
 # Unix archives are .tar.gz: the installer script needs no xz on minimal images
@@ -25,7 +29,7 @@ install-updater = false
 # Homebrew tap (must exist as keenableai/homebrew-tap on GitHub)
 tap = "keenableai/homebrew-tap"
 # Publish Homebrew formula on release
-publish-jobs = ["homebrew"]
+publish-jobs = ["homebrew", "npm"]
 # release.yml carries a hand-added workflow_dispatch trigger (see its `on:`)
 allow-dirty = ["ci"]
 

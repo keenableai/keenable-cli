@@ -62,10 +62,11 @@ def test_update_check_json_shape(kn_fresh):
     assert data["current"] == version
     assert data["latest"] and not data["latest"].startswith("v")
     assert isinstance(data["update_available"], bool)
-    assert data["install_method"] in ("installer", "homebrew", "other")
+    assert data["install_method"] in ("installer", "homebrew", "npm", "other")
     expected = {
         "installer": "keenable update",
         "homebrew": "brew update && brew upgrade keenable-cli",
+        "npm": "npm install -g @keenable/cli@latest",
     }
     if data["install_method"] in expected:
         assert data["update_command"] == expected[data["install_method"]]
