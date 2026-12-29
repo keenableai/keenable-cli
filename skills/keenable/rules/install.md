@@ -14,7 +14,7 @@ these methods:
 brew install keenableai/tap/keenable-cli
 
 # macOS and Linux (installer script)
-(curl --proto '=https' --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh || { echo; echo exit 1; }) | sh
+(s=$(curl --proto '=https' --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh) && printf %s "$s" | sh)
 ```
 
 ```powershell

@@ -28,9 +28,12 @@ printf '#!%s\nexit 22\n' "$shell" >"$work/failing/curl"
 printf '#!%s\necho "echo installed"\n' "$shell" >"$work/working/curl"
 chmod +x "$work"/*/curl
 run failing && fail "exit 0 when the download failed"
-# A download that breaks off inside a comment.
-printf '#!%s\nprintf "%%s" "# Copyright"\nexit 18\n' "$shell" >"$work/failing/curl"
-run failing && fail "exit 0 when the download broke off in a comment"
+# A download that breaks off: none of it may run, wherever it was cut.
+for part in 'echo partial; # Copyright' 'echo partial; read -r X <<EOF'; do
+  printf '#!%s\nprintf "%%s" "%s"\nexit 18\n' "$shell" "$part" >"$work/failing/curl"
+  run failing && fail "exit 0 when the download broke off after: $part"
+  grep -q partial "$work/out" && fail "ran part of a download: $part"
+done
 run working || fail "a good download failed"
 grep -qx installed "$work/out" || fail "the installer did not run"
 echo "install one-liner: all tests passed"
