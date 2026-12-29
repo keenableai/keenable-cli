@@ -136,16 +136,19 @@ class Runner:
         cmd = [self.bin, *args]
         if key:
             assert API_KEY, "KEENABLE_API_KEY must be set for API tests"
-            cmd += ["--api-key", API_KEY]
         # KEENABLE_HOME redirects every keenable file path (config, daemon,
         # MCP client configs) under this temp dir. HOME is set too, but on
         # Windows `dirs::home_dir()` ignores it and queries the real profile —
         # KEENABLE_HOME is what actually isolates the run on every platform.
         overrides = env or {}
         env = {**os.environ, "HOME": self.home, "KEENABLE_HOME": self.home}
-        # The CLI honors KEENABLE_API_KEY; tests control auth explicitly via
-        # the --api-key flag, so keep the suite's own key out of the env.
+        # Tests control auth explicitly: key=True passes the suite's key in
+        # KEENABLE_API_KEY (it overrides a stored key and skips the daemon;
+        # `--api-key <KEY>` is refused, as other users can read arguments),
+        # key=False keeps it out of the environment.
         env.pop("KEENABLE_API_KEY", None)
+        if key:
+            env["KEENABLE_API_KEY"] = API_KEY
         # The headless switches change what a command does (KEENABLE_YES skips
         # confirmations, KEENABLE_NON_INTERACTIVE turns `login` into step 1);
         # tests that want them pass them per call.

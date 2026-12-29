@@ -10,6 +10,16 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Breaking:** `--api-key <KEY>` (the key as an argument) is refused on every command, not only
+  `login`: `search`, `fetch`, `status`, `doctor`, `feedback` and `monitors` print an error that
+  names `KEENABLE_API_KEY`, exit 2, send nothing and never print the key. A key given as an
+  argument is visible to other users of the machine while the command runs and stays in the
+  shell history. For a one-off key, set it in the environment
+  (`KEENABLE_API_KEY="$KEY" keenable search "query"`), or save it once with
+  `printenv KEENABLE_API_KEY | keenable login --api-key -`. A blank value (`--api-key ""`) is
+  still exit 1, and `keenable login --api-key -` is unchanged. Hints and help no longer suggest
+  `--api-key` for a one-off key.
+
 ## 0.15.0 - 2026-12-28
 
 - **Breaking:** `keenable login --api-key <KEY>` (the key as an argument) is refused: it prints

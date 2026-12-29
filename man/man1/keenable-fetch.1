@@ -49,7 +49,7 @@ Print only these keys of each result (search result, fetched page, monitor, deli
 Filter the JSON output with a jq expression; prints each value on its own line, strings raw (implies \-\-json)
 .TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
-API key (overrides stored key)
+Not accepted with a key as the value (exit 2: other processes can read arguments). Set KEENABLE_API_KEY instead
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
@@ -82,7 +82,7 @@ Examples:
   keenable fetch https://example.com \-\-max\-chars 200000      Raise the 50000\-char content cap
   keenable fetch https://example.com \-\-session\-id agent\-run\-42   Group with related calls in a session
   keenable fetch https://example.com \-\-client\-model gpt\-5.5      Say which model is calling (analytics)
-  KEENABLE_API_KEY="$KEY" keenable fetch https://example.com   Use a specific API key (or \-\-api\-key)
+  KEENABLE_API_KEY="$KEY" keenable fetch https://example.com   Use a specific API key
   keenable fetch https://example.com \-p \-v                   Show proxy, trusted CAs and full errors
 
 With several URLs, YAML prints `results`: one page or `{url, error}` per URL, in order. The command

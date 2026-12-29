@@ -16,7 +16,7 @@ Print compact JSON on stdout instead of text
 Show network details: proxy in use, trusted CA sources, and the full error chain on failure (also bypasses the background daemon)
 .TP
 \fB\-\-api\-key\fR \fI<API_KEY>\fR
-API key to check (overrides the stored key)
+Not accepted with a key as the value (exit 2: other processes can read arguments). Set KEENABLE_API_KEY to check a key
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
@@ -37,7 +37,7 @@ The stored key is sent only to the API address it was saved for.
 Examples:
   keenable doctor                          Checks at a glance (for humans)
   keenable doctor \-\-json                   {"ok": bool, "checks": [...]} on stdout (for scripts)
-  KEENABLE_API_KEY="$KEY" keenable doctor   Check a specific key (or \-\-api\-key)
+  KEENABLE_API_KEY="$KEY" keenable doctor   Check a specific key
   keenable doctor \-v                       Also show the proxy, trusted CAs and full errors
 
 Then fix what it reports, e.g.: keenable login, keenable configure\-mcp \-\-all

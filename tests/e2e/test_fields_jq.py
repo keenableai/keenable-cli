@@ -64,8 +64,8 @@ def test_jq_runtime_error_exits_1(kn):
 
 
 def test_api_errors_are_not_filtered(kn):
-    res = kn("search", "rust", "--api-key", "keen_bad", "--jq", ".results[].url",
-             "--fields", "url", key=False)
+    res = kn("search", "rust", "--jq", ".results[].url", "--fields", "url",
+             key=False, env={"KEENABLE_API_KEY": "keen_bad"})
     assert res.code == 3  # authentication
     data = res.json()  # the usual JSON error object, untouched by --jq
     assert data["error"] == "Authentication failed"

@@ -319,7 +319,7 @@ fn api_key_check_of(key: &str, source: KeySource, result: Result<Value, ApiError
             let fix = match source {
                 KeySource::Config => format!("{LOGIN_FIX} to save a working key."),
                 KeySource::Flag => {
-                    "Pass a valid key to --api-key, or run `keenable login`.".to_string()
+                    "Set KEENABLE_API_KEY to a valid key, or run `keenable login`.".to_string()
                 }
                 KeySource::Env => {
                     "Set KEENABLE_API_KEY to a valid key, or unset it and run `keenable login`."

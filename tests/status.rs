@@ -88,12 +88,15 @@ async fn json_reports_identity_balance_and_key_source() {
         ]
     );
 
-    // The env var wins over the saved key, and the flag over the env var.
+    // The env var wins over the saved key.
     let env_key = "keen_env_0123456789abcdefENV1";
     let out = keenable(&home, &base, &["status", "--json"], Some(env_key)).await;
     let data = json_out(&out);
     assert_eq!(data["key_source"], "env");
     assert_eq!(data["key"], "keen_…ENV1");
+    // A key as the value of --api-key is refused (other users can read
+    // arguments): exit 2, nothing sent, the key never printed.
+    let before = log.lock().unwrap().len();
     let out = keenable(
         &home,
         &base,
@@ -101,9 +104,11 @@ async fn json_reports_identity_balance_and_key_source() {
         Some(env_key),
     )
     .await;
-    let data = json_out(&out);
-    assert_eq!(data["key_source"], "flag");
-    assert_eq!(data["key"], MASKED);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    assert!(text(&out.stderr).contains("not accepted"));
+    assert_key_hidden(&out);
+    assert_eq!(log.lock().unwrap().len(), before);
     assert!(
         log.lock()
             .unwrap()
@@ -120,13 +125,13 @@ async fn human_report_goes_to_stdout() {
     let (port, _log) = spawn_stub(ok_routes()).await;
     let base = format!("http://127.0.0.1:{port}");
     let home = temp_home("human");
-    let out = keenable(&home, &base, &["status", "--api-key", KEY], None).await;
+    let out = keenable(&home, &base, &["status"], Some(KEY)).await;
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_key_hidden(&out);
     let stdout = text(&out.stdout);
     for want in [
         "Logged in to Example Inc as dev@example.com",
-        &format!("Key: {MASKED} (from --api-key)"),
+        &format!("Key: {MASKED} (from KEENABLE_API_KEY)"),
         "Balance: $12.34 (https://keenable.ai/console/billing)",
         &format!("API: {base}"),
         "Default mode: not set",

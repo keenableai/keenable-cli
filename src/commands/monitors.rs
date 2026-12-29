@@ -106,9 +106,7 @@ fn key_required() -> ApiError {
         error: "API key required".into(),
         error_type: Some("authentication_error".into()),
         message: Some("Monitors need an API key; there is no keyless access.".into()),
-        transport_hint: Some(
-            "Run `keenable login`, or pass a key with --api-key or KEENABLE_API_KEY.".into(),
-        ),
+        transport_hint: Some("Run `keenable login`, or set KEENABLE_API_KEY.".into()),
         ..Default::default()
     }
 }

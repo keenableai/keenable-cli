@@ -189,12 +189,18 @@ async fn keenable(home: &Path, api_url: &str, args: &[&str], envs: &[(&str, &str
         .unwrap()
 }
 
-/// Runs `keenable monitors <args> --api-key keen_test` against the stub.
+/// The key every keyed run here uses, from `KEENABLE_API_KEY`: `--api-key
+/// <KEY>` is refused (other users of the machine can read arguments).
+const KEY_ENV: (&str, &str) = ("KEENABLE_API_KEY", "keen_test");
+
+/// Runs `keenable monitors <args>` with `KEENABLE_API_KEY=keen_test` against
+/// the stub.
 async fn monitors(stub: &Stub, args: &[&str]) -> (Output, String, String) {
     monitors_with_env(stub, args, &[]).await
 }
 
-/// `monitors` with extra environment variables set.
+/// `monitors` with extra environment variables set (after the key, so they
+/// can replace it).
 async fn monitors_with_env(
     stub: &Stub,
     args: &[&str],
@@ -203,8 +209,8 @@ async fn monitors_with_env(
     let home = Home::new("run");
     let mut all = vec!["monitors"];
     all.extend_from_slice(args);
-    all.extend_from_slice(&["--api-key", "keen_test"]);
-    let out = keenable(&home.0, &stub.base, &all, envs).await;
+    let envs = [&[KEY_ENV][..], envs].concat();
+    let out = keenable(&home.0, &stub.base, &all, &envs).await;
     let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
     (out, stdout, stderr)
 }
@@ -372,8 +378,8 @@ async fn pretty_output_drops_terminal_control_characters() {
 async fn live(stub: &Stub, home: &Home, args: &[&str]) -> Output {
     let mut all = vec!["monitors"];
     all.extend_from_slice(args);
-    all.extend_from_slice(&["--api-key", "keen_test", "--json"]);
-    keenable(&home.0, &stub.base, &all, &[]).await
+    all.push("--json");
+    keenable(&home.0, &stub.base, &all, &[KEY_ENV]).await
 }
 
 #[tokio::test]
@@ -567,15 +573,13 @@ async fn live_deleted_filter_and_credential_binding() {
         "https://example.com/hook",
         "--webhook-header-env",
         "Authorization=HOOK_TEST",
-        "--api-key",
-        "test",
         "--json",
     ];
     let out = keenable(
         &home.0,
         &stub.base,
         &args,
-        &[("HOOK_TEST", "Bearer sample")],
+        &[("HOOK_TEST", "Bearer sample"), ("KEENABLE_API_KEY", "test")],
     )
     .await;
     assert!(out.status.success());
@@ -638,26 +642,10 @@ async fn live_delete_shows_when_it_can_be_restored() {
     .await;
     let home = Home::new("deleted-view");
     for args in [
-        &[
-            "monitors",
-            "delete",
-            "m",
-            "--yes",
-            "--api-key",
-            "keen_test",
-            "-p",
-        ][..],
-        &[
-            "monitors",
-            "list",
-            "--status",
-            "deleted",
-            "--api-key",
-            "keen_test",
-            "-p",
-        ][..],
+        &["monitors", "delete", "m", "--yes", "-p"][..],
+        &["monitors", "list", "--status", "deleted", "-p"][..],
     ] {
-        let out = keenable(&home.0, &stub.base, args, &[]).await;
+        let out = keenable(&home.0, &stub.base, args, &[KEY_ENV]).await;
         assert!(out.status.success(), "{}", text(&out.stderr));
         let stdout = text(&out.stdout);
         for expected in [
@@ -841,8 +829,8 @@ async fn an_account_override_gets_the_cursor_only_from_page_two_to_three() {
 #[tokio::test]
 async fn the_next_page_hint_falls_back_when_the_command_cant_be_printed() {
     let page = |cursor: Value| json!({"data": [], "has_more": true, "next_cursor": cursor});
-    // A one-shot --api-key is never echoed: the cursor alone, to put in
-    // place of any --cursor.
+    // A one-shot KEENABLE_API_KEY is never echoed: the cursor alone, to put
+    // in place of any --cursor.
     let stub = Stub::start(Routes::from([(
         "GET /v2/monitors",
         (200, page("cur_3".into())),

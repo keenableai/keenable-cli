@@ -1,7 +1,7 @@
 """Stored-login + daemon path — the flow real users actually take.
 
-Everything else in the suite passes --api-key, which skips the daemon and goes
-direct HTTP. These tests run `keenable login --api-key` once, then exercise
+Everything else in the suite passes the key in KEENABLE_API_KEY, which skips
+the daemon and goes direct HTTP. These tests run `keenable login --api-key` once, then exercise
 search/fetch WITHOUT the flag, so the stored key is resolved from
 config and requests go through the background daemon. Logout flips the same
 commands to the public (free-tier) endpoints.

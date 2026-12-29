@@ -38,7 +38,7 @@ def test_status_json_with_a_key(home):
     assert res.code == 0, res.out + res.err
     data = res.json()
     assert data["authenticated"] is True
-    assert data["key_source"] == "flag"
+    assert data["key_source"] == "env"
     assert data["key"] == masked(API_KEY)
     assert data["api_url"] == "https://api.keenable.ai"
     assert data["org"]["id"], data
@@ -58,7 +58,7 @@ def test_status_human_with_a_key(home):
     # The report on stdout, the header on stderr.
     assert "keenable status" in res.err
     assert "Logged in" in res.out
-    assert f"Key: {masked(API_KEY)} (from --api-key)" in res.out
+    assert f"Key: {masked(API_KEY)} (from KEENABLE_API_KEY)" in res.out
     assert "API: https://api.keenable.ai" in res.out
     assert API_KEY not in res.out + res.err
 
@@ -95,7 +95,7 @@ def test_status_keyless(home):
 
 
 def test_status_invalid_key_exits_3(home):
-    res = home("status", "--json", "--api-key", "keen_invalid_e2e_0000000000000000", key=False)
+    res = home("status", "--json", key=False, env={"KEENABLE_API_KEY": "keen_invalid_e2e_0000000000000000"})
     assert res.code == 3, res.out + res.err
     data = res.json()
     assert data["error"]

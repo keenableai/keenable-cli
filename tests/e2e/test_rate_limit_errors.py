@@ -71,8 +71,10 @@ def stub(short_home):
                "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
         runner = Runner(short_home)
 
-        def run(*args: str):
-            return runner(*args, key=False, env=env)
+        def run(*args: str, key: str | None = None):
+            # A key goes in KEENABLE_API_KEY: `--api-key <KEY>` is refused.
+            return runner(*args, key=False,
+                          env={**env, "KEENABLE_API_KEY": key} if key else env)
 
         return run
 
@@ -131,7 +133,7 @@ def test_keyless_429_keeps_the_billing_url_the_api_sent(stub):
 def test_keyed_429_has_no_billing_url(stub):
     run = stub(429, {"error": "Rate limit exceeded", "message": "Too many requests."},
                {"Retry-After": "3720"})
-    res = run("search", "q", "--api-key", OFFLINE_KEY)
+    res = run("search", "q", key=OFFLINE_KEY)
     assert res.code == 4, res.err
     data = res.yaml()
     assert "billing_url" not in data, data
@@ -155,14 +157,14 @@ def test_out_of_credits_has_billing_url(stub):
                      "code": "insufficient_credits",
                      "message": "This month's free requests and the purchased credits are used up.",
                      "fix": "Retrying returns the same 402 until credits are added."})
-    res = run("search", "q", "--api-key", OFFLINE_KEY)
+    res = run("search", "q", key=OFFLINE_KEY)
     assert res.code == 5, res.err
     data = res.yaml()
     assert data["billing_url"] == CONSOLE_URL
     assert list(data)[-3:] == ["hint", "billing_url", "status"]
     assert "Out of credits" in data["hint"]
 
-    res = run("search", "q", "--api-key", OFFLINE_KEY, "-p")
+    res = run("search", "q", "-p", key=OFFLINE_KEY)
     assert res.code == 5
     assert f"Add credits: {CONSOLE_URL}" in res.err, res.err
 

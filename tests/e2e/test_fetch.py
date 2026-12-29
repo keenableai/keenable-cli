@@ -110,8 +110,9 @@ def test_json_fetch_conflicts_with_pretty(kn):
 
 
 def test_json_fetch_error_has_the_yaml_keys(kn):
-    yaml_res = kn("fetch", "https://example.com", "--api-key", "keen_bad", key=False)
-    json_res = kn("fetch", "https://example.com", "--api-key", "keen_bad", "--json", key=False)
+    bad = {"KEENABLE_API_KEY": "keen_bad"}
+    yaml_res = kn("fetch", "https://example.com", key=False, env=bad)
+    json_res = kn("fetch", "https://example.com", "--json", key=False, env=bad)
     assert yaml_res.code == json_res.code == 3  # authentication
     data = json_res.json()
     assert data["error"] == "Authentication failed"
@@ -297,7 +298,7 @@ def test_dead_page(kn):
 
 
 def test_invalid_key_on_fetch(kn):
-    res = kn("fetch", "https://example.com", "--api-key", "keen_bad", key=False)
+    res = kn("fetch", "https://example.com", key=False, env={"KEENABLE_API_KEY": "keen_bad"})
     assert res.code == 3  # authentication
     data = res.yaml()
     assert data["error"] == "Authentication failed"

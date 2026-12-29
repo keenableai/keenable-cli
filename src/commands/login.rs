@@ -89,6 +89,10 @@ const STDIN_KEY_HINT: &str =
 /// A key as the value of `--api-key` is refused: arguments are in the process
 /// list, which every user of the machine can read, and in the shell history.
 const KEY_IN_ARGV: &str = "An API key given as an argument is not accepted — nothing saved. Other users of this machine can read arguments, and they stay in your shell history";
+/// The same refusal for the other commands that take `--api-key`.
+const TOOL_KEY_IN_ARGV: &str = "An API key given as an argument is not accepted — nothing sent. Other users of this machine can read arguments, and they stay in your shell history";
+/// Where the other commands take a one-off key from instead.
+const ENV_KEY_HINT: &str = "Set KEENABLE_API_KEY in the environment, or save the key once: printenv KEENABLE_API_KEY | keenable login --api-key -";
 
 /// Save the key, or stop: a blank key is refused by `config::set_api_key`
 /// whatever path it came from.
@@ -668,18 +672,34 @@ async fn poll_for_token(
     }
 }
 
-/// Refuse `login --api-key <KEY>`: exit 2 with the stdin hint. `main` calls
+/// Which command a refused `--api-key <KEY>` was given to: `login` names
+/// the stdin form, the other commands `KEENABLE_API_KEY`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KeyFlagOf {
+    Login,
+    Tool,
+}
+
+/// Refuse `--api-key <KEY>` on any command: exit 2 with a hint. `main` calls
 /// this right after the arguments are parsed, before the API URL check, the
-/// update check and login's own checks, so nothing is sent and the hint is
-/// never lost behind another error. The key is never checked, saved or
-/// printed. `-` (stdin) and a blank value (the blank-key error) pass.
-pub fn refuse_key_in_argv(api_key: Option<&str>) {
+/// update check and the command's own checks, so nothing is sent and the
+/// hint is never lost behind another error. The key is never checked, sent,
+/// saved or printed. `-` and a blank value (the blank-key error) pass.
+pub fn refuse_key_in_argv(api_key: Option<&str>, of: KeyFlagOf) {
     let Some(key) = api_key else { return };
     if key == "-" || key.trim().is_empty() {
         return;
     }
-    crate::ui::error(KEY_IN_ARGV);
-    crate::ui::hint(STDIN_KEY_HINT);
+    match of {
+        KeyFlagOf::Login => {
+            crate::ui::error(KEY_IN_ARGV);
+            crate::ui::hint(STDIN_KEY_HINT);
+        }
+        KeyFlagOf::Tool => {
+            crate::ui::error(TOOL_KEY_IN_ARGV);
+            crate::ui::hint(ENV_KEY_HINT);
+        }
+    }
     eprintln!();
     std::process::exit(2);
 }

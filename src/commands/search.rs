@@ -236,7 +236,7 @@ fn blank_flag_key() -> ApiError {
         error: "Empty API key".into(),
         message: Some("--api-key was given an empty value.".into()),
         transport_hint: Some(
-            "Pass the key itself, or leave --api-key out to use the stored key.".into(),
+            "Set KEENABLE_API_KEY, or leave --api-key out to use the stored key.".into(),
         ),
         ..Default::default()
     }
@@ -502,7 +502,7 @@ pub(crate) fn stored_key_not_used(saved_for: &str) -> ApiError {
 pub(crate) fn stored_key_not_used_hint(saved_for: &str) -> String {
     let base = crate::api::api_base();
     format!(
-        "Pass a key for {base} with KEENABLE_API_KEY or --api-key, or run `keenable login` with {} set to save one for it. Unset {} to use {saved_for}.",
+        "Pass a key for {base} with KEENABLE_API_KEY, or run `keenable login` with {} set to save one for it. Unset {} to use {saved_for}.",
         crate::constants::API_URL_ENV,
         crate::constants::API_URL_ENV
     )
@@ -746,11 +746,11 @@ fn nudge_id(data: &Value) -> Option<&str> {
 }
 
 /// How a feedback suggestion asks the caller to send it. After a call with
-/// `--api-key` or a `KEENABLE_*` account variable the bare command would
-/// rate it under another key or API: the caller repeats those settings.
+/// a `KEENABLE_*` account variable the bare command would rate it under
+/// another key or API: the caller repeats those settings.
 fn tell_keenable(overridden: bool) -> &'static str {
     if overridden {
-        "tell Keenable with this call's --api-key and KEENABLE_* settings"
+        "tell Keenable with this call's KEENABLE_* settings"
     } else {
         "tell Keenable"
     }
@@ -1321,7 +1321,7 @@ fn key_required(needs: &[&str]) -> ApiError {
         error: "API key required".into(),
         message: Some(format!("Not available without a key: {}.", needs.join(", "))),
         transport_hint: Some(
-            "Log in with `keenable login`, or pass --api-key. Without a key, fetch takes one URL with --max-chars, --prompt and --max-age-hours."
+            "Log in with `keenable login`, or set KEENABLE_API_KEY. Without a key, fetch takes one URL with --max-chars, --prompt and --max-age-hours."
                 .into(),
         ),
         ..Default::default()
@@ -2813,7 +2813,7 @@ mod tests {
             err.display(),
             "API key required: Not available without a key: more than one URL, --schema."
         );
-        assert!(err.hint(false).unwrap().contains("--api-key"));
+        assert!(err.hint(false).unwrap().contains("KEENABLE_API_KEY"));
     }
 
     #[test]
@@ -2905,7 +2905,9 @@ mod tests {
         let search = search_nudge(&json!({"id": "s1"}), true).unwrap();
         for line in [&fetch, &search] {
             assert!(
-                line.contains("tell Keenable with this call's --api-key and KEENABLE_* settings: keenable feedback"),
+                line.contains(
+                    "tell Keenable with this call's KEENABLE_* settings: keenable feedback"
+                ),
                 "{line}"
             );
         }
