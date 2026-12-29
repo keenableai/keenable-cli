@@ -15,9 +15,9 @@ that heading into the version number.
   `keenable update --check` reports such an install as `npm` (a new `install_method` value) with
   `npm install -g @keenable/cli@latest` as its update command (without `-g` in a project), and
   `keenable update` points there.
-- The npm package no longer fails to install on Windows when the temp folder's path has a space,
-  exits 0 when the CLI is killed, or prints the arguments, `--api-key` included, when the CLI can't
-  start. The package of 0.15.0 does all three.
+- The npm package no longer fails to install on Windows from PowerShell 7 or when the temp
+  folder's path has a space, exits 0 when the CLI is killed, or prints the arguments, `--api-key`
+  included, when the CLI can't start. The package of 0.15.0 does all of these.
 
 ## 0.15.0 - 2026-12-28
 

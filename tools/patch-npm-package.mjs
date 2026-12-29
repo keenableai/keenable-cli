@@ -5,8 +5,8 @@
 //   - prints the whole spawn error when the binary can't start, arguments (and
 //     so an --api-key value) included;
 //   - exits 0 when the binary was killed by a signal;
-//   - breaks on Windows when the temp or install path has a space, and calls an
-//     install without a binary a success.
+//   - breaks on Windows when the temp or install path has a space or npm runs
+//     from PowerShell 7, and calls an install without a binary a success.
 // release.yml's publish-npm job runs this before publishing. Every edit must
 // match dist's text exactly once, so a dist upgrade that changes it fails here
 // and in tools/test-patch-npm-package.mjs (CI) instead of losing a fix.
@@ -62,6 +62,9 @@ const EDITS = [
                         ...process.env,
                         KEENABLE_NPM_ZIP: tempFile,
                         KEENABLE_NPM_DEST: this.installDirectory,
+                        // PowerShell 7 puts its own modules here, and
+                        // powershell.exe (5.1) can't run its Expand-Archive.
+                        PSModulePath: undefined,
                       },
                     },
                   );
