@@ -1700,9 +1700,11 @@ mod tests {
     fn every_api_key_flag_is_spelled_so_the_argv_check_sees_it() {
         fn walk(cmd: &clap::Command, path: String, found: &mut Vec<String>) {
             for arg in cmd.get_arguments() {
-                // By the public name, whatever the field is called: the
-                // primary long name or any long alias.
-                let named = arg.get_long() == Some("api-key")
+                // By the field and by the public name: the `api_key` field
+                // under any spelling, and `--api-key` on a field of any name
+                // (primary long name or a long alias).
+                let named = arg.get_id() == "api_key"
+                    || arg.get_long() == Some("api-key")
                     || arg
                         .get_all_aliases()
                         .is_some_and(|aliases| aliases.contains(&"api-key"));
