@@ -60,7 +60,7 @@ keenable` is the TypeScript SDK, not the CLI.)
 **Shell script (macOS and Linux):**
 
 ```bash
-(curl --proto '=https' --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh || echo 'exit 1') | sh
+(curl --proto '=https' --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh || { echo; echo exit 1; }) | sh
 ```
 
 **PowerShell (Windows):**
