@@ -716,8 +716,17 @@ fn exit_usage_error(path: &[&str], kind: clap::error::ErrorKind, message: &str) 
 /// `fetch --live`, which older CLIs took. Clap alone would not name its
 /// replacement.
 fn removed_fetch_live(argv: &[String], token: &str) -> Option<&'static str> {
-    let command = argv.iter().skip(1).find(|a| !a.starts_with('-'))?;
-    (command == "fetch" && token.split('=').next() == Some("--live")).then_some(
+    let is_live = |a: &str| a.split('=').next() == Some("--live");
+    let args: Vec<&str> = argv
+        .iter()
+        .skip(1)
+        .map(String::as_str)
+        .take_while(|a| *a != "--")
+        .collect();
+    let command = args.iter().position(|a| !a.starts_with('-'))?;
+    // Clap refuses the first one, so a `--live` before `fetch` is a top-level error.
+    let live = args.iter().position(|a| is_live(a))?;
+    (is_live(token) && args[command] == "fetch" && live > command).then_some(
         "--live was removed from `keenable fetch`: use --max-age-hours 0 to read the live page",
     )
 }
@@ -1123,6 +1132,10 @@ mod tests {
     #[test]
     fn the_live_hint_is_only_for_fetch_live() {
         assert_eq!(refused_live(&["keenable", "search", "q", "--live"]), None);
+        assert_eq!(
+            refused_live(&["keenable", "--live", "fetch", "https://example.com"]),
+            None
+        );
         assert_eq!(
             refused_live(&["keenable", "fetch", "https://example.com", "--lively"]),
             None

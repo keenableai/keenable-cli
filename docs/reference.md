@@ -157,7 +157,7 @@ With a key (`keenable login`, `--api-key` or `KEENABLE_API_KEY`), fetch sends on
 
 A `-` among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed, with blank lines and lines starting with `#` skipped (`keenable fetch https://a.com -` works). Each URL must be an absolute `http://` or `https://` URL (anything else, from argv or stdin, is a usage error, exit 2, before any request). `-` can appear once, and the total after reading stdin must still be 1 to 20 URLs; anything else, or `-` when stdin is a terminal, is a usage error (exit 2) before any request. Without a key, the one-URL rule applies to the total.
 
-`--live` was removed: use `--max-age-hours 0`. `keenable fetch --live` is a usage error (exit code 2) that names the replacement, and nothing is sent. CLI 0.15.1 and earlier still take it.
+`--live` was removed: use `--max-age-hours 0`. `keenable fetch --live` is a usage error (exit code 2) that names the replacement, and nothing is sent. CLI 0.8.0 to 0.15.1 accept it with a warning; CLI 0.6.1 to 0.7.2 reject it as an unknown flag.
 
 One URL prints the page as before. Several URLs print `results`: one page or `{url, error}` per URL, in the order given; `-p` shows each in turn. A page can also carry `image`, `favicon`, `images`, `links`, `structured`, `answer_error` (why `structured` is missing) and `stale` (an older stored copy, because a fresh read failed). The command fails only when the call fails as a whole or every URL failed; then it exits with the code of the most common page error.
 
