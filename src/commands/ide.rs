@@ -52,9 +52,26 @@ pub struct IDEDef {
     pub entry_style: McpEntryStyle,
     /// Whether this IDE has standard tools that can be disabled via config.
     pub has_standard_tools: bool,
-    /// Path whose existence indicates the IDE is installed. When `None`,
-    /// detection falls back to "parent dir of config_path exists".
+    /// The client's own folder: it exists once the client has run. When
+    /// `None`, the parent dir of config_path.
     pub detect_path: Option<PathBuf>,
+    /// Where the client itself is found before its first run.
+    pub app: AppPaths,
+}
+
+/// The names a client installs under, for one that hasn't created its config
+/// folder yet. Only names that mean this client: not `agent` (Cursor's CLI
+/// and Grok's both install it) or `devin` (the Devin CLI, not the desktop app).
+#[derive(Default)]
+pub struct AppPaths {
+    /// Commands, looked up on `PATH` and in `~/.local/bin`.
+    commands: &'static [&'static str],
+    /// A command its installer puts outside `PATH`, relative to the home.
+    home_command: Option<&'static str>,
+    /// macOS bundles in `/Applications` or `~/Applications`.
+    mac_apps: &'static [&'static str],
+    /// Windows executables under `%LOCALAPPDATA%\\Programs` or `%ProgramFiles%`.
+    windows_apps: &'static [&'static str],
 }
 
 pub fn all_ides() -> Vec<IDEDef> {
@@ -74,6 +91,10 @@ pub fn all_ides() -> Vec<IDEDef> {
             // config_path's parent is $HOME, which always exists — without
             // this, Claude Code is "detected" on every machine.
             detect_path: Some(home.join(".claude")),
+            app: AppPaths {
+                commands: &["claude"],
+                ..Default::default()
+            },
         },
         IDEDef {
             name: "Cursor",
@@ -88,6 +109,12 @@ pub fn all_ides() -> Vec<IDEDef> {
             },
             has_standard_tools: false,
             detect_path: None,
+            app: AppPaths {
+                commands: &["cursor", "cursor-agent", "grok-build"],
+                mac_apps: &["Cursor.app", "Grok Build.app"],
+                windows_apps: &["cursor/Cursor.exe"],
+                ..Default::default()
+            },
         },
         IDEDef {
             name: "Windsurf",
@@ -100,6 +127,12 @@ pub fn all_ides() -> Vec<IDEDef> {
             },
             has_standard_tools: false,
             detect_path: None,
+            app: AppPaths {
+                commands: &["windsurf"],
+                mac_apps: &["Windsurf.app"],
+                windows_apps: &["Windsurf/Windsurf.exe"],
+                ..Default::default()
+            },
         },
         IDEDef {
             name: "Devin Desktop",
@@ -112,6 +145,11 @@ pub fn all_ides() -> Vec<IDEDef> {
             },
             has_standard_tools: false,
             detect_path: None,
+            app: AppPaths {
+                commands: &["devin-desktop"],
+                mac_apps: &["Devin.app"],
+                ..Default::default()
+            },
         },
         IDEDef {
             name: "Codex",
@@ -121,6 +159,11 @@ pub fn all_ides() -> Vec<IDEDef> {
             entry_style: McpEntryStyle::Toml,
             has_standard_tools: false,
             detect_path: None,
+            app: AppPaths {
+                commands: &["codex"],
+                mac_apps: &["Codex.app"],
+                ..Default::default()
+            },
         },
         IDEDef {
             name: "OpenCode",
@@ -133,17 +176,150 @@ pub fn all_ides() -> Vec<IDEDef> {
             },
             has_standard_tools: true,
             detect_path: None,
+            app: AppPaths {
+                commands: &["opencode"],
+                home_command: Some(".opencode/bin/opencode"),
+                mac_apps: &["OpenCode.app"],
+                ..Default::default()
+            },
         },
     ]
 }
 
-/// Check if an IDE is "detected" — its detect_path (or the config file's
-/// parent directory) exists.
+/// Check if an IDE is "detected": its folder exists (it has run), or the
+/// client itself is installed and reads the profile we write.
 pub fn is_detected(ide: &IDEDef) -> bool {
-    if let Some(p) = &ide.detect_path {
-        return p.exists() || ide.config_path.exists();
+    let has_folder = match &ide.detect_path {
+        Some(p) => p.exists() || ide.config_path.exists(),
+        None => ide.config_path.parent().is_some_and(|p| p.exists()),
+    };
+    has_folder || (relocated_by(ide.flag).is_none() && app_installed(&ide.app))
+}
+
+/// A `KEENABLE_HOME` override keeps a run away from the real profile: its
+/// apps and its profile variables don't count.
+fn home_overridden() -> bool {
+    std::env::var_os("KEENABLE_HOME").is_some_and(|v| !v.is_empty())
+}
+
+/// The variable that makes this client read its config from another folder
+/// than the one we write, if it is set. We don't follow it.
+pub fn relocated_by(flag: &str) -> Option<&'static str> {
+    let (var, default) = match flag {
+        "claude-code" => ("CLAUDE_CONFIG_DIR", ".claude"),
+        "codex" => ("CODEX_HOME", ".codex"),
+        "opencode" | "devin" => ("XDG_CONFIG_HOME", ".config"),
+        _ => return None,
+    };
+    let value = std::env::var_os(var).filter(|v| !v.is_empty())?;
+    let default = crate::config::home_dir()?.join(default);
+    // Set at all, even to ~/.claude, it moves ~/.claude.json into the folder.
+    let moved = flag == "claude-code" || Path::new(&value) != default;
+    (moved && !home_overridden()).then_some(var)
+}
+
+/// Installed, but not detected because it reads a config we don't write.
+pub fn installed_but_relocated(ide: &IDEDef) -> bool {
+    relocated_by(ide.flag).is_some() && !is_detected(ide) && app_installed(&ide.app)
+}
+
+/// Whether the client is installed on this machine.
+fn app_installed(app: &AppPaths) -> bool {
+    if home_overridden() {
+        return false;
     }
-    ide.config_path.parent().is_some_and(|p| p.exists())
+    let Some(home) = crate::config::home_dir() else {
+        return false;
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    command_in(&path, &home, app, &windows_drives(&mounts))
+        || (cfg!(target_os = "macos") && any_exists(&mac_app_dirs(&home), app.mac_apps))
+        || (cfg!(windows)
+            && any_exists(&windows_app_dirs(|v| std::env::var_os(v)), app.windows_apps))
+}
+
+fn mac_app_dirs(home: &Path) -> Vec<PathBuf> {
+    vec![PathBuf::from("/Applications"), home.join("Applications")]
+}
+
+/// Per-user installs, then machine-wide ones.
+fn windows_app_dirs(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let local = var("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs"));
+    let machine = var("ProgramFiles").map(PathBuf::from);
+    local.into_iter().chain(machine).collect()
+}
+
+fn any_exists(dirs: &[PathBuf], names: &[&str]) -> bool {
+    dirs.iter()
+        .any(|dir| names.iter().any(|name| dir.join(name).exists()))
+}
+
+/// The folders WSL mounts Windows drives on, from `/proc/mounts`: DrvFs is
+/// the type or the source, or `aname=drvfs` in the options, by WSL version.
+fn windows_drives(mounts: &str) -> Vec<PathBuf> {
+    mounts
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(' ');
+            let (source, folder) = (fields.next()?, fields.next()?);
+            let (kind, options) = (fields.next()?, fields.next()?);
+            let drvfs = source == "drvfs"
+                || kind == "drvfs"
+                || options
+                    .split([',', ';'])
+                    .any(|option| option == "aname=drvfs");
+            drvfs.then(|| PathBuf::from(unescape_mount(folder)))
+        })
+        .collect()
+}
+
+/// `/proc/mounts` writes a space, tab, newline or backslash in a path as an
+/// octal escape. The backslash goes last, so none is decoded twice.
+fn unescape_mount(folder: &str) -> String {
+    folder
+        .replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+
+/// Whether one of the client's commands is in `path` (a `PATH` value) or
+/// where its installer puts it under `home`. Relative entries are skipped (a
+/// file in the current folder is not an install), and so are commands on
+/// `windows_drives`: a Windows client started from WSL reads the Windows
+/// profile.
+fn command_in(
+    path: &std::ffi::OsStr,
+    home: &Path,
+    app: &AppPaths,
+    windows_drives: &[PathBuf],
+) -> bool {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .chain([home.join(".local/bin")])
+        .flat_map(|dir| app.commands.iter().map(move |c| dir.join(c)))
+        .chain(app.home_command.map(|c| home.join(c)))
+        .filter(|command| is_command(command))
+        .any(|command| {
+            let real = command.canonicalize().unwrap_or(command);
+            !windows_drives.iter().any(|drive| real.starts_with(drive))
+        })
+}
+
+/// An executable file at `path` (on Windows, with an executable extension).
+fn is_command(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        ["exe", "cmd", "bat"]
+            .iter()
+            .any(|ext| path.with_extension(ext).is_file())
+    }
 }
 
 // ── Config helpers ──────────────────────────────────────────────────
@@ -437,6 +613,7 @@ pub fn extract_entry_api_key(entry: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::mcp_common::tests::TempDir;
 
     #[test]
     fn a_toml_parse_error_never_quotes_the_file() {
@@ -643,5 +820,107 @@ mod tests {
             extract_entry_api_key(&json!({"args": ["--header", "x-api-key:k5"]})).as_deref(),
             Some("k5"),
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_client_command_is_found_before_its_first_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TempDir::new("commands");
+        // As command_in resolves it (macOS: /var is a link).
+        let home = root.0.canonicalize().unwrap();
+        let bin = home.join("bin");
+        let command = |path: PathBuf, mode: u32| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let found = |flag: &str| command_in(bin.as_os_str(), &home, &ide(flag).app, &[]);
+
+        command(bin.join("codex"), 0o755);
+        command(bin.join("claude"), 0o644); // not executable
+        command(bin.join("agent"), 0o755); // Cursor's CLI or Grok's: can't tell
+        command(bin.join("devin"), 0o755); // the Devin CLI, not Devin Desktop
+        assert!(found("codex"));
+        for flag in ["claude-code", "cursor", "devin", "opencode"] {
+            assert!(!found(flag), "{flag}");
+        }
+        // Installer folders that may not be on PATH.
+        command(home.join(".local/bin/cursor-agent"), 0o755);
+        command(home.join(".opencode/bin/opencode"), 0o755);
+        assert!(found("cursor") && found("opencode"));
+
+        // On a Windows drive, directly or through a link: not this profile's.
+        let drive = home.join("c");
+        command(drive.join("cursor"), 0o755);
+        let links = home.join("links");
+        fs::create_dir(&links).unwrap();
+        std::os::unix::fs::symlink(drive.join("cursor"), links.join("cursor")).unwrap();
+        let other = home.join("other-home");
+        for dir in [&drive, &links] {
+            let on = |drives: &[PathBuf]| {
+                command_in(dir.as_os_str(), &other, &ide("cursor").app, drives)
+            };
+            assert!(on(&[]) && !on(std::slice::from_ref(&drive)), "{dir:?}");
+        }
+    }
+
+    #[test]
+    fn windows_drives_are_told_by_their_mount_not_their_name() {
+        let mounts = "/dev/sdb1 /mnt/d ext4 rw 0 0\n\
+                      C:\\134 /c 9p rw,aname=drvfs;path=C:\\;uid=1000 0 0\n\
+                      E: /mnt/e drvfs rw 0 0\n\
+                      drvfs /mnt/Windows\\040Drive 9p rw 0 0\n\
+                      /dev/sdc1 /mnt/drvfs-backup ext4 rw 0 0\n\
+                      host /share 9p rw,trans=virtio 0 0\n";
+        assert_eq!(
+            windows_drives(mounts),
+            ["/c", "/mnt/e", "/mnt/Windows Drive"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn a_desktop_app_is_found_in_the_user_and_the_machine_folder() {
+        let root = TempDir::new("apps");
+        let var = |name: &str| match name {
+            "LOCALAPPDATA" => Some(root.0.join("local").into_os_string()),
+            "ProgramFiles" => Some(root.0.join("machine").into_os_string()),
+            _ => None,
+        };
+        let windows = windows_app_dirs(var);
+        assert_eq!(
+            windows,
+            [root.0.join("local/Programs"), root.0.join("machine")]
+        );
+        let mac = mac_app_dirs(&root.0);
+        assert_eq!(
+            mac,
+            [PathBuf::from("/Applications"), root.0.join("Applications")]
+        );
+
+        let found_in = |dir: &Path, name: &str, names: &[&str], dirs: &[PathBuf]| {
+            assert!(!any_exists(dirs, names), "{name}");
+            fs::create_dir_all(dir.join(name)).unwrap();
+            let found = any_exists(dirs, names);
+            fs::remove_dir_all(dir.join(name)).unwrap();
+            found
+        };
+        for flag in ["cursor", "windsurf"] {
+            let app = ide(flag).app;
+            for dir in &windows {
+                assert!(found_in(
+                    dir,
+                    app.windows_apps[0],
+                    app.windows_apps,
+                    &windows
+                ));
+            }
+        }
+        for flag in ["cursor", "windsurf", "devin", "codex", "opencode"] {
+            let app = ide(flag).app;
+            for name in app.mac_apps {
+                assert!(found_in(&mac[1], name, app.mac_apps, &mac[1..]), "{name}");
+            }
+        }
     }
 }

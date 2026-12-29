@@ -49,7 +49,9 @@ fn error_detail(body: &serde_json::Value) -> Option<String> {
     let reason = body["error_description"]
         .as_str()
         .or_else(|| body["message"].as_str());
-    let fix = body["fix"].as_str();
+    // The catalog's fix for a refused code is a REST call ("Request a new code
+    // with POST /v1/auth/agent/code"); the hint names the command instead.
+    let fix = body["fix"].as_str().filter(|fix| !fix.contains("/v1/"));
     match (reason, fix) {
         (Some(r), Some(f)) => Some(format!("{} {}", r, f)),
         (Some(r), None) => Some(r.to_string()),
@@ -794,13 +796,16 @@ pub async fn login(api_key: Option<&str>) {
         eprintln!();
         std::process::exit(1);
     }
-    open::that(&link).ok();
-    ui::step_done("Tried opening link in browser");
+    // The link and the code come before the browser: an opener can block (an
+    // `xdg-open` that waits for the browser it started), and they are all a
+    // person needs. In the background, so polling starts either way.
     ui::sub_hint(&format!(
-        "If you are an agent or on a remote machine, open {} and enter code {}",
+        "Open {} and enter code {}",
         link.cyan(),
         ui::one_line(&code.user_code).yellow().bold()
     ));
+    open::that_in_background(&link);
+    ui::step_done("Opening the link in your browser, if there is one");
     // Not switched on by itself: agents that run `keenable login` today and
     // wait for it must keep getting the blocking flow.
     if !std::io::stdin().is_terminal() {
@@ -1059,8 +1064,13 @@ pub async fn login_complete(
     };
     let token = match poll_for_token(&client, &device_code, mode).await {
         Ok(token) => token,
-        Err(e) => {
+        Err(mut e) => {
             let (exit, hint) = complete_failure(&e);
+            // The server words its fix for REST callers; the one that works
+            // here is the hint's command, so `fix` and `hint` agree.
+            if exit == 1 && e.fix.is_some() {
+                e.fix = Some(hint.clone());
+            }
             // The saved code is kept unless it is dead: the server refused
             // it, or its own expiry passed. A wait cut short by a caller's
             // --expires-at (no answer, status 0) says nothing about the
@@ -1563,6 +1573,21 @@ mod tests {
             classify_poll(400, None, Some(&body), 5),
             PollStep::Fail(
                 "Authorization error: invalid_grant. This device_code was issued to a different client_id. Poll with the same client_id.".into()
+            )
+        );
+    }
+
+    #[test]
+    fn a_fix_that_names_a_rest_route_is_left_out_of_the_message() {
+        let body = json!({
+            "error": "expired_or_used",
+            "error_description": "The code was already used.",
+            "fix": "Request a new code with POST /v1/auth/agent/code."
+        });
+        assert_eq!(
+            classify_poll(400, None, Some(&body), 5),
+            PollStep::Fail(
+                "Authorization error: expired_or_used. The code was already used.".into()
             )
         );
     }

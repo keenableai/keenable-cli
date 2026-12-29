@@ -136,7 +136,7 @@ def test_free_tier_refusal_in_json(kn_fresh):
     # Refused before any request: the same error object as YAML, as JSON.
     yaml_res = kn_fresh("fetch", "https://example.com", "--links", "5", key=False)
     json_res = kn_fresh("fetch", "https://example.com", "--links", "5", "--json", key=False)
-    assert yaml_res.code == json_res.code == 2
+    assert yaml_res.code == json_res.code == 3
     assert json_res.json() == yaml_res.yaml()
     assert json_res.err == yaml_res.err
 
@@ -150,9 +150,10 @@ def test_free_tier_refusal_in_json(kn_fresh):
 def test_free_tier_fetch_refuses_what_needs_a_key(kn_fresh, extra):
     # Refused before any request, so no rate limit can get in the way.
     res = kn_fresh("fetch", "https://example.com", *extra, key=False)
-    assert res.code == 2
+    assert res.code == 3
     data = res.yaml()
     assert data["error"] == "API key required"
+    assert data["type"] == "authentication_error"
     assert "keenable login" in data["hint"] and "--api-key" in data["hint"]
 
 

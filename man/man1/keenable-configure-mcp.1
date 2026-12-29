@@ -28,7 +28,7 @@ Add Keenable but leave the built\-in search tools on: don\*(Aqt deny WebSearch/W
 Configure Claude Code
 .TP
 \fB\-\-cursor\fR
-Configure Cursor
+Configure Grok Build (formerly Cursor)
 .TP
 \fB\-\-devin\fR
 Configure Devin Desktop (~/.config/devin/mcp_config.json)
@@ -50,12 +50,12 @@ Without flags, shows which clients are detected and configured.
 With client flags, configures the selected clients.
 
 Supported clients:
-  \-\-claude\-code, \-\-cursor, \-\-devin (Devin Desktop),
+  \-\-claude\-code, \-\-cursor (Grok Build, formerly Cursor), \-\-devin (Devin Desktop),
   \-\-windsurf (legacy Windsurf path), \-\-codex, \-\-opencode
 
 Examples:
   keenable configure\-mcp                  Show status of all detected clients
-  keenable configure\-mcp \-\-cursor         Configure Cursor only
+  keenable configure\-mcp \-\-cursor         Configure Grok Build (formerly Cursor) only
   keenable configure\-mcp \-\-all            Configure all detected clients
   keenable configure\-mcp \-\-claude\-code \-\-cursor   Configure specific clients
   keenable configure\-mcp \-\-all \-\-yes      Configure without confirmation (CI; agents: ask the user first)
@@ -63,6 +63,12 @@ Examples:
   keenable configure\-mcp \-\-claude\-code \-\-keep\-builtin\-tools   Add Keenable, keep WebSearch/WebFetch on
   keenable configure\-mcp \-\-all \-\-yes \-\-verify   Configure, then check that a search works
   keenable configure\-mcp \-\-verify         Check without configuring anything
+
+A client is detected by its config folder, or by its app or command when it hasn\*(Aqt run yet.
+\-\-all configures the detected clients; a client you name is configured even when it isn\*(Aqt found.
+
+For Claude Code and OpenCode it also turns off the built\-in search tools (WebSearch and WebFetch,
+websearch) so the agent uses Keenable; \-\-keep\-builtin\-tools leaves them on.
 
 Before changing anything it lists each client, the files it writes, and the project
 \&.claude/settings.local.json files whose allow lists lose WebSearch/WebFetch (also with \-\-yes).

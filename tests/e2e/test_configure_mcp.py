@@ -7,16 +7,18 @@ mutations the command makes to each client's config.
 
 A client is "detected" when the parent dir of its config path exists (Claude
 Code: ~/.claude or ~/.claude.json), so the tests create those dirs to opt a
-client in. All commands run with key=False (configure-mcp has no --api-key
+client in. The app lookup is off under KEENABLE_HOME, so the clients installed
+on the machine running the suite don't count. All commands run with key=False (configure-mcp has no --api-key
 flag) and --yes (skip the interactive confirmation).
 """
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 
-from conftest import API_KEY, MCP_PUBLIC_URL, MCP_URL
+from conftest import API_KEY, MCP_PUBLIC_URL, MCP_URL, requires_posix
 
 
 def read_json(path: Path) -> dict:
@@ -42,6 +44,167 @@ def test_configure_cursor_adds_entry(mcp):
     assert entry["url"] == MCP_URL
     assert "type" not in entry  # cursor-agent ignores "streamable-http" (AL-090)
     assert "headers" not in entry  # free tier → no API key embedded
+
+
+@pytest.mark.offline
+def test_a_named_client_is_configured_before_its_folder_exists(mcp):
+    # A fresh setup: the app is there, but has never run. Naming one missing
+    # client next to a detected one used to skip it and exit 0.
+    home = Path(mcp.home)
+    (home / ".codex").mkdir()
+    res = mcp("configure-mcp", "--cursor", "--codex", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert "Cursor was not found" in res.err and "Codex was not found" not in res.err, res.err
+    assert read_json(cursor_cfg(home))["mcpServers"]["keenable"] == {"url": MCP_URL}
+    assert (home / ".codex" / "config.toml").exists()
+
+
+@pytest.mark.offline
+def test_all_without_a_detected_client_fails_and_says_to_name_one(mcp):
+    res = mcp("configure-mcp", "--all", "--yes", key=False)
+    assert res.code == 1, res.err
+    assert "keenable configure-mcp --cursor" in " ".join(res.err.split()), res.err
+    assert not cursor_cfg(Path(mcp.home)).exists()
+    status = mcp("configure-mcp", key=False)
+    assert status.code == 0
+    assert "keenable configure-mcp --cursor" in " ".join(status.err.split()), status.err
+
+
+@pytest.mark.offline
+def test_all_plus_a_named_client_configures_both(mcp):
+    home = Path(mcp.home)
+    (home / ".codex").mkdir()
+    res = mcp("configure-mcp", "--all", "--cursor", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert (home / ".codex" / "config.toml").exists() and cursor_cfg(home).exists()
+
+
+def fresh_client(mcp, command: str, **env) -> dict:
+    """Puts `command` on an otherwise empty PATH, and the env that turns the
+    app lookup on (no KEENABLE_HOME; HOME isolates)."""
+    # The binary under test may itself be a PATH lookup.
+    mcp.bin = shutil.which(mcp.bin) or mcp.bin
+    tool = Path(mcp.home) / "tools" / command
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\n")
+    tool.chmod(0o755)
+    # The npm launcher runs on node.
+    if node := shutil.which("node"):
+        (tool.parent / "node").symlink_to(node)
+    unset = ("KEENABLE_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME")
+    return {**dict.fromkeys(unset), "PATH": str(tool.parent), **env}
+
+
+@requires_posix
+@pytest.mark.offline
+def test_all_finds_an_installed_command_without_its_config_folder(mcp):
+    # Claude Code has no desktop bundle that could be found instead on a Mac.
+    env = fresh_client(mcp, "claude")
+    res = mcp("configure-mcp", "--all", "--yes", key=False, env=env)
+    assert res.code == 0, res.err
+    entry = read_json(Path(mcp.home) / ".claude.json")["mcpServers"]["keenable"]
+    assert entry["url"] == MCP_URL
+
+
+@requires_posix
+@pytest.mark.offline
+def test_a_client_with_a_relocated_profile_is_not_set_up_silently(mcp, tmp_path):
+    # Codex reads CODEX_HOME: a new ~/.codex would never be loaded.
+    home = Path(mcp.home)
+    env = fresh_client(mcp, "codex", CODEX_HOME=str(tmp_path / "work"))
+    (home / ".cursor").mkdir()
+    res = mcp("configure-mcp", "--all", "--yes", key=False, env=env)
+    assert res.code == 0 and cursor_cfg(home).exists(), res.err
+    assert "CODEX_HOME is set, so Codex reads another config" in " ".join(res.err.split()), res.err
+    assert not (home / ".codex").exists()
+    named = mcp("configure-mcp", "--codex", "--yes", key=False, env=env)
+    assert "CODEX_HOME is set" in named.err, named.err
+
+
+@requires_posix
+@pytest.mark.offline
+def test_a_set_claude_config_dir_keeps_the_builtin_tools(mcp):
+    # Even set to ~/.claude, Claude Code reads the settings there but not
+    # ~/.claude.json: denies without the entry would leave it no search.
+    home = Path(mcp.home)
+    env = fresh_client(mcp, "claude", CLAUDE_CONFIG_DIR=str(home / ".claude"))
+    res = mcp("configure-mcp", "--claude-code", "--yes", key=False, env=env)
+    assert res.code == 0 and "CLAUDE_CONFIG_DIR is set" in res.err, res.err
+    assert not (home / ".claude" / "settings.json").exists()
+    # Running it again would change nothing, so neither command offers it.
+    status = mcp("configure-mcp", key=False, env=env)
+    assert "CLAUDE_CONFIG_DIR is set" in status.err, status.err
+    assert "--claude-code" not in status.err and "not disabled" not in status.err, status.err
+    doctor = mcp("doctor", "--json", key=False, env={**env, "KEENABLE_API_URL": "http://example.com"})
+    check = next(c for c in json.loads(doctor.out)["checks"] if c["name"] == "mcp_clients")
+    assert "CLAUDE_CONFIG_DIR" in check["fix"] and "--claude-code" not in check["fix"], check
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("name", ["keenable", "my-search"])
+def test_reset_after_an_older_setup_still_removes_its_deny(mcp, name):
+    # Set up before ownership was recorded, or interrupted before it was.
+    path = Path(mcp.home) / ".config" / "opencode" / "opencode.json"
+    path.parent.mkdir(parents=True)
+    entry = {"type": "remote", "url": MCP_URL}
+    path.write_text(json.dumps({"mcp": {name: entry}, "permission": {"websearch": "deny"}}))
+    for command in ("configure-mcp", "reset"):
+        res = mcp(command, "--opencode", "--yes", key=False)
+        assert res.code == 0, res.err
+    assert "websearch" not in read_json(path).get("permission", {})
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("flag,file,own", [
+    ("--claude-code", ".claude/settings.json", {"permissions": {"deny": ["WebSearch", "WebFetch"]}}),
+    ("--opencode", ".config/opencode/opencode.json", {"permission": {"websearch": "deny"}}),
+])
+def test_reset_after_a_fresh_setup_keeps_the_users_own_denies(mcp, flag, file, own):
+    path = Path(mcp.home) / file
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(own))
+    for command in ("configure-mcp", "reset"):
+        res = mcp(command, flag, "--yes", key=False)
+        assert res.code == 0, res.err
+    (key, value), = own.items()
+    assert read_json(path)[key] == value
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("flag,folder,off", [
+    ("--claude-code", ".claude", "Claude Code's built-in WebSearch and WebFetch are off"),
+    ("--opencode", ".config/opencode", "OpenCode's built-in websearch is off"),
+])
+def test_configure_says_the_builtin_tools_are_off(mcp, flag, folder, off):
+    (Path(mcp.home) / folder).mkdir(parents=True)
+    kept = mcp("configure-mcp", flag, "--yes", "--keep-builtin-tools", key=False)
+    assert kept.code == 0 and off not in " ".join(kept.err.split()), kept.err
+    res = mcp("configure-mcp", flag, "--yes", key=False)
+    assert res.code == 0, res.err
+    assert off in " ".join(res.err.split()), res.err
+    # Each command whole on its own line, and following them gives both.
+    lines = [line.strip() for line in res.err.splitlines()]
+    undo = [f"keenable reset {flag}", f"keenable configure-mcp {flag} --keep-builtin-tools"]
+    for command in undo:
+        assert command in lines, res.err
+        assert mcp(*command.split()[1:], "--yes", key=False).code == 0
+    assert "kept on (--keep-builtin-tools)" in mcp("configure-mcp", key=False).err
+
+
+@requires_posix
+@pytest.mark.offline
+def test_tools_turned_off_are_named_when_adding_keenable_fails(mcp):
+    # ~/.claude/settings.json is written before ~/.claude.json, whose write
+    # fails here: a link to a path under a plain file.
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    (home / "blocker").write_text("")
+    (home / ".claude.json").symlink_to(home / "blocker" / "claude.json")
+    res = mcp("configure-mcp", "--claude-code", "--yes", key=False)
+    assert res.code == 1, res.err
+    text = " ".join(res.err.split())
+    assert "WebSearch and WebFetch are off, although its setup did not finish" in text, res.err
+    assert "keenable reset --claude-code" in [line.strip() for line in res.err.splitlines()]
 
 
 @pytest.mark.offline
@@ -229,7 +392,8 @@ def test_a_cursor_sibling_fix_follows_the_entry_shape(mcp):
     check = mcp_clients_check(mcp)
     # Past the "In <config path>, " prefix: the path may hold any name.
     prefix = f"In {cursor_cfg(home)}, "
-    assert check["fix"].startswith(prefix), check
+    # On Windows the CLI prints the end of the path with "/", str(Path) with "\\".
+    assert check["fix"][:len(prefix)].replace("\\", "/") == prefix.replace("\\", "/"), check
     edits = check["fix"][len(prefix):]
     assert 'set "type" on local to "stdio"' in edits, check
     assert 'set "type" on remote to "http" or "sse"' in edits, check
@@ -589,14 +753,6 @@ def test_configure_verify_failure_exits_1(mcp, tmp_path):
 
 
 # ── Error / guard paths ─────────────────────────────────────────────
-
-
-@pytest.mark.offline
-def test_configure_no_detected_client_errors(mcp):
-    # No client dirs created → nothing detected to configure.
-    res = mcp("configure-mcp", "--cursor", "--yes", key=False)
-    assert res.code == 1
-    assert "no matching clients" in res.err.lower()
 
 
 @pytest.mark.offline
