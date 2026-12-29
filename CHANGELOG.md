@@ -10,6 +10,9 @@ that heading into the version number.
 
 ## Unreleased
 
+- `npm install -g keenable-cli` works too: it is an alias that installs `@keenable/cli`. For such an
+  install, `keenable update` and `keenable update --check` now name `npm install -g
+  keenable-cli@latest`; the `@keenable/cli` command they named fails there.
 - **Breaking:** `keenable fetch` without a key exits 3 instead of 2 when the call needs one
   (several URLs, `--schema`, `--links` or `--images`), and the error has
   `type: authentication_error`, as `keenable monitors` does. Exit 2 now means the arguments

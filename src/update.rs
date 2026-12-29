@@ -81,7 +81,9 @@ const BREW_UPGRADE: &str = "brew update && brew upgrade keenable-cli";
 
 /// How the npm install at this executable path updates: a copy npx cached, a
 /// project's dependency (npm's `node_modules` sits next to a `package.json`) or
-/// a global install. `is_file` looks for that `package.json`.
+/// a global install. `is_file` looks for that `package.json`. A global install
+/// of the alias `keenable-cli` (npm/keenable-cli) holds this package inside it
+/// and updates by its own name: npm refuses a second owner of `keenable`.
 fn npm_update_command(exe: &str, is_file: impl Fn(&str) -> bool) -> &'static str {
     let path = exe.replace('\\', "/");
     let owner = path.split("/node_modules/").next().unwrap_or_default();
@@ -89,6 +91,8 @@ fn npm_update_command(exe: &str, is_file: impl Fn(&str) -> bool) -> &'static str
         "npx @keenable/cli@latest"
     } else if path.contains("/node_modules/") && is_file(&format!("{owner}/package.json")) {
         "npm install @keenable/cli@latest"
+    } else if path.contains("/node_modules/keenable-cli/node_modules/") {
+        "npm install -g keenable-cli@latest"
     } else {
         "npm install -g @keenable/cli@latest"
     }
@@ -584,6 +588,18 @@ mod tests {
             npm_update_command(&format!(r"C:\app\{}", bin.replace('/', r"\")), |p| p
                 == "C:/app/package.json"),
             "npm install @keenable/cli@latest"
+        );
+        // The alias package, installed globally.
+        assert_eq!(
+            command("/usr/local/lib/node_modules/keenable-cli", ""),
+            "npm install -g keenable-cli@latest"
+        );
+        assert_eq!(
+            npm_update_command(
+                r"C:\Users\u\AppData\Roaming\npm\node_modules\keenable-cli\node_modules\@keenable\cli\node_modules\.bin_real\keenable.exe",
+                |_| false
+            ),
+            "npm install -g keenable-cli@latest"
         );
     }
 
