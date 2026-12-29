@@ -11,7 +11,7 @@
 // match dist's text exactly once, so a dist upgrade that changes it fails here
 // and in tools/test-patch-npm-package.mjs (CI) instead of losing a fix.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,6 +94,17 @@ export function patch(source) {
   }, source);
 }
 
+// Published keenable-cli aliases (npm/keenable-cli) take the latest
+// @keenable/cli and require this file by path.
+const ALIAS_ENTRY = "run-keenable.js";
+
+function checkAliasEntry(pkg) {
+  const { exports } = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8"));
+  if (exports || !existsSync(join(pkg, ALIAS_ENTRY))) {
+    throw new Error(`published keenable-cli aliases require("@keenable/cli/${ALIAS_ENTRY}"): keep that path`);
+  }
+}
+
 // tar runs inside the archive's folder: GNU tar on Windows reads `C:` as a host.
 const tar = (cwd, ...args) => execFileSync("tar", args, { cwd, stdio: ["ignore", "inherit", "inherit"] });
 
@@ -105,6 +116,7 @@ export function patchPackage(input, output) {
     tar(work, "-xzf", "in.tar.gz");
     const launcher = join(work, "package", "binary-install.js");
     writeFileSync(launcher, patch(readFileSync(launcher, "utf8")));
+    checkAliasEntry(join(work, "package"));
     tar(work, "-czf", "out.tar.gz", "package");
     writeFileSync(output, readFileSync(join(work, "out.tar.gz")));
   } finally {

@@ -43,11 +43,23 @@ try {
   readFileSync(binary);
   assert.equal(run("no-such-command").code, 2);
 
-  // The alias package keenable-cli runs the launcher by this path.
-  const alias = join(work, "node_modules", "keenable-cli");
-  cpSync(join(root, "npm", "keenable-cli"), alias, { recursive: true });
-  const aliased = spawnSync(process.execPath, [join(alias, "run.js"), "--version"], { encoding: "utf8", env });
-  assert.deepEqual([aliased.status, aliased.stdout], [0, "keenable 0.15.0\n"]);
+  // The alias package, installed by npm: its command runs the published CLI.
+  const alias = join(work, "alias");
+  mkdirSync(alias);
+  writeFileSync(join(alias, "package.json"), "{}");
+  cpSync(join(root, "npm", "keenable-cli"), join(work, "alias-src"), { recursive: true });
+  npm(["pack", "./alias-src"]);
+  const { version } = JSON.parse(readFileSync(join(work, "alias-src", "package.json"), "utf8"));
+  npm(["install", "--prefix", "alias", `./keenable-cli-${version}.tgz`]);
+  const aliased = spawnSync("npm", ["exec", "--no", "--", "keenable", "--version"], { cwd: alias, encoding: "utf8", shell: windows });
+  assert.match(aliased.stdout, /^keenable \d+\.\d+\.\d+\n$/, aliased.stderr);
+
+  // A main package without the file that published aliases load is refused.
+  const tar = (...args) => execFileSync("tar", args, { cwd: work });
+  tar("-xzf", "keenable-cli-0.15.0.tgz");
+  rmSync(join(work, "package", "run-keenable.js"));
+  tar("-czf", "moved.tgz", "package");
+  assert.throws(() => patchPackage(join(work, "moved.tgz"), join(work, "out.tar.gz")), /keep that path/);
 
   // A binary that can't start: the arguments must not reach the output.
   writeFileSync(binary, "not a program");
