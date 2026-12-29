@@ -443,7 +443,7 @@ keenable search "query"
 
 The background daemon (macOS/Linux) exits after 5 minutes idle. It restarts on its own when the proxy or certificate variables change, so there is nothing to do after changing them. Commands run with `KEENABLE_API_KEY` or `-v` skip the daemon.
 
-No command takes a key as an argument: `--api-key <KEY>` is refused with exit code 2 before any request, because arguments are visible to other processes on the machine and land in shell history. For a one-off key set `KEENABLE_API_KEY`; to save one, pipe it to `keenable login --api-key -`. CLI 0.15.0 refuses it on `login` only, 0.14.1 and earlier accept it everywhere.
+No command takes a key as an argument: `--api-key <KEY>` is refused with exit code 2 before any request, because arguments are visible to other processes on the machine and land in shell history. For a one-off key set `KEENABLE_API_KEY`; to save one, pipe it to `keenable login --api-key -`. CLI 0.15.0 and 0.15.1 refuse it on `login` only, 0.14.1 and earlier accept it everywhere.
 
 An empty `--api-key` value (for example `--api-key "$UNSET_VAR"`) is an error with exit code 1 on `search`, `fetch` and `login`, so a missing key never silently turns into an anonymous request or replaces your saved key. An empty `KEENABLE_API_KEY` is ignored with a warning on stderr.
 
@@ -501,7 +501,8 @@ The CLI checks for updates automatically (once per hour). To update manually:
 ```bash
 keenable update                                        # Installer-script installs
 brew update && brew upgrade keenable-cli               # Homebrew
-npm install -g @keenable/cli@latest                    # npm
+npm install -g @keenable/cli@latest                    # npm, global install
+npm install @keenable/cli@latest                       # npm, a dependency of your project
 ```
 
 The npm package downloads the binary for your platform from the GitHub release, on install or, when npm blocks install scripts, on the first run.

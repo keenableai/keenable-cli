@@ -66,9 +66,15 @@ def test_update_check_json_shape(kn_fresh):
     expected = {
         "installer": "keenable update",
         "homebrew": "brew update && brew upgrade keenable-cli",
-        "npm": "npm install -g @keenable/cli@latest",
     }
-    if data["install_method"] in expected:
+    if data["install_method"] == "npm":
+        # Global install, a project's dependency, or a copy npx cached.
+        assert data["update_command"] in (
+            "npm install -g @keenable/cli@latest",
+            "npm install @keenable/cli@latest",
+            "npx @keenable/cli@latest",
+        )
+    elif data["install_method"] in expected:
         assert data["update_command"] == expected[data["install_method"]]
     else:
         assert "keenable-cli-installer" in data["update_command"]
