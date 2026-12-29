@@ -17,7 +17,7 @@
 // and in tools/test-patch-npm-package.mjs (CI) instead of losing a fix.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,6 +102,18 @@ export function patch(source) {
 
 const readJson = (...path) => JSON.parse(readFileSync(join(...path), "utf8"));
 
+// Published keenable-cli aliases (npm/keenable-cli) take the latest
+// @keenable/cli and require this file by path.
+const ALIAS_ENTRY = "run-keenable.js";
+
+function checkAliasEntry(pkg) {
+  const { exports } = readJson(pkg, "package.json");
+  // Node takes any `exports` but null as the full list of loadable paths.
+  if (exports != null || !lstatSync(join(pkg, ALIAS_ENTRY), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`published keenable-cli aliases require("@keenable/cli/${ALIAS_ENTRY}"): keep that path`);
+  }
+}
+
 // dist's package.json, with every library it needs marked as shipped inside.
 export function bundleDependencies(manifest, ours) {
   assert.deepEqual(ours.dependencies, manifest.dependencies, "dist's npm dependencies have changed: update tools/npm-package");
@@ -119,6 +131,7 @@ export function patchPackage(input, output) {
     tar(work, "-xzf", "in.tar.gz");
     const launcher = join(work, "package", "binary-install.js");
     writeFileSync(launcher, patch(readFileSync(launcher, "utf8")));
+    checkAliasEntry(join(work, "package"));
     const manifest = join(work, "package", "package.json");
     const ours = join(dirname(fileURLToPath(import.meta.url)), "npm-package");
     writeFileSync(manifest, JSON.stringify(bundleDependencies(readJson(manifest), readJson(ours, "package.json")), null, 2) + "\n");
