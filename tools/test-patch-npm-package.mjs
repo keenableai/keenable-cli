@@ -7,16 +7,21 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { patch, patchPackage } from "./patch-npm-package.mjs";
+import { lockDependencies, patch, patchPackage } from "./patch-npm-package.mjs";
 
 const windows = process.platform === "win32";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = readFileSync(join(root, "dist-workspace.toml"), "utf8").match(/^cargo-dist-version = "(.*)"$/m)[1];
 assert.equal(dist, "0.31.0", "dist changed: check that tools/patch-npm-package.mjs still matches its npm package, then update this version and the fixture");
 assert.throws(() => patch("other text"), /has changed/);
+
+const lockfile = JSON.parse(readFileSync(join(root, "tools", "npm-package", "package-lock.json"), "utf8"));
+const otherDependencies = { lockfileVersion: 3, packages: { "": { dependencies: { axios: "^2.0.0" } } } };
+assert.throws(() => lockDependencies(otherDependencies, lockfile), /have changed/);
 
 const work = mkdtempSync(join(tmpdir(), "npm patch "));
 const npm = (args, env = {}) =>
@@ -32,6 +37,9 @@ try {
   npm(["install", "--foreground-scripts", "./patched.tar.gz"], env);
 
   const pkg = join(work, "node_modules", "@keenable", "cli");
+  // npm puts the libraries next to the package or inside it.
+  const axios = createRequire(join(pkg, "binary-install.js"))("axios/package.json");
+  assert.equal(axios.version, lockfile.packages["node_modules/axios"].version);
   const binary = join(pkg, "node_modules", ".bin_real", windows ? "keenable.exe" : "keenable");
   const run = (...args) => {
     const r = spawnSync(process.execPath, [join(pkg, "run-keenable.js"), ...args], { encoding: "utf8", env });

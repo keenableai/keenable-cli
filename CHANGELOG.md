@@ -10,6 +10,9 @@ that heading into the version number.
 
 ## Unreleased
 
+- The npm package installs current versions of the libraries that download the binary, so
+  `npm install @keenable/cli` no longer reports vulnerabilities.
+
 ## 0.15.1 - 2026-12-29
 
 - The CLI is on npm: `npm install -g @keenable/cli`, or `npx @keenable/cli search "query"` without
