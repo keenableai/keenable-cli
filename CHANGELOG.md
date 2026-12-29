@@ -10,6 +10,10 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Breaking:** `keenable fetch --live` is removed. It was a deprecated alias of
+  `--max-age-hours 0`, with a warning since 0.8.0: use `--max-age-hours 0`. `--live` now exits 2
+  with an error that names the replacement, and sends nothing. `keenable monitors create --live`
+  and `update --live` are unchanged. Scripts that need the old flag can stay on 0.15.1.
 - `npm install -g keenable-cli` works too: it is an alias that installs `@keenable/cli`. For such an
   install, `keenable update` and `keenable update --check` now name `npm install -g
   keenable-cli@latest`; the `@keenable/cli` command they named fails there.

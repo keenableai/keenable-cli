@@ -440,10 +440,6 @@ struct FetchArgs {
     )]
     max_age_hours: Option<f64>,
 
-    /// Deprecated alias of `--max-age-hours 0`, kept for scripts written for 0.6.0
-    #[arg(long, hide = true)]
-    live: bool,
-
     /// JSON Schema (root type object, inline or @file) for a typed answer in `structured`. Needs an API key
     #[arg(long, value_name = "JSON|@FILE", value_parser = commands::search::parse_schema)]
     schema: Option<serde_json::Value>,
@@ -716,9 +712,28 @@ fn exit_usage_error(path: &[&str], kind: clap::error::ErrorKind, message: &str) 
     command.error(kind, message).exit()
 }
 
+/// The message for `token`, the argument clap refused as unknown, when it is
+/// `fetch --live`, which older CLIs took. Clap alone would not name its
+/// replacement.
+fn removed_fetch_live(argv: &[String], token: &str) -> Option<&'static str> {
+    let is_live = |a: &str| a.split('=').next() == Some("--live");
+    let args: Vec<&str> = argv
+        .iter()
+        .skip(1)
+        .map(String::as_str)
+        .take_while(|a| *a != "--")
+        .collect();
+    let command = args.iter().position(|a| !a.starts_with('-'))?;
+    // Clap refuses the first one, so a `--live` before `fetch` is a top-level error.
+    let live = args.iter().position(|a| is_live(a))?;
+    (is_live(token) && args[command] == "fetch" && live > command).then_some(
+        "--live was removed from `keenable fetch`: use --max-age-hours 0 to read the live page",
+    )
+}
+
 /// Exit with clap's error, or, when clap refused a v1 monitors subcommand
-/// or flag, with a usage error naming its v2 replacement. Help, version and
-/// every other error are clap's own.
+/// or flag or `fetch --live`, with a usage error naming its replacement.
+/// Help, version and every other error are clap's own.
 fn exit_parse_error(err: clap::Error) -> ! {
     use clap::error::{ContextKind, ContextValue, ErrorKind};
     let context = match err.kind() {
@@ -732,6 +747,9 @@ fn exit_parse_error(err: clap::Error) -> ! {
             .collect();
         if let Some((kind, message)) = commands::live_monitors::moved_from_v1(&argv, token) {
             exit_usage_error(&["monitors"], kind, &message);
+        }
+        if let Some(message) = removed_fetch_live(&argv, token) {
+            exit_usage_error(&["fetch"], ErrorKind::UnknownArgument, message);
         }
     }
     err.exit()
@@ -874,7 +892,6 @@ async fn run(mut cli: Cli) {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     filter::install(tool_selection(&cli.command, &argv));
-    apply_live_alias(&mut cli.command);
     net::set_verbose(cli.verbose);
     check_fetch_urls(&cli.command);
     if let Commands::Login { api_key, .. } = &cli.command {
@@ -1003,7 +1020,6 @@ async fn run(mut cli: Cli) {
                 max_chars,
                 prompt,
                 max_age_hours,
-                live: _,
                 schema,
                 links,
                 images,
@@ -1073,79 +1089,58 @@ async fn run(mut cli: Cli) {
     }
 }
 
-const LIVE_DEPRECATED: &str = "--live is deprecated; use --max-age-hours 0";
-
-/// `fetch --live`: becomes `--max-age-hours 0` with a deprecation warning,
-/// or a usage error (exit 2) next to `--max-age-hours`. Runs right after
-/// parsing, so the conflict comes before the API URL check and stdin.
-fn apply_live_alias(command: &mut Commands) {
-    let Commands::Fetch(args) = command else {
-        return;
-    };
-    match live_max_age(args.live, args.max_age_hours) {
-        Ok(hours) => {
-            if args.live {
-                ui::warning_line(LIVE_DEPRECATED);
-            }
-            args.max_age_hours = hours;
-        }
-        Err(msg) => exit_usage_error(&["fetch"], clap::error::ErrorKind::ArgumentConflict, msg),
-    }
-}
-
-/// Maps the deprecated `--live` onto `--max-age-hours 0`.
-fn live_max_age(live: bool, max_age_hours: Option<f64>) -> Result<Option<f64>, &'static str> {
-    match (live, max_age_hours) {
-        (false, hours) => Ok(hours),
-        (true, None) => Ok(Some(0.0)),
-        (true, Some(_)) => Err(
-            "--live and --max-age-hours were both given; --live is deprecated, send only --max-age-hours (0 reads the live page)",
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    fn fetch_live(args: &[&str]) -> (bool, Option<f64>) {
-        let argv = ["keenable", "fetch", "https://example.com"]
-            .iter()
-            .chain(args);
-        match Cli::try_parse_from(argv).expect("args parse").command {
-            Commands::Fetch(args) => (args.live, args.max_age_hours),
-            _ => panic!("expected the fetch subcommand"),
+    /// What `exit_parse_error` looks up when clap refuses `argv`.
+    fn refused_live(argv: &[&str]) -> Option<&'static str> {
+        use clap::error::{ContextKind, ContextValue, ErrorKind};
+        let err = Cli::try_parse_from(argv).err().expect("clap refuses it");
+        if err.kind() != ErrorKind::UnknownArgument {
+            return None;
+        }
+        let Some(ContextValue::String(token)) = err.get(ContextKind::InvalidArg) else {
+            panic!("no refused argument in {err}");
+        };
+        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+        removed_fetch_live(&argv, token)
+    }
+
+    #[test]
+    fn fetch_live_is_refused_and_names_max_age_hours() {
+        for argv in [
+            &["keenable", "fetch", "https://example.com", "--live"][..],
+            &["keenable", "fetch", "--live", "https://example.com"],
+            &["keenable", "fetch", "https://example.com", "--live=true"],
+            &["keenable", "-v", "fetch", "https://example.com", "--live"],
+            &[
+                "keenable",
+                "fetch",
+                "https://example.com",
+                "--live",
+                "--max-age-hours",
+                "0",
+            ],
+        ] {
+            let msg = refused_live(argv).unwrap_or_else(|| panic!("no hint for {argv:?}"));
+            assert!(msg.contains("--max-age-hours 0"), "{msg}");
         }
     }
 
     #[test]
-    fn live_flag_maps_to_max_age_hours_0() {
-        let (live, hours) = fetch_live(&["--live"]);
-        assert!(live);
-        assert_eq!(live_max_age(live, hours), Ok(Some(0.0)));
-        let (live, hours) = fetch_live(&["--max-age-hours", "24"]);
-        assert_eq!(live_max_age(live, hours), Ok(Some(24.0)));
-        assert_eq!(live_max_age(false, None), Ok(None));
-    }
-
-    #[test]
-    fn live_flag_with_max_age_hours_is_an_error() {
-        let (live, hours) = fetch_live(&["--live", "--max-age-hours", "0"]);
-        let msg = live_max_age(live, hours).expect_err("both flags are rejected");
-        assert!(msg.contains("send only --max-age-hours"), "{msg}");
-    }
-
-    #[test]
-    fn live_flag_is_hidden_from_help() {
-        use clap::CommandFactory;
-        let mut cli = Cli::command();
-        let help = cli
-            .find_subcommand_mut("fetch")
-            .expect("fetch is a subcommand")
-            .render_long_help()
-            .to_string();
-        assert!(!help.contains("--live"), "{help}");
+    fn the_live_hint_is_only_for_fetch_live() {
+        assert_eq!(refused_live(&["keenable", "search", "q", "--live"]), None);
+        assert_eq!(
+            refused_live(&["keenable", "--live", "fetch", "https://example.com"]),
+            None
+        );
+        assert_eq!(
+            refused_live(&["keenable", "fetch", "https://example.com", "--lively"]),
+            None
+        );
+        assert!(Cli::try_parse_from(["keenable", "monitors", "create", "q", "--live"]).is_ok());
     }
 
     fn search_mode(mode: &str) -> Result<Option<String>, clap::Error> {
