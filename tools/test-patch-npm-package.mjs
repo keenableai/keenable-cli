@@ -28,17 +28,19 @@ try {
   const temp = join(work, "First Last");
   mkdirSync(temp);
   writeFileSync(join(work, "package.json"), "{}");
-  npm(["install", "--foreground-scripts", "./patched.tar.gz"], { TEMP: temp, TMP: temp, TMPDIR: temp });
+  const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp };
+  npm(["install", "--foreground-scripts", "./patched.tar.gz"], env);
 
   const pkg = join(work, "node_modules", "@keenable", "cli");
   const binary = join(pkg, "node_modules", ".bin_real", windows ? "keenable.exe" : "keenable");
   const run = (...args) => {
-    const r = spawnSync(process.execPath, [join(pkg, "run-keenable.js"), ...args], { encoding: "utf8" });
+    const r = spawnSync(process.execPath, [join(pkg, "run-keenable.js"), ...args], { encoding: "utf8", env });
     return { code: r.status, text: r.stdout + r.stderr };
   };
 
-  readFileSync(binary);
+  // Where npm blocks install scripts, this first run downloads the binary.
   assert.deepEqual(run("--version"), { code: 0, text: "keenable 0.15.0\n" });
+  readFileSync(binary);
   assert.equal(run("no-such-command").code, 2);
 
   // A binary that can't start: the arguments must not reach the output.

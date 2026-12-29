@@ -244,6 +244,10 @@ jobs:
           dist build ${{ needs.plan.outputs.tag-flag }} --output-format=json "--artifacts=global" > dist-manifest.json
           echo "dist ran successfully"
 
+          # Hand-added (allow-dirty = ["ci"]), re-add after `dist generate`:
+          # fix dist's npm launcher before anything reads the package.
+          bash tools/release-npm-patch.sh target/distrib dist-manifest.json
+
           # Parse out what we just built and upload it to scratch storage
           echo "paths<<EOF" >> "$GITHUB_OUTPUT"
           jq --raw-output ".upload_files[]" dist-manifest.json >> "$GITHUB_OUTPUT"
@@ -451,8 +455,7 @@ jobs:
           VERSION: ${{ fromJson(needs.plan.outputs.val).releases[0].app_version }}
         run: |
           tarball=$(find npm-package -name '*-npm-package.tar.gz')
-          node tools/patch-npm-package.mjs "$tarball" "$RUNNER_TEMP/keenable-cli-npm.tar.gz"
-          bash tools/release-npm-publish.sh "$VERSION" "$RUNNER_TEMP/keenable-cli-npm.tar.gz"
+          bash tools/release-npm-publish.sh "$VERSION" "$tarball"
 
   announce:
     needs:

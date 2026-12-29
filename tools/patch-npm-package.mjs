@@ -7,7 +7,7 @@
 //   - exits 0 when the binary was killed by a signal;
 //   - breaks on Windows when the temp or install path has a space or npm runs
 //     from PowerShell 7, and calls an install without a binary a success.
-// release.yml's publish-npm job runs this before publishing. Every edit must
+// release.yml's build-global-artifacts job runs this (tools/release-npm-patch.sh). Every edit must
 // match dist's text exactly once, so a dist upgrade that changes it fails here
 // and in tools/test-patch-npm-package.mjs (CI) instead of losing a fix.
 import { execFileSync } from "node:child_process";

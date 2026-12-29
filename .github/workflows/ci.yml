@@ -64,6 +64,7 @@ jobs:
           bash tools/test-release-wait.sh
           bash tools/test-release-checksums.sh
           bash tools/test-release-npm-publish.sh
+          bash tools/test-release-npm-patch.sh
           node tools/test-patch-npm-package.mjs
 
   # Line coverage of the Rust tests plus the offline e2e tests (marker
