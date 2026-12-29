@@ -1,0 +1,15 @@
+{
+  "name": "keenable-cli",
+  "version": "0.15.1",
+  "description": "Keenable CLI: web search, page fetch and monitors for AI agents. Installs @keenable/cli.",
+  "keywords": ["web-search", "cli", "ai-agents", "mcp", "search-api"],
+  "homepage": "https://keenable.ai",
+  "repository": { "type": "git", "url": "git+https://github.com/keenableai/keenable-cli.git" },
+  "bugs": { "url": "https://github.com/keenableai/keenable-cli/issues" },
+  "license": "MIT",
+  "author": "Keenable",
+  "bin": { "keenable": "run.js" },
+  "files": ["run.js"],
+  "engines": { "node": ">=14" },
+  "dependencies": { "@keenable/cli": "latest" }
+}
