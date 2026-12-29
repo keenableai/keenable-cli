@@ -119,7 +119,15 @@ fn daemon_stem(base: &str) -> String {
 
 /// The 64-bit FNV-1a hash: stable across builds, not for anything secret.
 pub fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+    fnv1a_from(FNV1A_START, bytes)
+}
+
+/// The FNV-1a hash of no bytes.
+pub const FNV1A_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// `hash` continued with `bytes`, for input read in chunks.
+pub fn fnv1a_from(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }

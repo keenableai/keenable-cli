@@ -36,10 +36,23 @@ for part in 'echo partial; # Copyright' 'echo partial; read -r X <<EOF'; do
 done
 run working || fail "a good download failed"
 grep -qx installed "$work/out" || fail "the installer did not run"
-# The line is pasted into whatever shell the user has.
+# The line is pasted into whatever shell the user has. PATH is set inside the
+# shell, after its startup files, which could put the real curl back on it.
+in_shell() {
+  local flags=() set_path="export PATH='$2'"
+  case $1 in
+    */zsh) flags=(-f) ;;
+    */fish) flags=(--no-config) set_path="set -gx PATH '$2'" ;;
+  esac
+  env -i HOME="$work" "$1" ${flags[@]+"${flags[@]}"} -c "$set_path; $line"
+}
 for user_shell in bash zsh fish; do
-  path=$(command -v "$user_shell") || continue
-  PATH="$work/working" "$path" -c "$line" | grep -qx installed || fail "$user_shell can't run the line"
-  PATH="$work/none" "$path" -c "$line" 2>/dev/null && fail "$user_shell: exit 0 without curl"
+  if ! path=$(command -v "$user_shell"); then
+    [ -z "${CI:-}" ] || fail "CI needs $user_shell"
+    echo "no $user_shell here: not tested"
+    continue
+  fi
+  in_shell "$path" "$work/working" | grep -qx installed || fail "$user_shell can't run the line"
+  in_shell "$path" "$work/none" 2>/dev/null && fail "$user_shell: exit 0 without curl"
 done
 echo "install one-liner: all tests passed"

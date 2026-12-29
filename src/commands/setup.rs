@@ -611,18 +611,30 @@ fn content_hash(bytes: &[u8]) -> String {
     format!("{:016x}", crate::daemon::fnv1a(bytes))
 }
 
-/// The hash of a plain file, or None when it can't be read or is far larger
-/// than any skill file (so it isn't one keenable wrote).
+/// The hash of a file, or None when it can't be read.
 fn file_hash(path: &Path) -> Option<String> {
-    use std::io::Read;
-    const MAX: u64 = 1 << 20;
-    let mut buf = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(MAX + 1)
-        .read_to_end(&mut buf)
-        .ok()?;
-    (buf.len() as u64 <= MAX).then(|| content_hash(&buf))
+    copy_hashed(std::fs::File::open(path).ok()?, std::io::sink()).ok()
+}
+
+/// Copy `from` to `to` and return the `content_hash` of the bytes. A chunk
+/// at a time: a file put in place of a skill's can have any size.
+fn copy_hashed(
+    mut from: impl std::io::Read,
+    mut to: impl std::io::Write,
+) -> std::io::Result<String> {
+    let mut hash = crate::daemon::FNV1A_START;
+    let mut buf = vec![0; 64 * 1024];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(format!("{hash:016x}")),
+            Ok(n) => {
+                to.write_all(&buf[..n])?;
+                hash = crate::daemon::fnv1a_from(hash, &buf[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// The hash of each file copied to the backup, by its path in the skill.
@@ -632,7 +644,6 @@ type Copies = std::collections::BTreeMap<String, String>;
 /// under the skill folder's own path, so skills of the same name in two
 /// agents don't collide. Never follows a link or replaces a file there.
 fn back_up_edited(p: &Planned, backup: &Path) -> std::io::Result<Copies> {
-    use std::io::Write;
     let folder: PathBuf = p
         .dir
         .components()
@@ -640,15 +651,19 @@ fn back_up_edited(p: &Planned, backup: &Path) -> std::io::Result<Copies> {
         .collect();
     let mut copies = Copies::new();
     for rel in &p.edited {
-        let bytes = std::fs::read(p.dir.join(rel))?;
+        let from = std::fs::File::open(p.dir.join(rel))?;
         let to = folder.join(rel);
         make_parents(backup, &to, false)?;
-        std::fs::OpenOptions::new()
+        let to = backup.join(&to);
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(backup.join(&to))?
-            .write_all(&bytes)?;
-        copies.insert(rel.clone(), content_hash(&bytes));
+            .open(&to)?;
+        // Half a copy must not look like a backup.
+        let hash = copy_hashed(from, file).inspect_err(|_| {
+            let _ = std::fs::remove_file(&to);
+        })?;
+        copies.insert(rel.clone(), hash);
     }
     Ok(copies)
 }
@@ -665,7 +680,10 @@ fn check_backed_up(
         return Ok(());
     }
     let path = p.dir.join(rel);
-    if copies.get(rel) == Some(&content_hash(&std::fs::read(&path)?)) {
+    if copies
+        .get(rel)
+        .is_some_and(|copied| file_hash(&path).as_ref() == Some(copied))
+    {
         return Ok(());
     }
     Err(conflict(
@@ -856,6 +874,7 @@ fn install(req: &SkillsRequest) {
     // One folder per run, made when the first file needs it, so an earlier
     // backup is never overwritten.
     let mut backup: Option<PathBuf> = None;
+    let mut saved: Vec<String> = Vec::new();
     for i in writes(&plan) {
         let p = &plan[i];
         let mut changes = Vec::new();
@@ -869,7 +888,10 @@ fn install(req: &SkillsRequest) {
             }
             .and_then(|dir| back_up_edited(p, backup.insert(dir)))
         };
-        let result = copies.and_then(|copies| write_skill(p, &copies, &mut changes));
+        let result = copies.and_then(|copies| {
+            saved.extend(copies.keys().map(|rel| format!("{}/{rel}", p.skill)));
+            write_skill(p, &copies, &mut changes)
+        });
         // Whatever was written is logged, even when a later step failed.
         change_log::record("setup skills", &p.agents, &p.dir, changes);
         match result {
@@ -890,10 +912,11 @@ fn install(req: &SkillsRequest) {
         }
     }
     eprintln!();
-    if let Some(backup) = &backup {
+    if let Some(backup) = backup.as_ref().filter(|_| !saved.is_empty()) {
         ui::hint(&format!(
-            "The files that may hold your edits were copied to {}",
-            ui::one_line(&display_path(backup))
+            "Copied to {}: {}",
+            ui::one_line(&display_path(backup)),
+            saved.join(", ")
         ));
     }
     if !ok {
@@ -2043,6 +2066,26 @@ mod tests {
         assert!(check_backed_up(&p, &record, "old.md", &copies).is_err());
         std::fs::write(dir.join("SKILL.md"), "saved later").unwrap();
         assert!(check_backed_up(&p, &record, "SKILL.md", &copies).is_err());
+        // A read that fails part way is an error, never a short copy.
+        struct Broken(bool);
+        impl std::io::Read for Broken {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    return Err(std::io::Error::other("broken"));
+                }
+                buf[0] = b'x';
+                Ok(1)
+            }
+        }
+        assert!(copy_hashed(Broken(false), std::io::sink()).is_err());
+        // Larger than one chunk: the same hash as in one go.
+        let large = vec![b'x'; 200_000];
+        let mut copy = Vec::new();
+        assert_eq!(
+            copy_hashed(&large[..], &mut copy).unwrap(),
+            content_hash(&large)
+        );
+        assert_eq!(copy, large);
         // A second copy never replaces the first.
         assert!(back_up_edited(&p, &backup).is_err());
         let _ = std::fs::remove_dir_all(&base);
