@@ -119,14 +119,15 @@ fn temp_home(name: &str) -> PathBuf {
         nanos % 1_000_000_000
     ));
     std::fs::create_dir_all(dir.join(".keenable")).unwrap();
-    // A fresh update-check cache, so -p runs never ask GitHub for a release.
+    // A fresh, confirmed update-check cache, so -p runs and doctor never ask
+    // GitHub for a release.
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
     std::fs::write(
         dir.join(".keenable/.update_check"),
-        format!(r#"{{"last_check":{now},"latest_version":"0.0.0"}}"#),
+        format!(r#"{{"last_check":{now},"latest_version":"0.0.0","fetched":true}}"#),
     )
     .unwrap();
     dir
@@ -984,6 +985,60 @@ async fn a_key_given_as_an_argument_is_refused_before_the_api_url_check() {
         assert!(!stderr.contains("keen_secret_value"), "{args:?}: {stderr}");
         assert!(out.stdout.is_empty(), "{args:?}: {}", text(&out.stdout));
     }
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// The edges of the refusal: `-` on a tool (only `login` reads stdin), a key
+/// before the subcommand with a blank value after it (clap keeps only one),
+/// the `=` form, and a key next to a fetch URL that fails its own check. Each
+/// is refused with exit 2 before any request, and the pipeline of the hint is
+/// one line, so a pasted copy never runs a bare `printenv`.
+#[tokio::test]
+async fn the_refusal_covers_a_dash_both_levels_the_equals_form_and_a_bad_url() {
+    const SECRET: &str = "keen_secret_value";
+    let (port, log) = spawn_stub().await;
+    let home = temp_home("argv-key-edges");
+    let base = format!("http://127.0.0.1:{port}");
+    let pipeline = "printenv KEENABLE_API_KEY | keenable login --api-key -";
+    let cases: [(&[&str], &str); 5] = [
+        (
+            &["search", "q", "--api-key", "-"],
+            "reads a key from stdin only for `keenable login`",
+        ),
+        (
+            &["monitors", "--api-key", SECRET, "list", "--api-key", ""],
+            "not accepted — nothing sent",
+        ),
+        (
+            &["search", "q", "--api-key=keen_secret_value"],
+            "not accepted — nothing sent",
+        ),
+        (
+            &["fetch", "example.com", "--api-key", SECRET],
+            "not accepted — nothing sent",
+        ),
+        (
+            &["login", "--api-key", SECRET],
+            "not accepted — nothing saved",
+        ),
+    ];
+    for (args, error) in cases {
+        // With a key in the environment too: `-` must not be sent instead of it.
+        let out = keenable_keyed(&home, &base, args).await;
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        let said = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(said.contains(error), "{args:?}: {stderr}");
+        assert!(
+            stderr.lines().any(|line| line.trim() == pipeline),
+            "{args:?}: the pipeline is not one line: {stderr}"
+        );
+        assert!(!stderr.contains(SECRET), "{args:?}: {stderr}");
+        assert!(!said.contains("Empty API key"), "{args:?}: {stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}: {}", text(&out.stdout));
+    }
+    let seen = log.lock().unwrap().clone();
+    assert!(seen.is_empty(), "{seen:?}");
     std::fs::remove_dir_all(&home).ok();
 }
 

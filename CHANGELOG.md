@@ -17,8 +17,9 @@ that heading into the version number.
   shell history. For a one-off key, set it in the environment
   (`KEENABLE_API_KEY="$KEY" keenable search "query"`), or save it once with
   `printenv KEENABLE_API_KEY | keenable login --api-key -`. A blank value (`--api-key ""`) is
-  still exit 1, and `keenable login --api-key -` is unchanged. Hints and help no longer suggest
-  `--api-key` for a one-off key.
+  still exit 1, and `keenable login --api-key -` is unchanged. `--api-key -` on the other commands,
+  which was sent as the key `-`, is refused the same way: only `login` reads a key from stdin.
+  Hints and help no longer suggest `--api-key` for a one-off key.
 
 ## 0.15.0 - 2026-12-28
 

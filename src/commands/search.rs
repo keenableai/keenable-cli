@@ -236,7 +236,8 @@ fn blank_flag_key() -> ApiError {
         error: "Empty API key".into(),
         message: Some("--api-key was given an empty value.".into()),
         transport_hint: Some(
-            "Set KEENABLE_API_KEY, or leave --api-key out to use the stored key.".into(),
+            "Remove --api-key, then set KEENABLE_API_KEY for a one-off key or use the stored key."
+                .into(),
         ),
         ..Default::default()
     }
@@ -2630,7 +2631,7 @@ mod tests {
             err.display(),
             "Empty API key: --api-key was given an empty value."
         );
-        assert!(err.hint(false).unwrap().contains("leave --api-key out"));
+        assert!(err.hint(false).unwrap().contains("Remove --api-key"));
     }
 
     fn urls(n: usize) -> Vec<String> {

@@ -849,6 +849,17 @@ fn main() {
         unsafe { std::env::remove_var(name) };
     }
     let cli = Cli::try_parse().unwrap_or_else(|err| exit_parse_error(err));
+    // A key in the arguments is refused before anything else runs (pentest
+    // finding L3): no request, no daemon, no other error ahead of it.
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let of = match cli.command {
+        Commands::Login { .. } => commands::login::KeyFlagOf::Login,
+        _ => commands::login::KeyFlagOf::Tool,
+    };
+    commands::login::refuse_key_in_argv(&api_key_values(&argv), of);
     // Local generators: synchronous, no API, no update check (completion runs
     // from shell startup files), so skip building the runtime.
     match &cli.command {
@@ -863,20 +874,26 @@ fn main() {
         .block_on(run(cli));
 }
 
-/// The value of `--api-key` on the command, and which kind of command took it.
-fn key_flag(command: &Commands) -> (Option<&str>, commands::login::KeyFlagOf) {
-    use commands::login::KeyFlagOf::{Login, Tool};
-    match command {
-        Commands::Login { api_key, .. } => (api_key.as_deref(), Login),
-        Commands::Status { api_key, .. } | Commands::Doctor { api_key, .. } => {
-            (api_key.as_deref(), Tool)
+/// Every value given to `--api-key` in `argv` (without the program name):
+/// `--api-key VALUE` and `--api-key=VALUE`, at any level of subcommands,
+/// up to a `--`. clap keeps one value of a global flag given twice, so the
+/// refusal reads them all from argv.
+fn api_key_values(argv: &[String]) -> Vec<&str> {
+    let mut values = Vec::new();
+    let mut args = argv.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
         }
-        Commands::Search(args) => (args.api_key.as_deref(), Tool),
-        Commands::Fetch(args) => (args.api_key.as_deref(), Tool),
-        Commands::LiveMonitors(args) => (args.api_key.as_deref(), Tool),
-        Commands::Feedback(args) => (args.api_key.as_deref(), Tool),
-        _ => (None, Tool),
+        if arg == "--api-key" {
+            if let Some(value) = args.next() {
+                values.push(value.as_str());
+            }
+        } else if let Some(value) = arg.strip_prefix("--api-key=") {
+            values.push(value);
+        }
     }
+    values
 }
 
 async fn run(mut cli: Cli) {
@@ -893,8 +910,6 @@ async fn run(mut cli: Cli) {
     apply_live_alias(&mut cli.command);
     net::set_verbose(cli.verbose);
     check_fetch_urls(&cli.command);
-    let (key_flag, key_flag_of) = key_flag(&cli.command);
-    commands::login::refuse_key_in_argv(key_flag, key_flag_of);
     check_api_base(&cli.command, mode);
     // `-` as the query or among the URLs: read stdin now, after the flags
     // and the API URL are known to be valid and before any request.
@@ -1656,37 +1671,67 @@ mod tests {
     }
 
     #[test]
-    fn every_command_with_an_api_key_flag_is_checked_for_a_key_in_argv() {
+    fn api_key_values_reads_every_occurrence_up_to_a_double_dash() {
+        let argv = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let a = argv(&["monitors", "--api-key", "keen_a", "list", "--api-key", ""]);
+        assert_eq!(api_key_values(&a), ["keen_a", ""]);
+        let b = argv(&["search", "q", "--api-key=keen_b", "--json"]);
+        assert_eq!(api_key_values(&b), ["keen_b"]);
+        let c = argv(&["search", "--", "--api-key", "keen_c"]);
+        assert!(api_key_values(&c).is_empty());
+        let d = argv(&["search", "q"]);
+        assert!(api_key_values(&d).is_empty());
+    }
+
+    #[test]
+    fn a_key_or_a_dash_on_a_tool_is_refused_and_a_blank_value_passes() {
         use commands::login::KeyFlagOf::{Login, Tool};
-        let flag_of = |args: &[&str]| {
-            let cli = Cli::try_parse_from(std::iter::once(&"keenable").chain(args)).unwrap();
-            let (key, of) = key_flag(&cli.command);
-            (key.map(str::to_string), of)
-        };
-        let key = Some("keen_x".to_string());
-        assert_eq!(
-            flag_of(&["login", "--api-key", "keen_x"]),
-            (key.clone(), Login)
-        );
-        for args in [
-            &["search", "q", "--api-key", "keen_x"][..],
-            &["fetch", "https://example.com", "--api-key", "keen_x"][..],
-            &["status", "--api-key", "keen_x"][..],
-            &["doctor", "--api-key", "keen_x"][..],
-            &["monitors", "list", "--api-key", "keen_x"][..],
-            &["monitors", "--api-key", "keen_x", "list"][..],
-            &[
-                "feedback",
-                "--search",
-                "s1",
-                "--positive",
-                "--api-key",
-                "keen_x",
-            ][..],
-        ] {
-            assert_eq!(flag_of(args), (key.clone(), Tool), "{args:?}");
+        use commands::login::KeyFlagVerdict::{KeyInArgv, Pass, StdinNotRead};
+        use commands::login::key_flag_verdict;
+        assert_eq!(key_flag_verdict("keen_x", Login), KeyInArgv);
+        assert_eq!(key_flag_verdict("keen_x", Tool), KeyInArgv);
+        assert_eq!(key_flag_verdict("-", Login), Pass);
+        assert_eq!(key_flag_verdict("-", Tool), StdinNotRead);
+        assert_eq!(key_flag_verdict("  ", Tool), Pass);
+        assert_eq!(key_flag_verdict("", Login), Pass);
+    }
+
+    /// The refusal reads `--api-key` from argv by that exact name, so every
+    /// command that declares the flag must spell it so: no short form, no
+    /// alias, which argv scanning would miss.
+    #[test]
+    fn every_api_key_flag_is_spelled_so_the_argv_check_sees_it() {
+        fn walk(cmd: &clap::Command, path: String, found: &mut Vec<String>) {
+            for arg in cmd.get_arguments() {
+                if arg.get_id() == "api_key" {
+                    assert_eq!(arg.get_long(), Some("api-key"), "{path}");
+                    assert!(arg.get_short().is_none(), "{path}");
+                    assert!(arg.get_all_aliases().is_none(), "{path}");
+                    assert!(arg.get_all_short_aliases().is_none(), "{path}");
+                    found.push(path.clone());
+                }
+            }
+            for sub in cmd.get_subcommands() {
+                walk(sub, format!("{path} {}", sub.get_name()), found);
+            }
         }
-        assert_eq!(flag_of(&["search", "q"]), (None, Tool));
+        use clap::CommandFactory;
+        let mut found = Vec::new();
+        walk(&Cli::command(), "keenable".into(), &mut found);
+        for path in [
+            "keenable login",
+            "keenable search",
+            "keenable fetch",
+            "keenable status",
+            "keenable doctor",
+            "keenable feedback",
+            "keenable monitors",
+        ] {
+            assert!(
+                found.iter().any(|f| f == path),
+                "{path} not found in {found:?}"
+            );
+        }
     }
 
     #[test]
