@@ -14,6 +14,7 @@ npm pack --silent @keenable/cli@0.15.0 >/dev/null
 mkdir distrib
 tarball=keenable-cli-npm-package.tar.gz
 mv keenable-cli-0.15.0.tgz "distrib/$tarball"
+cp "distrib/$tarball" unpatched.tar.gz
 old=$(sha256sum "distrib/$tarball" | cut -d' ' -f1)
 echo "$old *$tarball" >distrib/sha256.sum
 echo "{\"sha256\":\"$old\"}" >manifest.json
@@ -25,6 +26,10 @@ new=$(jq -r .sha256 manifest.json)
 tar -xOzf "distrib/$tarball" package/binary-install.js | grep -q 'Could not start' || fail "not patched"
 
 bash "$here/release-npm-patch.sh" distrib manifest.json 2>/dev/null && fail "patched twice"
+
+cp unpatched.tar.gz "distrib/$tarball"
+echo "$old *$tarball" >distrib/sha256.sum
 echo '{}' >manifest.json
 bash "$here/release-npm-patch.sh" distrib manifest.json 2>/dev/null && fail "accepted a manifest without the package"
+cmp -s unpatched.tar.gz "distrib/$tarball" || fail "patched a package the manifest does not list"
 echo "release-npm-patch: all tests passed"

@@ -28,7 +28,7 @@ It runs the **Cut release** workflow (bumps `Cargo.toml` + `Cargo.lock` on a `re
 
 One-time setup, by an owner of the `@keenable` npm scope (npm needs the package to exist before it can have a trusted publisher):
 
-1. Publish the first version by hand: `npm publish ./keenable-cli-npm-package.tar.gz --access public`. For a version already released without the package, build it with `dist build --artifacts=global --tag=vX.Y.Z` (it lands in `target/distrib/`). Any later manual publish needs `tools/patch-npm-package.mjs` first.
+1. Publish the first version by hand: `npm publish ./keenable-cli-npm-package.tar.gz --access public`. For a version already released without the package, build it with `dist build --artifacts=global --tag=vX.Y.Z` (it lands in `target/distrib/`). For a later manual publish, use the tarball from the GitHub Release as it is: it is already patched. One you build with `dist` needs `tools/patch-npm-package.mjs` first.
 2. On npmjs.com: `@keenable/cli` -> Settings -> Trusted publisher -> GitHub Actions, repository `keenableai/keenable-cli`, workflow `release.yml`, environment `release`, and allow `npm publish`.
 
 Without the script: Actions -> **Cut release** -> Run workflow, then open the PR from the `release/vX.Y.Z` branch yourself and merge it. The workflow doesn't open the PR itself: a PR authored by `github-actions[bot]` can't be approved by the approval bridge, which also runs as that bot.
