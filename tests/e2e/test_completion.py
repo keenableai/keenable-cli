@@ -148,7 +148,7 @@ def test_powershell_completes(kn, tmp_path, line, cursor, expected, absent):
 
 
 @requires_posix
-def test_bash_does_not_offer_hidden_flags(kn, tmp_path):
+def test_bash_completes_fetch_flags(kn, tmp_path):
     bash = needs("bash")
     path = script_file(kn, "bash", tmp_path)
     probe = (
@@ -161,7 +161,7 @@ def test_bash_does_not_offer_hidden_flags(kn, tmp_path):
     assert res.returncode == 0, res.stderr
     flags = res.stdout.split()
     assert "--max-age-hours" in flags, flags
-    assert "--live" not in flags, "the hidden, deprecated --live is completed"
+    assert "--live" not in flags, "the removed --live is completed"
 
 
 def test_completion_unknown_shell_is_a_usage_error(kn):
