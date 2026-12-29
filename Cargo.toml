@@ -9,6 +9,7 @@ documentation = "https://docs.keenable.ai/cli"
 authors = ["KGKallasmaa <karl@keenable.ai>"]
 repository = "https://github.com/keenableai/keenable-cli"
 homepage = "https://keenable.ai"
+keywords = ["web-search", "cli", "ai-agents", "mcp", "search-api"]
 publish = false
 
 [package.metadata.dist]

@@ -25,6 +25,7 @@ Print help
 Downloads and installs the latest release from GitHub.
 Works for installs made with the Keenable installer scripts.
 Homebrew installs: use `brew update && brew upgrade keenable\-cli` instead.
+npm installs: use `npm install \-g @keenable/cli@latest` instead.
 
 Examples:
   keenable update                  Update to the latest version
@@ -33,7 +34,7 @@ Examples:
   keenable \-\-version               Show the current version
 
 \-\-check prints the current and latest versions, how this binary was installed
-(installer, homebrew or other) and the command that updates it. It exits 0 whether
+(installer, homebrew, npm or other) and the command that updates it. It exits 0 whether
 or not an update exists, 7 when the latest version can\*(Aqt be fetched from GitHub.
 \-\-json output: {"current":"0.6.1","latest":"0.7.0","update_available":true,
 "install_method":"installer","update_command":"keenable update"}

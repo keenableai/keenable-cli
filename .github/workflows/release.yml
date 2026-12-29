@@ -336,8 +336,8 @@ jobs:
 
   publish-homebrew-formula:
     # Hand-edited, re-add after `dist generate`: needs the same jobs as `host`
-    # instead of `host` itself, so both wait for the `release` approval at the
-    # same moment and one click approves both. The formula only goes to a
+    # instead of `host` itself, so they wait for the `release` approval at the
+    # same moment and one click approves both (and publish-npm). The formula only goes to a
     # branch here; tools/release.sh merges the tap PR after the release is out.
     needs:
       - plan
@@ -412,15 +412,57 @@ jobs:
           fi
           git push origin "HEAD:refs/heads/${TAP_BRANCH}"
 
+  publish-npm:
+    # Hand-written (dist's own job needs a long-lived NPM_TOKEN), keep it after
+    # `dist generate`: publishes @keenable/cli through npm Trusted Publishing
+    # (OIDC, no token). The trusted publisher on npmjs.com names this file and
+    # the `release` environment; see RELEASE.md. Like the Homebrew job it needs
+    # the same jobs as `host`, so one approval covers all three; the script then
+    # waits for the GitHub Release, which the package downloads its binary from.
+    needs:
+      - plan
+      - build-local-artifacts
+      - build-global-artifacts
+    if: ${{ needs.plan.outputs.publishing == 'true' }}
+    runs-on: "ubuntu-22.04"
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # Trusted Publishing
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      # Trusted Publishing needs npm 11.5.1 or later, which Node 24 ships.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Fetch the npm package
+        uses: actions/download-artifact@v7
+        with:
+          name: artifacts-build-global
+          path: npm-package/
+      - name: Publish to npm
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ fromJson(needs.plan.outputs.val).releases[0].app_version }}
+        run: |
+          tarball=$(find npm-package -name '*-npm-package.tar.gz')
+          bash tools/release-npm-publish.sh "$VERSION" "$tarball"
+
   announce:
     needs:
       - plan
       - host
       - publish-homebrew-formula
+      - publish-npm
     # use "always() && ..." to allow us to wait for all publish jobs while
     # still allowing individual publish jobs to skip themselves (for prereleases).
     # "host" however must run to completion, no skipping allowed!
-    if: ${{ always() && needs.host.result == 'success' && (needs.publish-homebrew-formula.result == 'skipped' || needs.publish-homebrew-formula.result == 'success') }}
+    if: ${{ always() && needs.host.result == 'success' && (needs.publish-homebrew-formula.result == 'skipped' || needs.publish-homebrew-formula.result == 'success') && (needs.publish-npm.result == 'skipped' || needs.publish-npm.result == 'success') }}
     runs-on: "ubuntu-22.04"
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
