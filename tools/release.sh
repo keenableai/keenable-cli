@@ -9,7 +9,8 @@
 #      squash-merges the exact commit it checked
 #   3. waits for the tag job and the dist release workflow; asks for your one
 #      approval in the `release` environment (opens the run page, notifies on
-#      macOS; it covers the GitHub Release and the Homebrew formula)
+#      macOS; it covers the GitHub Release, the Homebrew formula
+#      and the npm package)
 #   4. opens the Homebrew tap PR as you (the workflow pushed the formula to a
 #      keenable-cli-vX.Y.Z branch there) once the release and the formula's
 #      files match, waits for its approval and merges it
@@ -24,7 +25,7 @@ for a in "$@"; do
   case "$a" in
     --yes | -y) yes=1 ;;
     --dry-run) dry=1 ;;
-    -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) bump=$a ;;
   esac
 done
@@ -105,7 +106,7 @@ else
   log "opening the PR"
   changes=$(gh api "repos/$repo/compare/v$cur...main" --jq '.commits[].commit.message | split("\n")[0] | "- " + .' 2>/dev/null || true)
   pr=$(gh pr create --repo "$repo" --base main --head "$branch" --title "chore: release $next" \
-    --body "Bumps the version to $next. Merging tags \`v$next\`, which starts the dist release workflow (binaries, installers, GitHub Release, Homebrew formula).
+    --body "Bumps the version to $next. Merging tags \`v$next\`, which starts the dist release workflow (binaries, installers, GitHub Release, Homebrew formula, npm package).
 
 Changes since v$cur:
 $changes" | sed 's#.*/##')

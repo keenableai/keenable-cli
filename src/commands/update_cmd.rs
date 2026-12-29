@@ -21,11 +21,11 @@ fn installer_receipt() -> Option<AxoUpdater> {
     ours.then_some(updater)
 }
 
-/// How this binary was installed. Homebrew comes first, as in `update`,
-/// which refuses Homebrew installs whatever receipt is around.
+/// How this binary was installed. npm and Homebrew come first, as in
+/// `update`, which refuses their installs whatever receipt is around.
 pub(crate) fn install_method() -> InstallMethod {
-    if update::is_homebrew_install() {
-        InstallMethod::Homebrew
+    if let Some(method) = update::package_manager_install() {
+        method
     } else if installer_receipt().is_some() {
         InstallMethod::Installer
     } else {
@@ -79,7 +79,10 @@ fn print_report(report: &CheckReport) {
         match report.install_method {
             InstallMethod::Installer => "the Keenable installer",
             InstallMethod::Homebrew => "Homebrew",
-            InstallMethod::Other => "another method (not the Keenable installer or Homebrew)",
+            InstallMethod::Npm => "npm",
+            InstallMethod::Other => {
+                "another method (not the Keenable installer, Homebrew or npm)"
+            }
         }
     ));
     // The command is printed either way, as the help text and docs promise
@@ -107,8 +110,15 @@ fn bail_reinstall(msg: &str) -> ! {
 pub async fn update() {
     ui::header("keenable update");
 
-    if update::is_homebrew_install() {
-        ui::error("This keenable was installed via Homebrew and cannot self-update");
+    if let Some(method) = update::package_manager_install() {
+        let name = if method == InstallMethod::Npm {
+            "npm"
+        } else {
+            "Homebrew"
+        };
+        ui::error(&format!(
+            "This keenable was installed via {name} and cannot self-update"
+        ));
         ui::hint(&format!("Run: {}", update::install_hint()));
         std::process::exit(1);
     }

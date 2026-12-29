@@ -96,6 +96,14 @@ results:
 brew install keenableai/tap/keenable-cli
 ```
 
+**npm (macOS, Linux, Windows; needs Node.js):**
+
+```bash
+npm install -g @keenable/cli
+```
+
+Or run it without installing: `npx @keenable/cli search "rust async patterns" -p`. The package downloads the binary for your platform from the GitHub release, on install or, when npm blocks install scripts, on the first run. (`npm install keenable` is the TypeScript SDK, not the CLI.)
+
 **Shell (macOS + Linux):**
 
 ```bash
@@ -587,6 +595,7 @@ The CLI checks for updates automatically (once per hour). To update manually:
 ```bash
 keenable update                                        # Installer-script installs
 brew update && brew upgrade keenable-cli               # Homebrew
+npm install -g @keenable/cli@latest                    # npm
 ```
 
 To see whether a newer version exists without installing anything:
@@ -596,8 +605,8 @@ keenable update --check                                # Current and latest vers
 keenable update --check --json                         # The same as one-line JSON (for scripts)
 ```
 
-`--check` also says how this binary was installed (`installer`, `homebrew` or
-`other`) and which command updates it. It exits 0 whether or not an update
+`--check` also says how this binary was installed (`installer`, `homebrew`,
+`npm` or `other`) and which command updates it. It exits 0 whether or not an update
 exists, and 7 when the latest version can't be fetched from GitHub (with a
 hint about `HTTPS_PROXY` / `NO_PROXY` when the connection failed). The JSON
 output looks like:
