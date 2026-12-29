@@ -84,6 +84,17 @@ fn temp_home(name: &str) -> PathBuf {
 }
 
 async fn keenable(home: &Path, port: u16, args: &[&str]) -> Output {
+    keenable_with_key(home, port, args, None).await
+}
+
+/// Run the binary with `keen_test` in `KEENABLE_API_KEY` (`--api-key <KEY>`
+/// is refused: other users of the machine can read arguments).
+async fn keenable_keyed(home: &Path, port: u16, args: &[&str]) -> Output {
+    keenable_with_key(home, port, args, Some("keen_test")).await
+}
+
+/// Run the binary with `KEENABLE_API_KEY` set to `key`, or unset.
+async fn keenable_with_key(home: &Path, port: u16, args: &[&str], key: Option<&str>) -> Output {
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
     cmd.args(args)
         .env("KEENABLE_HOME", home)
@@ -112,6 +123,9 @@ async fn keenable(home: &Path, port: u16, args: &[&str]) -> Output {
         "CLICOLOR_FORCE",
     ] {
         cmd.env_remove(var);
+    }
+    if let Some(key) = key {
+        cmd.env("KEENABLE_API_KEY", key);
     }
     tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
         .await
@@ -201,7 +215,7 @@ async fn keyed_429_has_no_billing_url() {
     )
     .await;
     let home = temp_home("ratelimit-keyed");
-    let out = keenable(&home, port, &["search", "q", "--api-key", "keen_test"]).await;
+    let out = keenable_keyed(&home, port, &["search", "q"]).await;
     assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
     let yaml: serde_json::Value = serde_yaml::from_slice(&out.stdout).unwrap();
     assert_eq!(
@@ -239,7 +253,7 @@ async fn out_of_credits_points_at_where_to_add_them() {
     let port = spawn_stub("402 Payment Required", "", body.into()).await;
     let home = temp_home("credits");
 
-    let out = keenable(&home, port, &["search", "q", "--api-key", "keen_test"]).await;
+    let out = keenable_keyed(&home, port, &["search", "q"]).await;
     assert_eq!(out.status.code(), Some(5), "{}", text(&out.stderr));
     let yaml: serde_json::Value = serde_yaml::from_slice(&out.stdout).unwrap();
     assert_eq!(
@@ -264,12 +278,7 @@ async fn out_of_credits_points_at_where_to_add_them() {
         "error: Insufficient credits: This month's free requests and the purchased credits are used up.\n"
     );
 
-    let out = keenable(
-        &home,
-        port,
-        &["search", "q", "--api-key", "keen_test", "-p"],
-    )
-    .await;
+    let out = keenable_keyed(&home, port, &["search", "q", "-p"]).await;
     assert_eq!(out.status.code(), Some(5));
     let stderr = unwrapped(&out.stderr);
     assert!(
@@ -288,18 +297,7 @@ async fn out_of_credits_uses_the_billing_url_the_server_sent() {
     let body = r#"{"error":"Insufficient credits","type":"billing_error","code":"insufficient_credits","message":"Credits are used up.","billing_url":"https://app.keenable.ai/console/billing"}"#;
     let port = spawn_stub("402 Payment Required", "", body.into()).await;
     let home = temp_home("credits-url");
-    let out = keenable(
-        &home,
-        port,
-        &[
-            "fetch",
-            "https://example.com",
-            "--api-key",
-            "keen_test",
-            "--json",
-        ],
-    )
-    .await;
+    let out = keenable_keyed(&home, port, &["fetch", "https://example.com", "--json"]).await;
     assert_eq!(out.status.code(), Some(5), "{}", text(&out.stderr));
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
@@ -314,18 +312,7 @@ async fn out_of_credits_uses_the_billing_url_the_server_sent() {
     );
 
     // With -p, the hint and the `Add credits:` line agree.
-    let out = keenable(
-        &home,
-        port,
-        &[
-            "fetch",
-            "https://example.com",
-            "--api-key",
-            "keen_test",
-            "-p",
-        ],
-    )
-    .await;
+    let out = keenable_keyed(&home, port, &["fetch", "https://example.com", "-p"]).await;
     assert_eq!(out.status.code(), Some(5));
     let stderr = unwrapped(&out.stderr);
     assert!(
@@ -346,11 +333,8 @@ async fn a_fetched_result_that_is_not_a_page_is_a_parse_error() {
     let port = spawn_stub("200 OK", "", body.into()).await;
     let home = temp_home("notapage");
     for key in [None, Some("keen_test")] {
-        let mut args = vec!["fetch", "https://example.com", "--json"];
-        if let Some(key) = key {
-            args.extend(["--api-key", key]);
-        }
-        let out = keenable(&home, port, &args).await;
+        let args = ["fetch", "https://example.com", "--json"];
+        let out = keenable_with_key(&home, port, &args, key).await;
         assert_eq!(out.status.code(), Some(1), "{key:?}: {}", text(&out.stderr));
         let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(json["error"], "Failed to parse response", "{key:?}");
@@ -368,12 +352,7 @@ async fn pretty_search_prints_a_whole_dollar_balance() {
     let body = r#"{"results":[],"usage":{"balance":{"amount":12,"currency":"usd"}}}"#;
     let port = spawn_stub("200 OK", "", body.into()).await;
     let home = temp_home("balance");
-    let out = keenable(
-        &home,
-        port,
-        &["search", "q", "-p", "--api-key", "keen_test"],
-    )
-    .await;
+    let out = keenable_keyed(&home, port, &["search", "q", "-p"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stderr = unwrapped(&out.stderr);
     assert!(

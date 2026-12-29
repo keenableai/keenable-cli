@@ -180,8 +180,8 @@ async fn no_id_line_when_the_server_sends_none() {
 
 // Every run here sets KEENABLE_HOME and KEENABLE_API_URL: an account
 // override, so the nudge asks to repeat those settings.
-const FETCH_NUDGE: &str = "If this page should have worked, tell Keenable with this call's --api-key and KEENABLE_* settings: keenable feedback --fetch";
-const SEARCH_NUDGE: &str = "If you expected results, tell Keenable with this call's --api-key and KEENABLE_* settings: keenable feedback --search";
+const FETCH_NUDGE: &str = "If this page should have worked, tell Keenable with this call's KEENABLE_* settings: keenable feedback --fetch";
+const SEARCH_NUDGE: &str = "If you expected results, tell Keenable with this call's KEENABLE_* settings: keenable feedback --search";
 
 fn failed(url: &str, code: &str) -> Value {
     json!({"url": url, "error": {"error": "Not found", "status": 404, "type": "target_error", "code": code}})

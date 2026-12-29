@@ -153,7 +153,7 @@ def test_free_tier_fetch_refuses_what_needs_a_key(kn_fresh, extra):
     assert res.code == 2
     data = res.yaml()
     assert data["error"] == "API key required"
-    assert "keenable login" in data["hint"] and "--api-key" in data["hint"]
+    assert "keenable login" in data["hint"] and "KEENABLE_API_KEY" in data["hint"]
 
 
 @requires_posix

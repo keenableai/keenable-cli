@@ -408,7 +408,7 @@ fn not_logged_in(output: Output, data: &Value, modes: &Modes, warning: &str, hin
 /// The fix when keys are saved only for other API bases.
 pub(crate) fn other_base_hint(base: &str) -> String {
     format!(
-        "Pass a key for {base} with KEENABLE_API_KEY or --api-key, or run `keenable login` to save one for it. To use a saved key, set {API_URL_ENV} to its address (unset, it is {DEFAULT_API_BASE_URL})."
+        "Pass a key for {base} with KEENABLE_API_KEY, or run `keenable login` to save one for it. To use a saved key, set {API_URL_ENV} to its address (unset, it is {DEFAULT_API_BASE_URL})."
     )
 }
 

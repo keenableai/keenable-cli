@@ -76,8 +76,9 @@ def test_json_conflicts_with_pretty(kn):
 
 
 def test_json_error_has_the_yaml_keys(kn):
-    yaml_res = kn("search", "rust", "--api-key", "keen_bad", key=False)
-    json_res = kn("search", "rust", "--api-key", "keen_bad", "--json", key=False)
+    bad = {"KEENABLE_API_KEY": "keen_bad"}
+    yaml_res = kn("search", "rust", key=False, env=bad)
+    json_res = kn("search", "rust", "--json", key=False, env=bad)
     assert yaml_res.code == json_res.code == 3  # authentication
     data = json_res.json()
     assert data["error"] == "Authentication failed"
@@ -421,7 +422,7 @@ def test_empty_query_is_a_usage_error(kn_fresh, query):
 
 
 def test_invalid_api_key(kn):
-    res = kn("search", "x", "--api-key", "keen_bad_key", key=False)
+    res = kn("search", "x", key=False, env={"KEENABLE_API_KEY": "keen_bad_key"})
     assert res.code == 3  # authentication
     data = res.yaml()
     assert data["error"] == "Authentication failed"

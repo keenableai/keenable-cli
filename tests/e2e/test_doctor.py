@@ -93,7 +93,7 @@ def test_doctor_with_a_key(mcp):
     assert key["status"] == "ok", key
     assert "Logged in" in key["message"]
     assert "keen_…" + API_KEY[-4:] in key["message"]
-    assert "from --api-key" in key["message"]
+    assert "from KEENABLE_API_KEY" in key["message"]
     assert API_KEY not in res.out + res.err
 
 
@@ -108,7 +108,7 @@ def test_doctor_reads_the_saved_key(mcp):
 
 
 def test_doctor_invalid_key_fails(mcp):
-    res = mcp("doctor", "--json", "--api-key", "keen_invalid_e2e_0000000000000000", key=False)
+    res = mcp("doctor", "--json", key=False, env={"KEENABLE_API_KEY": "keen_invalid_e2e_0000000000000000"})
     assert res.code == 1, res.out + res.err
     report = res.json()
     assert report["ok"] is False

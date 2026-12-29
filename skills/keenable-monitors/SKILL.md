@@ -18,18 +18,18 @@ https://docs.keenable.ai/monitors-setup.md
 ## Sign in
 
 When a monitor command exits 3, find out where its key came from before you sign in. A
-key in `--api-key` or `KEENABLE_API_KEY` wins over the stored login, so signing in does
-not fix a rejected override. You know whether you passed `--api-key`. Check the
-environment without printing the key:
+key in `KEENABLE_API_KEY` wins over the stored login, so signing in does not fix a
+rejected override. Never pass a key as `--api-key <KEY>`: the CLI refuses it (exit 2),
+because other users of the machine can read arguments. Check the environment without
+printing the key:
 
 ```bash
 if [ -n "$KEENABLE_API_KEY" ]; then echo "KEENABLE_API_KEY is set"; else echo "KEENABLE_API_KEY is not set"; fi
 ```
 
-- `--api-key` was passed, or `KEENABLE_API_KEY` is set: that key was rejected. Ask the
-  user to replace it, or to unset `KEENABLE_API_KEY` (or drop `--api-key`) and use the
-  stored login, then retry.
-- Neither: sign in with the two-step login, so the user sees the link while the
+- `KEENABLE_API_KEY` is set: that key was rejected. Ask the user to replace it, or to
+  unset `KEENABLE_API_KEY` and use the stored login, then retry.
+- Not set: sign in with the two-step login, so the user sees the link while the
   command is not running. Plain `keenable login` blocks without a terminal.
 
 ```bash

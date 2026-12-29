@@ -14,7 +14,7 @@ pub struct LiveArgs {
     action: Action,
     #[command(flatten)]
     pub output: OutputArgs,
-    /// API key (overrides stored key)
+    /// Not accepted with a key as the value (exit 2: other processes can read arguments). Set KEENABLE_API_KEY instead
     #[arg(long, global = true)]
     pub(crate) api_key: Option<String>,
 }

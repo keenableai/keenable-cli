@@ -84,18 +84,42 @@ fn read_key(input: impl std::io::BufRead) -> Result<String, &'static str> {
 
 const BLANK_KEY: &str = "The API key is empty — nothing saved";
 /// The one way to hand `login` a key: on stdin, out of the process list.
-const STDIN_KEY_HINT: &str =
-    "Pipe the key in: printenv KEENABLE_API_KEY | keenable login --api-key -";
+/// Printed by `stdin_key_hint` with the pipeline on a line of its own.
+const STDIN_KEY_HINT: &str = "Pipe the key in:";
+/// The pipeline the key hints end with. Printed with `ui::command_hint`, never
+/// wrapped: a line break after `printenv` would make a pasted copy print the
+/// whole environment.
+const STDIN_KEY_PIPELINE: &str = "printenv KEENABLE_API_KEY | keenable login --api-key -";
 /// A key as the value of `--api-key` is refused: arguments are in the process
 /// list, which every user of the machine can read, and in the shell history.
 const KEY_IN_ARGV: &str = "An API key given as an argument is not accepted — nothing saved. Other users of this machine can read arguments, and they stay in your shell history";
+/// The same refusal for the other commands that take `--api-key`.
+const TOOL_KEY_IN_ARGV: &str = "An API key given as an argument is not accepted — nothing sent. Other users of this machine can read arguments, and they stay in your shell history";
+/// Where the other commands take a one-off key from instead; the pipeline
+/// follows on its own line.
+const ENV_KEY_HINT: &str = "Set KEENABLE_API_KEY in the environment, or save the key once with:";
+/// `--api-key -` on a command other than `login`: only `login` reads stdin.
+const TOOL_KEY_FROM_STDIN: &str =
+    "--api-key - reads a key from stdin only for `keenable login` — nothing sent";
+
+/// The stdin hint of `login`: the prose, then the pipeline unwrapped.
+fn stdin_key_hint() {
+    crate::ui::hint(STDIN_KEY_HINT);
+    crate::ui::command_hint(STDIN_KEY_PIPELINE);
+}
+
+/// The hint of the other commands: `KEENABLE_API_KEY`, then the pipeline.
+fn env_key_hint() {
+    crate::ui::hint(ENV_KEY_HINT);
+    crate::ui::command_hint(STDIN_KEY_PIPELINE);
+}
 
 /// Save the key, or stop: a blank key is refused by `config::set_api_key`
 /// whatever path it came from.
 fn save_key(key: &str) {
     if !config::set_api_key(key) {
         crate::ui::error(BLANK_KEY);
-        crate::ui::hint(STDIN_KEY_HINT);
+        stdin_key_hint();
         eprintln!();
         std::process::exit(1);
     }
@@ -668,18 +692,62 @@ async fn poll_for_token(
     }
 }
 
-/// Refuse `login --api-key <KEY>`: exit 2 with the stdin hint. `main` calls
-/// this right after the arguments are parsed, before the API URL check, the
-/// update check and login's own checks, so nothing is sent and the hint is
-/// never lost behind another error. The key is never checked, saved or
-/// printed. `-` (stdin) and a blank value (the blank-key error) pass.
-pub fn refuse_key_in_argv(api_key: Option<&str>) {
-    let Some(key) = api_key else { return };
-    if key == "-" || key.trim().is_empty() {
+/// Which command the `--api-key` values belong to: `login` reads `-` from
+/// stdin and names the stdin form; the other commands name `KEENABLE_API_KEY`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KeyFlagOf {
+    Login,
+    Tool,
+}
+
+/// What `refuse_key_in_argv` does with one value of `--api-key`.
+#[derive(Debug, PartialEq)]
+pub enum KeyFlagVerdict {
+    /// Blank (the command's own empty-key error), or `-` on `login`.
+    Pass,
+    /// A key in the arguments.
+    KeyInArgv,
+    /// `-` on a command other than `login`.
+    StdinNotRead,
+}
+
+pub fn key_flag_verdict(value: &str, of: KeyFlagOf) -> KeyFlagVerdict {
+    if value.trim().is_empty() {
+        return KeyFlagVerdict::Pass;
+    }
+    match (value, of) {
+        ("-", KeyFlagOf::Login) => KeyFlagVerdict::Pass,
+        ("-", KeyFlagOf::Tool) => KeyFlagVerdict::StdinNotRead,
+        _ => KeyFlagVerdict::KeyInArgv,
+    }
+}
+
+/// Refuse every `--api-key` value in the arguments that is a key, or `-` on
+/// a command other than `login`: exit 2 with a hint. `main` calls this right
+/// after the arguments are parsed, before anything else runs, so nothing is
+/// sent and the hint is never lost behind another error. It takes every
+/// occurrence of the flag from argv (`main::api_key_values`), not the value
+/// clap kept, so a later blank value can't hide an earlier key. The key is
+/// never checked, sent, saved or printed.
+pub fn refuse_key_in_argv(values: &[&str], of: KeyFlagOf) {
+    let verdicts: Vec<KeyFlagVerdict> = values.iter().map(|v| key_flag_verdict(v, of)).collect();
+    if verdicts.contains(&KeyFlagVerdict::KeyInArgv) {
+        match of {
+            KeyFlagOf::Login => {
+                crate::ui::error(KEY_IN_ARGV);
+                stdin_key_hint();
+            }
+            KeyFlagOf::Tool => {
+                crate::ui::error(TOOL_KEY_IN_ARGV);
+                env_key_hint();
+            }
+        }
+    } else if verdicts.contains(&KeyFlagVerdict::StdinNotRead) {
+        crate::ui::error(TOOL_KEY_FROM_STDIN);
+        env_key_hint();
+    } else {
         return;
     }
-    crate::ui::error(KEY_IN_ARGV);
-    crate::ui::hint(STDIN_KEY_HINT);
     eprintln!();
     std::process::exit(2);
 }
@@ -717,7 +785,7 @@ pub async fn login(api_key: Option<&str>) {
             Ok(key) => Some(key),
             Err(why) => {
                 ui::error(why);
-                ui::hint(STDIN_KEY_HINT);
+                stdin_key_hint();
                 eprintln!();
                 std::process::exit(1);
             }
@@ -734,7 +802,7 @@ pub async fn login(api_key: Option<&str>) {
         // sent, and the stored key and the daemon are left alone.
         if key.trim().is_empty() {
             ui::error(BLANK_KEY);
-            ui::hint(STDIN_KEY_HINT);
+            stdin_key_hint();
             eprintln!();
             std::process::exit(1);
         }

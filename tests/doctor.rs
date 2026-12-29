@@ -177,7 +177,7 @@ async fn rejected_key_fails_with_the_login_fix() {
         "code": "invalid_api_key"
     })
     .to_string();
-    let (port, _log) = spawn_stub(vec![
+    let (port, log) = spawn_stub(vec![
         ("/v1/auth/user", 401, rejected),
         ("/v1/billing", 200, keyless_billing_body()),
     ])
@@ -202,17 +202,29 @@ async fn rejected_key_fails_with_the_login_fix() {
     );
     assert_eq!(status_of(&report, "api_reachable"), "ok");
 
-    // --api-key is checked the same way.
-    let out = keenable(&home, &base, &["doctor", "--api-key", KEY], None).await;
+    // The human report names the source and the fix.
+    let out = keenable(&home, &base, &["doctor"], Some(KEY)).await;
     assert_eq!(out.status.code(), Some(1));
     assert_key_hidden(&out);
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("✗  API key: The key keen_…wxyz from --api-key"),
+        stderr.contains("✗  API key: The key keen_…wxyz from KEENABLE_API_KEY"),
         "{stderr}"
     );
     assert!(stderr.contains("Fix:"), "{stderr}");
     assert!(stderr.contains("1 check failed"), "{stderr}");
+
+    // A key as the value of --api-key is refused before any check runs:
+    // exit 2, nothing sent, the key never printed.
+    let before = log.lock().unwrap().len();
+    let out = keenable(&home, &base, &["doctor", "--api-key", KEY], None).await;
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert_key_hidden(&out);
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("not accepted"), "{stderr}");
+    assert!(!stderr.contains("API key:"), "{stderr}");
+    assert_eq!(log.lock().unwrap().len(), before);
     std::fs::remove_dir_all(&home).ok();
 }
 

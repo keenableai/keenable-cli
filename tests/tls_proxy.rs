@@ -143,18 +143,20 @@ fn temp_dir(name: &str) -> PathBuf {
     common::temp_dir("tls", name)
 }
 
-/// Run `keenable search` through the proxy. `--api-key` takes the direct
-/// path, so no background daemon outlives the test. `extra` args are
-/// appended (`-p` also runs the GitHub update check).
+/// Run `keenable search` through the proxy. A key in `KEENABLE_API_KEY`
+/// takes the direct path, so no background daemon outlives the test.
+/// `extra` args are appended (`-p` also runs the GitHub update check).
 async fn search_via_proxy(
     proxy: &str,
     home: &Path,
     ssl_cert_file: Option<&Path>,
     extra: &[&str],
 ) -> Output {
-    let mut args = vec!["search", "intercepted", "--api-key", "keen_test"];
+    let mut args = vec!["search", "intercepted"];
     args.extend_from_slice(extra);
-    keenable_via_proxy(proxy, home, ssl_cert_file, &args).await
+    let mut cmd = proxy_command(proxy, home, ssl_cert_file, &args);
+    cmd.env("KEENABLE_API_KEY", "keen_test");
+    run(cmd).await
 }
 
 /// Run `keenable <args>` with `HTTPS_PROXY` pointing at `proxy`.
@@ -164,6 +166,17 @@ async fn keenable_via_proxy(
     ssl_cert_file: Option<&Path>,
     args: &[&str],
 ) -> Output {
+    run(proxy_command(proxy, home, ssl_cert_file, args)).await
+}
+
+/// `keenable <args>` with `HTTPS_PROXY` pointing at `proxy`, and no key,
+/// API URL or other proxy from the caller's environment.
+fn proxy_command(
+    proxy: &str,
+    home: &Path,
+    ssl_cert_file: Option<&Path>,
+    args: &[&str],
+) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_keenable"));
     cmd.args(args)
         .stdin(std::process::Stdio::null())
@@ -190,6 +203,10 @@ async fn keenable_via_proxy(
     if let Some(path) = ssl_cert_file {
         cmd.env("SSL_CERT_FILE", path);
     }
+    cmd
+}
+
+async fn run(mut cmd: tokio::process::Command) -> Output {
     tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
         .await
         .expect("keenable timed out")

@@ -118,28 +118,28 @@ enum Commands {
 
     /// Show who the CLI calls the API as: account, key, balance
     #[command(
-        after_help = "Shows where the API key comes from (--api-key, KEENABLE_API_KEY or the saved key), the\nuser and organization it belongs to, the organization's balance, the API address and the\nsearch mode set in keenable config. Keys are shown masked (keen_…wxyz). Without a key, says so\nand exits 0 without calling the API. The key is checked with GET /v1/auth/user and the balance\nread with GET /v1/billing (both free). The report goes to stdout, warnings and hints to stderr.\n\nExamples:\n  keenable status                         Account at a glance (for humans)\n  keenable status --json                  The same as compact JSON (for scripts and agents)\n  KEENABLE_API_KEY=\"$KEY\" keenable status   Check a specific key (or --api-key)\n  keenable status -v                      Show proxy, trusted CAs and full errors\n\nNot logged in? Run: keenable login\n\nExit codes:\n  0 success, also without a key   1 other error   2 invalid arguments\n  3 the key was rejected   4 rate limited   5 out of credits   6 not found (check\n  KEENABLE_API_URL)   7 network   8 invalid request   9 server error (retry later)\nIf only the balance can't be read, it is left out with a warning, and the exit code is 0.\nWith --json, an error is printed as JSON on stdout plus a one-line summary on stderr."
+        after_help = "Shows where the API key comes from (KEENABLE_API_KEY or the saved key), the\nuser and organization it belongs to, the organization's balance, the API address and the\nsearch mode set in keenable config. Keys are shown masked (keen_…wxyz). Without a key, says so\nand exits 0 without calling the API. The key is checked with GET /v1/auth/user and the balance\nread with GET /v1/billing (both free). The report goes to stdout, warnings and hints to stderr.\n\nExamples:\n  keenable status                         Account at a glance (for humans)\n  keenable status --json                  The same as compact JSON (for scripts and agents)\n  KEENABLE_API_KEY=\"$KEY\" keenable status   Check a specific key\n  keenable status -v                      Show proxy, trusted CAs and full errors\n\nNot logged in? Run: keenable login\n\nExit codes:\n  0 success, also without a key   1 other error   2 invalid arguments\n  3 the key was rejected   4 rate limited   5 out of credits   6 not found (check\n  KEENABLE_API_URL)   7 network   8 invalid request   9 server error (retry later)\nIf only the balance can't be read, it is left out with a warning, and the exit code is 0.\nWith --json, an error is printed as JSON on stdout plus a one-line summary on stderr."
     )]
     Status {
         /// Print compact JSON on stdout instead of text
         #[arg(long)]
         json: bool,
 
-        /// API key to check (overrides the stored key)
+        /// Not accepted with a key as the value (exit 2: other processes can read arguments). Set KEENABLE_API_KEY to check a key
         #[arg(long = "api-key")]
         api_key: Option<String>,
     },
 
     /// Check the CLI's setup: version, network, API key, daemon and MCP clients
     #[command(
-        after_help = "Runs local and remote health checks and reports each as ok, warn or fail, with the fix:\n  cli_version    this version, and whether a newer release is out\n  api_url        KEENABLE_API_URL, when set, is a valid API address\n  certificates   SSL_CERT_FILE / SSL_CERT_DIR are usable; which CAs are trusted\n  proxy          the proxy requests go through (passwords are never shown)\n  api_reachable  the API answers (keyless GET /v1/billing, free)\n  api_key        where the key comes from and whether the API accepts it (GET /v1/auth/user, free)\n  daemon         whether the background daemon runs, and is this binary's version and build\n  mcp_clients    each detected AI client: configured or not, and any issues\nChanges nothing: no config is written, and the daemon is neither started nor stopped.\nThe stored key is sent only to the API address it was saved for.\n\nExamples:\n  keenable doctor                          Checks at a glance (for humans)\n  keenable doctor --json                   {\"ok\": bool, \"checks\": [...]} on stdout (for scripts)\n  KEENABLE_API_KEY=\"$KEY\" keenable doctor   Check a specific key (or --api-key)\n  keenable doctor -v                       Also show the proxy, trusted CAs and full errors\n\nThen fix what it reports, e.g.: keenable login, keenable configure-mcp --all\n\nExit codes:\n  0 no check failed (warnings allowed)   1 at least one check failed   2 invalid arguments"
+        after_help = "Runs local and remote health checks and reports each as ok, warn or fail, with the fix:\n  cli_version    this version, and whether a newer release is out\n  api_url        KEENABLE_API_URL, when set, is a valid API address\n  certificates   SSL_CERT_FILE / SSL_CERT_DIR are usable; which CAs are trusted\n  proxy          the proxy requests go through (passwords are never shown)\n  api_reachable  the API answers (keyless GET /v1/billing, free)\n  api_key        where the key comes from and whether the API accepts it (GET /v1/auth/user, free)\n  daemon         whether the background daemon runs, and is this binary's version and build\n  mcp_clients    each detected AI client: configured or not, and any issues\nChanges nothing: no config is written, and the daemon is neither started nor stopped.\nThe stored key is sent only to the API address it was saved for.\n\nExamples:\n  keenable doctor                          Checks at a glance (for humans)\n  keenable doctor --json                   {\"ok\": bool, \"checks\": [...]} on stdout (for scripts)\n  KEENABLE_API_KEY=\"$KEY\" keenable doctor   Check a specific key\n  keenable doctor -v                       Also show the proxy, trusted CAs and full errors\n\nThen fix what it reports, e.g.: keenable login, keenable configure-mcp --all\n\nExit codes:\n  0 no check failed (warnings allowed)   1 at least one check failed   2 invalid arguments"
     )]
     Doctor {
         /// Print compact JSON on stdout instead of text
         #[arg(long)]
         json: bool,
 
-        /// API key to check (overrides the stored key)
+        /// Not accepted with a key as the value (exit 2: other processes can read arguments). Set KEENABLE_API_KEY to check a key
         #[arg(long = "api-key")]
         api_key: Option<String>,
     },
@@ -215,13 +215,13 @@ enum Commands {
 
     /// Search the web (outputs YAML by default, use -p for pretty output or --json for JSON)
     #[command(
-        after_help = "Works without login (free tier). Log in for higher rate limits.\n\nExamples:\n  keenable search \"rust async\" --objective \"Find the official Rust async book. I am new to async Rust and want the chapter on futures and runtimes.\"   YAML output (for agents)\n  keenable search \"rust async\" -p                                 Pretty output (for humans)\n  keenable search \"rust async\" --json                             Compact JSON output (for scripts)\n  echo \"rust async\" | keenable search -                          Read the query from stdin\n  keenable search \"rust async\" --fields title,url                 Only these keys of each result (JSON)\n  keenable search \"rust async\" --jq '.results[].url'              jq filter: one URL per line\n  keenable search \"rust async\" --fields title,url --jq '.results[] | \"\\(.title): \\(.url)\"'\n                                                                  Both: --fields first, then --jq\n  keenable search \"AI news\" --mode realtime                       Fastest response (default mode: pro)\n  keenable search \"AI news\" --site techcrunch.com                 Restrict to site\n  keenable search \"AI news\" --exclude-domain spam.com,ads.net     Never these domains (repeatable)\n  keenable search \"tax forms\" --exclude-domain .gov               Never any host under .gov\n  keenable search \"dodgers braves\" --published-after 2026-01-01   Date filter (YYYY-MM-DD)\n  keenable search \"AI news\" --acquired-after 7d                   Relative date (min, h, d, w, mo, y)\n  keenable search \"AI news\" --acquired-after 2026-01-15T10:30:00Z ISO 8601 datetime\n  keenable search \"rust async\" --snippet-max-length 2000          Longer snippets (180-10000)\n  keenable search \"rust async\" --max-results 25                   More results (1-50, default 10)\n  keenable search \"AI news\" --query-time 2026-01-01T00:00:00Z     Point-in-time search\n  keenable search \"rust async\" --session-id agent-run-42           Group related calls in a session\n  keenable search \"rust async\" --client-model claude-opus-5-5      Say which model is calling (analytics)\n  keenable search \"rust async\" --objective \"Find the tokio docs page on spawn_blocking\"   Say what the search is for (used in ranking)\n  keenable search \"query\" --moderation strict                     Remove unsafe results (moderate or strict)\n  KEENABLE_API_KEY=\"$KEY\" keenable search \"rust async\"          Use a specific API key (or --api-key)\n  keenable search \"rust async\" -p -v                              Show proxy, trusted CAs and full errors\n\nA query of \"-\" reads the query from stdin: all of it, trimmed, its lines joined by single spaces.\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n--fields a,b keeps only those keys in each result; other top-level keys stay. --jq EXPR runs a\njq filter over the JSON and prints each value on its own line, strings without quotes. Both imply\n--json; a field no result has is an error (exit 2, after the output). Errors print the JSON\nerror, unfiltered.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
+        after_help = "Works without login (free tier). Log in for higher rate limits.\n\nExamples:\n  keenable search \"rust async\" --objective \"Find the official Rust async book. I am new to async Rust and want the chapter on futures and runtimes.\"   YAML output (for agents)\n  keenable search \"rust async\" -p                                 Pretty output (for humans)\n  keenable search \"rust async\" --json                             Compact JSON output (for scripts)\n  echo \"rust async\" | keenable search -                          Read the query from stdin\n  keenable search \"rust async\" --fields title,url                 Only these keys of each result (JSON)\n  keenable search \"rust async\" --jq '.results[].url'              jq filter: one URL per line\n  keenable search \"rust async\" --fields title,url --jq '.results[] | \"\\(.title): \\(.url)\"'\n                                                                  Both: --fields first, then --jq\n  keenable search \"AI news\" --mode realtime                       Fastest response (default mode: pro)\n  keenable search \"AI news\" --site techcrunch.com                 Restrict to site\n  keenable search \"AI news\" --exclude-domain spam.com,ads.net     Never these domains (repeatable)\n  keenable search \"tax forms\" --exclude-domain .gov               Never any host under .gov\n  keenable search \"dodgers braves\" --published-after 2026-01-01   Date filter (YYYY-MM-DD)\n  keenable search \"AI news\" --acquired-after 7d                   Relative date (min, h, d, w, mo, y)\n  keenable search \"AI news\" --acquired-after 2026-01-15T10:30:00Z ISO 8601 datetime\n  keenable search \"rust async\" --snippet-max-length 2000          Longer snippets (180-10000)\n  keenable search \"rust async\" --max-results 25                   More results (1-50, default 10)\n  keenable search \"AI news\" --query-time 2026-01-01T00:00:00Z     Point-in-time search\n  keenable search \"rust async\" --session-id agent-run-42           Group related calls in a session\n  keenable search \"rust async\" --client-model claude-opus-5-5      Say which model is calling (analytics)\n  keenable search \"rust async\" --objective \"Find the tokio docs page on spawn_blocking\"   Say what the search is for (used in ranking)\n  keenable search \"query\" --moderation strict                     Remove unsafe results (moderate or strict)\n  KEENABLE_API_KEY=\"$KEY\" keenable search \"rust async\"          Use a specific API key\n  keenable search \"rust async\" -p -v                              Show proxy, trusted CAs and full errors\n\nA query of \"-\" reads the query from stdin: all of it, trimmed, its lines joined by single spaces.\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n--fields a,b keeps only those keys in each result; other top-level keys stay. --jq EXPR runs a\njq filter over the JSON and prints each value on its own line, strings without quotes. Both imply\n--json; a field no result has is an error (exit 2, after the output). Errors print the JSON\nerror, unfiltered.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
     Search(Box<SearchArgs>),
 
     /// Fetch pages as markdown (outputs YAML by default, use -p for pretty output or --json for JSON)
     #[command(
-        after_help = "Without a key, fetch takes one URL with --max-chars, --prompt and --max-age-hours (free tier).\nSeveral URLs, --schema, --links and --images need an API key (keenable login).\nWith a key, each URL is billed as one fetch; the call counts as one request toward the rate limit.\n\nExamples:\n  keenable fetch https://example.com                         YAML output\n  keenable fetch https://example.com -p                      Pretty output\n  keenable fetch https://example.com --json                  Compact JSON output\n  keenable fetch https://example.com --fields url,title      Only these keys of the page (JSON)\n  keenable fetch https://example.com --jq .content           The page text alone, as plain text\n  keenable fetch https://a.com https://b.com --fields url,title\n                                                             Each page's keys; a failed entry prints whole\n  keenable fetch https://a.com https://b.com                 Several pages in one call (up to 20)\n  printf \"https://a.com\\nhttps://b.com\\n\" | keenable fetch -   URLs from stdin, one per line\n  cat urls.txt | keenable fetch - -p                         Same (blank lines and # comments skipped)\n  keenable fetch https://example.com --max-age-hours 0       Read the live page\n  keenable fetch https://example.com --max-age-hours 24      Re-read the page if the stored copy is older\n  keenable fetch https://example.com --max-age-hours -1      Stored copy only, never the live page\n  keenable fetch https://example.com --prompt \"List all pricing tiers\"     Extract with an LLM\n  keenable fetch https://example.com --schema @plans.json    Typed answer in `structured` (JSON or @file)\n  keenable fetch https://example.com --links 50 --images 5   Links and images found on the page\n  keenable fetch https://example.com --max-chars 200000      Raise the 50000-char content cap\n  keenable fetch https://example.com --session-id agent-run-42   Group with related calls in a session\n  keenable fetch https://example.com --client-model gpt-5.5      Say which model is calling (analytics)\n  KEENABLE_API_KEY=\"$KEY\" keenable fetch https://example.com   Use a specific API key (or --api-key)\n  keenable fetch https://example.com -p -v                   Show proxy, trusted CAs and full errors\n\nWith several URLs, YAML prints `results`: one page or `{url, error}` per URL, in order. The command\nfails only when the call fails or every URL failed (exit code of the most common error).\nA \"-\" among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed,\nblank lines and lines starting with # skipped. The total is still 1 to 20.\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n--fields a,b keeps only those keys of the page (with several URLs: of each page in `results`;\na failed `{url, error}` entry is kept whole).\n--jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings without\nquotes. Both imply --json; a field no page has is an error (exit 2, after the output). Errors\nprint the JSON error, unfiltered.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
+        after_help = "Without a key, fetch takes one URL with --max-chars, --prompt and --max-age-hours (free tier).\nSeveral URLs, --schema, --links and --images need an API key (keenable login).\nWith a key, each URL is billed as one fetch; the call counts as one request toward the rate limit.\n\nExamples:\n  keenable fetch https://example.com                         YAML output\n  keenable fetch https://example.com -p                      Pretty output\n  keenable fetch https://example.com --json                  Compact JSON output\n  keenable fetch https://example.com --fields url,title      Only these keys of the page (JSON)\n  keenable fetch https://example.com --jq .content           The page text alone, as plain text\n  keenable fetch https://a.com https://b.com --fields url,title\n                                                             Each page's keys; a failed entry prints whole\n  keenable fetch https://a.com https://b.com                 Several pages in one call (up to 20)\n  printf \"https://a.com\\nhttps://b.com\\n\" | keenable fetch -   URLs from stdin, one per line\n  cat urls.txt | keenable fetch - -p                         Same (blank lines and # comments skipped)\n  keenable fetch https://example.com --max-age-hours 0       Read the live page\n  keenable fetch https://example.com --max-age-hours 24      Re-read the page if the stored copy is older\n  keenable fetch https://example.com --max-age-hours -1      Stored copy only, never the live page\n  keenable fetch https://example.com --prompt \"List all pricing tiers\"     Extract with an LLM\n  keenable fetch https://example.com --schema @plans.json    Typed answer in `structured` (JSON or @file)\n  keenable fetch https://example.com --links 50 --images 5   Links and images found on the page\n  keenable fetch https://example.com --max-chars 200000      Raise the 50000-char content cap\n  keenable fetch https://example.com --session-id agent-run-42   Group with related calls in a session\n  keenable fetch https://example.com --client-model gpt-5.5      Say which model is calling (analytics)\n  KEENABLE_API_KEY=\"$KEY\" keenable fetch https://example.com   Use a specific API key\n  keenable fetch https://example.com -p -v                   Show proxy, trusted CAs and full errors\n\nWith several URLs, YAML prints `results`: one page or `{url, error}` per URL, in order. The command\nfails only when the call fails or every URL failed (exit code of the most common error).\nA \"-\" among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed,\nblank lines and lines starting with # skipped. The total is still 1 to 20.\n\nOutput: YAML on stdout by default. --json prints the same data as compact one-line JSON.\n--fields a,b keeps only those keys of the page (with several URLs: of each page in `results`;\na failed `{url, error}` entry is kept whole).\n--jq EXPR runs a jq filter over the JSON and prints each value on its own line, strings without\nquotes. Both imply --json; a field no page has is an error (exit 2, after the output). Errors\nprint the JSON error, unfiltered.\n-p prints the results on stdout; the header, warnings, hints and errors go to stderr.\n\nExit codes:\n  0 success   1 other error   2 invalid arguments   3 authentication or permission\n  4 rate limited   5 out of credits   6 the page or site failed (fetch)   7 network\n  8 invalid request   9 server error (retry later)\nOn an error, YAML mode prints the structured error on stdout and a one-line summary on stderr\n(--json: the same error as JSON)."
     )]
     Fetch(Box<FetchArgs>),
 
@@ -467,7 +467,7 @@ struct FetchArgs {
     #[command(flatten)]
     output: OutputArgs,
 
-    /// API key (overrides stored key)
+    /// Not accepted with a key as the value (exit 2: other processes can read arguments). Set KEENABLE_API_KEY instead
     #[arg(long = "api-key")]
     api_key: Option<String>,
 }
@@ -540,7 +540,7 @@ struct SearchArgs {
     #[command(flatten)]
     output: OutputArgs,
 
-    /// API key (overrides stored key)
+    /// Not accepted with a key as the value (exit 2: other processes can read arguments). Set KEENABLE_API_KEY instead
     #[arg(long = "api-key")]
     api_key: Option<String>,
 }
@@ -849,6 +849,17 @@ fn main() {
         unsafe { std::env::remove_var(name) };
     }
     let cli = Cli::try_parse().unwrap_or_else(|err| exit_parse_error(err));
+    // A key in the arguments is refused before anything else runs (pentest
+    // finding L3): no request, no daemon, no other error ahead of it.
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let of = match cli.command {
+        Commands::Login { .. } => commands::login::KeyFlagOf::Login,
+        _ => commands::login::KeyFlagOf::Tool,
+    };
+    commands::login::refuse_key_in_argv(&api_key_values(&argv), of);
     // Local generators: synchronous, no API, no update check (completion runs
     // from shell startup files), so skip building the runtime.
     match &cli.command {
@@ -860,26 +871,42 @@ fn main() {
         .enable_all()
         .build()
         .expect("failed to start the async runtime")
-        .block_on(run(cli));
+        .block_on(run(cli, argv));
 }
 
-async fn run(mut cli: Cli) {
+/// Every value given to `--api-key` in `argv` (without the program name):
+/// `--api-key VALUE` and `--api-key=VALUE`, at any level of subcommands,
+/// up to a `--`. clap keeps one value of a global flag given twice, so the
+/// refusal reads them all from argv.
+fn api_key_values(argv: &[String]) -> Vec<&str> {
+    let mut values = Vec::new();
+    let mut args = argv.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--api-key" {
+            if let Some(value) = args.next() {
+                values.push(value.as_str());
+            }
+        } else if let Some(value) = arg.strip_prefix("--api-key=") {
+            values.push(value);
+        }
+    }
+    values
+}
+
+/// `argv` is the command line without the program name, read once in `main`.
+async fn run(mut cli: Cli, argv: Vec<String>) {
     apply_non_interactive_env(&mut cli.command);
     // Worked out once; exits 2 on `-p` with `--json`, `--fields` or `--jq`.
     let mode = tool_output(&cli.command);
     // `--jq` already compiled while the flags were parsed (a bad filter is
     // exit 2 before this line), so no request is sent for a typo.
-    let argv: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
     filter::install(tool_selection(&cli.command, &argv));
     apply_live_alias(&mut cli.command);
     net::set_verbose(cli.verbose);
     check_fetch_urls(&cli.command);
-    if let Commands::Login { api_key, .. } = &cli.command {
-        commands::login::refuse_key_in_argv(api_key.as_deref());
-    }
     check_api_base(&cli.command, mode);
     // `-` as the query or among the URLs: read stdin now, after the flags
     // and the API URL are known to be valid and before any request.
@@ -1638,6 +1665,78 @@ mod tests {
         assert_eq!(api_key.as_deref(), Some("keen_x"));
         assert!(parse(&["doctor", "-p"]).is_err());
         assert_eq!(output_of(&["doctor", "--json"]).unwrap(), None);
+    }
+
+    #[test]
+    fn api_key_values_reads_every_occurrence_up_to_a_double_dash() {
+        let argv = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let a = argv(&["monitors", "--api-key", "keen_a", "list", "--api-key", ""]);
+        assert_eq!(api_key_values(&a), ["keen_a", ""]);
+        let b = argv(&["search", "q", "--api-key=keen_b", "--json"]);
+        assert_eq!(api_key_values(&b), ["keen_b"]);
+        let c = argv(&["search", "--", "--api-key", "keen_c"]);
+        assert!(api_key_values(&c).is_empty());
+        let d = argv(&["search", "q"]);
+        assert!(api_key_values(&d).is_empty());
+    }
+
+    #[test]
+    fn a_key_or_a_dash_on_a_tool_is_refused_and_a_blank_value_passes() {
+        use commands::login::KeyFlagOf::{Login, Tool};
+        use commands::login::KeyFlagVerdict::{KeyInArgv, Pass, StdinNotRead};
+        use commands::login::key_flag_verdict;
+        assert_eq!(key_flag_verdict("keen_x", Login), KeyInArgv);
+        assert_eq!(key_flag_verdict("keen_x", Tool), KeyInArgv);
+        assert_eq!(key_flag_verdict("-", Login), Pass);
+        assert_eq!(key_flag_verdict("-", Tool), StdinNotRead);
+        assert_eq!(key_flag_verdict("  ", Tool), Pass);
+        assert_eq!(key_flag_verdict("", Login), Pass);
+    }
+
+    /// The refusal reads `--api-key` from argv by that exact name, so every
+    /// command that declares the flag must spell it so: no short form, no
+    /// alias, which argv scanning would miss.
+    #[test]
+    fn every_api_key_flag_is_spelled_so_the_argv_check_sees_it() {
+        fn walk(cmd: &clap::Command, path: String, found: &mut Vec<String>) {
+            for arg in cmd.get_arguments() {
+                // By the field and by the public name: the `api_key` field
+                // under any spelling, and `--api-key` on a field of any name
+                // (primary long name or a long alias).
+                let named = arg.get_id() == "api_key"
+                    || arg.get_long() == Some("api-key")
+                    || arg
+                        .get_all_aliases()
+                        .is_some_and(|aliases| aliases.contains(&"api-key"));
+                if named {
+                    assert_eq!(arg.get_long(), Some("api-key"), "{path}");
+                    assert!(arg.get_short().is_none(), "{path}");
+                    assert!(arg.get_all_aliases().is_none(), "{path}");
+                    assert!(arg.get_all_short_aliases().is_none(), "{path}");
+                    found.push(path.clone());
+                }
+            }
+            for sub in cmd.get_subcommands() {
+                walk(sub, format!("{path} {}", sub.get_name()), found);
+            }
+        }
+        use clap::CommandFactory;
+        let mut found = Vec::new();
+        walk(&Cli::command(), "keenable".into(), &mut found);
+        for path in [
+            "keenable login",
+            "keenable search",
+            "keenable fetch",
+            "keenable status",
+            "keenable doctor",
+            "keenable feedback",
+            "keenable monitors",
+        ] {
+            assert!(
+                found.iter().any(|f| f == path),
+                "{path} not found in {found:?}"
+            );
+        }
     }
 
     #[test]

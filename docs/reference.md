@@ -49,7 +49,7 @@ keenable search "query" --session-id agent-run-42          # Group related calls
 keenable search "query" --client-model claude-opus-5-5     # Say which model is calling (or KEENABLE_CLIENT_MODEL)
 keenable search "query" --objective "Find the tokio docs page on spawn_blocking"   # Say what the search is for (used in ranking)
 keenable search "query" --moderation strict                # Remove unsafe results, moderate or strict
-KEENABLE_API_KEY="$KEY" keenable search "query"            # Use a specific API key (or --api-key)
+KEENABLE_API_KEY="$KEY" keenable search "query"            # Use a specific API key
 ```
 
 `--objective`: Strongly encouraged: always fill this in. Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters. It is sent to Keenable, so keep personal and confidential details out of it. The API ranks results by the query and the objective together.
@@ -153,7 +153,7 @@ keenable fetch https://example.com --session-id agent-run-42   # Group with rela
 keenable fetch https://example.com --client-model gpt-5.5      # Say which model is calling (analytics only)
 ```
 
-With a key (`keenable login`, `--api-key` or `KEENABLE_API_KEY`), fetch sends one `POST /v1/fetch` for all URLs. The call counts as one request toward the rate limit, and each page is billed at the fetch price. Without a key, fetch sends one `POST /v1/fetch/public` for one URL through the free tier and takes only `--max-chars`, `--prompt` and `--max-age-hours` (0.6.1 and older: only `--max-age-hours 0`); several URLs, `--schema`, `--links` or `--images` stop before any request with `API key required` and exit code 2.
+With a key (`keenable login` or `KEENABLE_API_KEY`), fetch sends one `POST /v1/fetch` for all URLs. The call counts as one request toward the rate limit, and each page is billed at the fetch price. Without a key, fetch sends one `POST /v1/fetch/public` for one URL through the free tier and takes only `--max-chars`, `--prompt` and `--max-age-hours` (0.6.1 and older: only `--max-age-hours 0`); several URLs, `--schema`, `--links` or `--images` stop before any request with `API key required` and exit code 2.
 
 A `-` among the URLs is replaced, in its place, by the URLs read from stdin: one per line, trimmed, with blank lines and lines starting with `#` skipped (`keenable fetch https://a.com -` works). Each URL must be an absolute `http://` or `https://` URL (anything else, from argv or stdin, is a usage error, exit 2, before any request). `-` can appear once, and the total after reading stdin must still be 1 to 20 URLs; anything else, or `-` when stdin is a terminal, is a usage error (exit 2) before any request. Without a key, the one-URL rule applies to the total.
 
@@ -212,7 +212,7 @@ keenable feedback --monitor mon_123 --positive --jq .id  # only the id
 
 It prints the feedback id (`id: fbk_…` in YAML; `-p` prints `Feedback sent: fbk_…`). The same feedback sent again within 24 hours gets the same id. It works with or without an API key. Zero-data-retention organizations and calls can't send feedback (`feedback_zdr_unsupported`, exit 3). A monitor or delivery that isn't yours is `feedback_target_not_found`. The API checks the ids, result ids and comment; the CLI checks only the shape of each flag (a bad `--result` is exit 2). See [Feedback](https://docs.keenable.ai/api-reference/feedback).
 
-When a fetched page fails because of the page or Keenable's fetching (`page_not_found`, any `target_…` code, `content_not_extracted`, `not_stored`), or a search finds nothing, `-p` ends that error (or "No results found.") with the matching command on stderr, on one line, for example `If this page should have worked, tell Keenable: keenable feedback --fetch <id> --negative --result <id>.2:- --comment "<what you expected>"` (no `--result` for a single URL). Replace `<what you expected>` before running it. After a call made with `--api-key`, `KEENABLE_API_KEY`, `KEENABLE_API_URL` or `KEENABLE_HOME`, the line reads "tell Keenable with this call's --api-key and KEENABLE_* settings": run the command with those same settings, or the feedback goes to another account or API. It is printed only when the response carried an `id`, and never in YAML or JSON output.
+When a fetched page fails because of the page or Keenable's fetching (`page_not_found`, any `target_…` code, `content_not_extracted`, `not_stored`), or a search finds nothing, `-p` ends that error (or "No results found.") with the matching command on stderr, on one line, for example `If this page should have worked, tell Keenable: keenable feedback --fetch <id> --negative --result <id>.2:- --comment "<what you expected>"` (no `--result` for a single URL). Replace `<what you expected>` before running it. After a call made with `KEENABLE_API_KEY`, `KEENABLE_API_URL` or `KEENABLE_HOME`, the line reads "tell Keenable with this call's KEENABLE_* settings": run the command with those same settings, or the feedback goes to another account or API. It is printed only when the response carried an `id`, and never in YAML or JSON output.
 
 ## Errors and exit codes in scripts
 
@@ -275,7 +275,7 @@ Set `KEENABLE_API_URL` to send API calls somewhere other than `https://api.keena
 KEENABLE_API_URL=http://127.0.0.1:8080 keenable search "query"
 ```
 
-A stored API key is only sent to the API it was saved for. `keenable login` saves the key for the current `KEENABLE_API_URL` (production when unset), next to any key you saved for another API, so logging in under an override keeps your production key. A command run against an API with no key of its own stops with exit code 1 instead of sending the production key there. Under an override, pass a key with `KEENABLE_API_KEY` or `--api-key`, or run `keenable login` with the override set. This keeps a `KEENABLE_API_URL` set by a project's environment from redirecting your key to another host.
+A stored API key is only sent to the API it was saved for. `keenable login` saves the key for the current `KEENABLE_API_URL` (production when unset), next to any key you saved for another API, so logging in under an override keeps your production key. A command run against an API with no key of its own stops with exit code 1 instead of sending the production key there. Under an override, pass a key with `KEENABLE_API_KEY`, or run `keenable login` with the override set. This keeps a `KEENABLE_API_URL` set by a project's environment from redirecting your key to another host.
 
 Redirects are followed only within the same scheme, host and port, so the API key never follows a redirect to another host or to plain http.
 
@@ -304,7 +304,7 @@ Give the key on stdin (`--api-key -`). `keenable login --api-key <KEY>`, with th
 
 ### Checking the login: `keenable status`
 
-`keenable status` shows the key the CLI would use and where it comes from (`--api-key`, `KEENABLE_API_KEY`, or the saved key), the user and organization it belongs to, the organization's balance, the API address and the search mode set with `keenable config` (`default_search_mode`, or `forced_search_mode`, which wins over `--mode`). It calls `GET /v1/auth/user` and `GET /v1/billing`, both free. Keys are shown masked (`keen_…wxyz`): the `keen_` prefix and the last 4 characters.
+`keenable status` shows the key the CLI would use and where it comes from (`KEENABLE_API_KEY` or the saved key), the user and organization it belongs to, the organization's balance, the API address and the search mode set with `keenable config` (`default_search_mode`, or `forced_search_mode`, which wins over `--mode`). It calls `GET /v1/auth/user` and `GET /v1/billing`, both free. Keys are shown masked (`keen_…wxyz`): the `keen_` prefix and the last 4 characters.
 
 ```console
 $ keenable status
@@ -360,7 +360,7 @@ $ keenable doctor
    ⚠  No failures, 1 warning
 ```
 
-The text goes to stderr. `--json` prints one line on stdout instead: `{"ok": bool, "checks": [{"name", "status", "message", "fix"?}, ...]}`, where `status` is `ok`, `warn` or `fail`, `fix` appears only on a warning or failure, and `mcp_clients` also has `clients: [{"name", "flag", "configured", "issues"}]`. The exit code is 1 when any check failed, else 0 (warnings don't count). `doctor` changes nothing: it writes no config (not even the update-check cache), and neither starts nor stops the daemon. It takes `--api-key` and `KEENABLE_API_KEY` like `status`, and never sends the saved key to another API address. An invalid `KEENABLE_API_URL` is a failed `api_url` check, and the checks that need the API are skipped.
+The text goes to stderr. `--json` prints one line on stdout instead: `{"ok": bool, "checks": [{"name", "status", "message", "fix"?}, ...]}`, where `status` is `ok`, `warn` or `fail`, `fix` appears only on a warning or failure, and `mcp_clients` also has `clients: [{"name", "flag", "configured", "issues"}]`. The exit code is 1 when any check failed, else 0 (warnings don't count). `doctor` changes nothing: it writes no config (not even the update-check cache), and neither starts nor stops the daemon. It takes `KEENABLE_API_KEY` like `status`, and never sends the saved key to another API address. An invalid `KEENABLE_API_URL` is a failed `api_url` check, and the checks that need the API are skipped.
 
 ## Use with coding agents: agent skills
 
@@ -441,7 +441,9 @@ export SSL_CERT_FILE=/etc/ssl/certs/ca-bundle-with-proxy-ca.pem
 keenable search "query"
 ```
 
-The background daemon (macOS/Linux) exits after 5 minutes idle. It restarts on its own when the proxy or certificate variables change, so there is nothing to do after changing them. Commands run with `--api-key`, `KEENABLE_API_KEY` or `-v` skip the daemon.
+The background daemon (macOS/Linux) exits after 5 minutes idle. It restarts on its own when the proxy or certificate variables change, so there is nothing to do after changing them. Commands run with `KEENABLE_API_KEY` or `-v` skip the daemon.
+
+No command takes a key as an argument: `--api-key <KEY>` is refused with exit code 2 before any request, because arguments are visible to other processes on the machine and land in shell history. For a one-off key set `KEENABLE_API_KEY`; to save one, pipe it to `keenable login --api-key -`. CLI 0.15.0 and 0.15.1 refuse it on `login` only, 0.14.1 and earlier accept it everywhere.
 
 An empty `--api-key` value (for example `--api-key "$UNSET_VAR"`) is an error with exit code 1 on `search`, `fetch` and `login`, so a missing key never silently turns into an anonymous request or replaces your saved key. An empty `KEENABLE_API_KEY` is ignored with a warning on stderr.
 

@@ -70,9 +70,9 @@ pub struct FeedbackArgs {
     #[command(flatten)]
     pub output: OutputArgs,
 
-    /// API key (overrides stored key)
+    /// Not accepted with a key as the value (exit 2: other processes can read arguments). Set KEENABLE_API_KEY instead
     #[arg(long = "api-key")]
-    api_key: Option<String>,
+    pub(crate) api_key: Option<String>,
 }
 
 /// One `--result`: a result id and its label.
@@ -209,7 +209,7 @@ fn unsendable_key() -> ApiError {
             "The API key holds characters an HTTP header can't carry (such as a line break); nothing was sent.".into(),
         ),
         transport_hint: Some(
-            "Check --api-key, KEENABLE_API_KEY or the stored key (`keenable status`).".into(),
+            "Check KEENABLE_API_KEY or the stored key (`keenable status`).".into(),
         ),
         ..Default::default()
     }
