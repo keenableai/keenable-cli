@@ -12,9 +12,34 @@ that heading into the version number.
 
 - The npm package installs current versions of the libraries that download the binary, so
   `npm install @keenable/cli` no longer reports vulnerabilities.
+- **Breaking:** `keenable fetch --live` is removed. It was a deprecated alias of
+  `--max-age-hours 0`, with a warning since 0.8.0: use `--max-age-hours 0`. `--live` now exits 2
+  with an error that names the replacement, and sends nothing. `keenable monitors create --live`
+  and `update --live` are unchanged. Scripts that need the old flag can stay on 0.15.1.
 - `npm install -g keenable-cli` works too: it is an alias that installs `@keenable/cli`. For such an
   install, `keenable update` and `keenable update --check` now name `npm install -g
   keenable-cli@latest`; the `@keenable/cli` command they named fails there.
+- **Breaking:** `keenable fetch` without a key exits 3 instead of 2 when the call needs one
+  (several URLs, `--schema`, `--links` or `--images`), and the error has
+  `type: authentication_error`, as `keenable monitors` does. Exit 2 now means the arguments
+  themselves are wrong, so a script can tell "log in" from "fix the command".
+- `keenable login` prints the link and the code before it opens the browser, and doesn't wait for
+  the browser opener. Before, an `xdg-open` that blocked left you with `Requested device code` and
+  nothing to act on.
+- `keenable setup skills` copies a skill file you edited to `~/.keenable/skill-backups/` before an
+  update overwrites or deletes it, and says so in the plan. Skills installed by 0.15.1 or earlier
+  have no record of the original text, so their first update backs up every file it changes.
+- `keenable login --complete` with a refused code gives the CLI command to run as its `fix`, not
+  `POST /v1/auth/agent/code`.
+- The installer one-liner fails (a nonzero exit code) when `curl` is missing or the download fails. Before, `sh` ran on
+  empty input and exited 0, so a CI step looked fine. The new line is
+  `sh -c 's=$(curl …) && printf %s "$s" | sh'`: copy it from the README into your scripts.
+- Homebrew on Linux installs the static (musl) build, so it runs on systems with a glibc older
+  than 2.34, such as Ubuntu 20.04. On macOS and Linux, Homebrew also installs the man pages where
+  `man keenable` finds them, no longer in `$(brew --prefix)/share/keenable-cli/man`, and the
+  completions for bash, zsh and fish.
+- `--help` names Grok Build (formerly Cursor) for `--cursor`, and `keenable login --help` shows
+  only the stdin form of `--api-key`.
 
 ## 0.15.1 - 2026-12-29
 

@@ -229,7 +229,8 @@ def test_a_cursor_sibling_fix_follows_the_entry_shape(mcp):
     check = mcp_clients_check(mcp)
     # Past the "In <config path>, " prefix: the path may hold any name.
     prefix = f"In {cursor_cfg(home)}, "
-    assert check["fix"].startswith(prefix), check
+    # On Windows the CLI prints the end of the path with "/", str(Path) with "\\".
+    assert check["fix"][:len(prefix)].replace("\\", "/") == prefix.replace("\\", "/"), check
     edits = check["fix"][len(prefix):]
     assert 'set "type" on local to "stdio"' in edits, check
     assert 'set "type" on remote to "http" or "sse"' in edits, check

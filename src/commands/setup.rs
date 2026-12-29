@@ -565,6 +565,145 @@ struct Planned {
     agents: String,
     touches_claude_code: bool,
     action: Action,
+    /// Files the update overwrites or deletes that aren't as keenable wrote
+    /// them: copied to `skill-backups` first.
+    edited: Vec<String>,
+}
+
+/// The files of an outdated skill whose text an update would lose: those
+/// that differ from this build's, unless their recorded hash shows they are
+/// just as an earlier version wrote them. Without a hash (installed before
+/// 0.16.0) the two can't be told apart, so the file counts as edited.
+fn edited_files(skill: &str, record: &config::SkillRecord) -> Vec<String> {
+    let current = files_of(skill);
+    let mut names: Vec<&str> = current.iter().map(|(rel, _)| *rel).collect();
+    for f in &record.files {
+        if !names.contains(&f.as_str()) {
+            names.push(f);
+        }
+    }
+    names
+        .into_iter()
+        .filter(|rel| is_edited(skill, record, rel))
+        .map(String::from)
+        .collect()
+}
+
+/// Whether `rel` is a plain file that is neither this build's text nor what
+/// keenable last wrote there.
+fn is_edited(skill: &str, record: &config::SkillRecord, rel: &str) -> bool {
+    let path = record.dir.join(rel);
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let as_shipped = files_of(skill)
+        .iter()
+        .any(|(name, content)| *name == rel && file_matches(&path, content));
+    let as_written = record
+        .hashes
+        .get(rel)
+        .is_some_and(|h| small_file_hash(&path).as_ref() == Some(h));
+    !as_shipped && !as_written
+}
+
+/// FNV-1a of a skill file's bytes: it only has to notice an edit.
+fn content_hash(bytes: &[u8]) -> String {
+    format!("{:016x}", crate::daemon::fnv1a(bytes))
+}
+
+/// No skill file keenable writes comes near this size.
+const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
+
+/// The hash of a file, or None when it can't be read or is larger than any
+/// skill file: planning never reads such a file through.
+fn small_file_hash(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > MAX_SKILL_FILE_BYTES {
+        return None;
+    }
+    copy_hashed(file.take(MAX_SKILL_FILE_BYTES + 1), std::io::sink()).ok()
+}
+
+/// The hash of a file of any size, or None when it can't be read.
+fn file_hash(path: &Path) -> Option<String> {
+    copy_hashed(std::fs::File::open(path).ok()?, std::io::sink()).ok()
+}
+
+/// Copy `from` to `to` and return the `content_hash` of the bytes. A chunk
+/// at a time: a file put in place of a skill's can have any size.
+fn copy_hashed(
+    mut from: impl std::io::Read,
+    mut to: impl std::io::Write,
+) -> std::io::Result<String> {
+    let mut hash = crate::daemon::FNV1A_START;
+    let mut buf = vec![0; 64 * 1024];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(format!("{hash:016x}")),
+            Ok(n) => {
+                to.write_all(&buf[..n])?;
+                hash = crate::daemon::fnv1a_from(hash, &buf[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The hash of each file copied to the backup, by its path in the skill.
+type Copies = std::collections::BTreeMap<String, String>;
+
+/// Copy the edited files of `p` to `backup` (a folder this run created),
+/// under the skill folder's own path, so skills of the same name in two
+/// agents don't collide. Never follows a link or replaces a file there.
+/// `copies` gets each finished copy, also when a later one fails.
+fn back_up_edited(p: &Planned, backup: &Path, copies: &mut Copies) -> std::io::Result<()> {
+    let folder: PathBuf = p
+        .dir
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .collect();
+    for rel in &p.edited {
+        let from = std::fs::File::open(p.dir.join(rel))?;
+        let to = folder.join(rel);
+        make_parents(backup, &to, false)?;
+        let to = backup.join(&to);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&to)?;
+        // Half a copy must not look like a backup.
+        let hash = copy_hashed(from, file).inspect_err(|_| {
+            let _ = std::fs::remove_file(&to);
+        })?;
+        copies.insert(rel.clone(), hash);
+    }
+    Ok(())
+}
+
+/// Refuse to overwrite or delete `rel` when it holds text that is not in
+/// the backup: an editor may save while the command runs.
+fn check_backed_up(
+    p: &Planned,
+    record: &config::SkillRecord,
+    rel: &str,
+    copies: &Copies,
+) -> std::io::Result<()> {
+    if !is_edited(p.skill, record, rel) {
+        return Ok(());
+    }
+    let path = p.dir.join(rel);
+    if copies
+        .get(rel)
+        .is_some_and(|copied| file_hash(&path).as_ref() == Some(copied))
+    {
+        return Ok(());
+    }
+    Err(conflict(
+        &path,
+        "changed while the command ran; run it again to back it up first",
+    ))
 }
 
 /// Whether `dir` is, after links, Claude Code's user skills folder, or a
@@ -598,8 +737,13 @@ fn plan_install(targets: &[Target], home: &Path, force: bool) -> Vec<Planned> {
                 State::Conflict(_) if force && record.is_none() => Action::Replace,
                 State::Conflict(why) => Action::SkipConflict(why),
             };
+            let edited = match (&action, record) {
+                (Action::Update, Some(record)) => edited_files(skill, record),
+                _ => Vec::new(),
+            };
             plan.push(Planned {
                 skill,
+                edited,
                 real: real_path(&dir),
                 dir,
                 agents: target.agent_names(),
@@ -655,6 +799,14 @@ fn print_install_plan(targets: &[Target], plan: &[Planned]) {
                 Action::SkipForeign { same: false } | Action::SkipConflict(_) => {
                     ui::sub_warning(&line)
                 }
+            }
+            if !p.edited.is_empty() {
+                ui::sub_warning(&format!(
+                    "{}: {} may hold your edits; a copy goes to {} first",
+                    p.skill,
+                    p.edited.join(", "),
+                    ui::one_line(&config::keenable_file_shown("skill-backups"))
+                ));
             }
         }
     }
@@ -733,10 +885,26 @@ fn install(req: &SkillsRequest) {
 
     eprintln!();
     let mut ok = true;
+    // One folder per run, made when the first file needs it, so an earlier
+    // backup is never overwritten.
+    let mut backup: Option<PathBuf> = None;
+    let mut saved: Vec<String> = Vec::new();
     for i in writes(&plan) {
         let p = &plan[i];
         let mut changes = Vec::new();
-        let result = write_skill(p, &mut changes);
+        // No copy, no update: the edits would be lost.
+        let mut copies = Copies::new();
+        let backed_up = if p.edited.is_empty() {
+            Ok(())
+        } else {
+            match &backup {
+                Some(dir) => Ok(dir.clone()),
+                None => config::create_skill_backup_dir(),
+            }
+            .and_then(|dir| back_up_edited(p, backup.insert(dir), &mut copies))
+        };
+        saved.extend(copies.keys().map(|rel| format!("{}/{rel}", p.skill)));
+        let result = backed_up.and_then(|()| write_skill(p, &copies, &mut changes));
         // Whatever was written is logged, even when a later step failed.
         change_log::record("setup skills", &p.agents, &p.dir, changes);
         match result {
@@ -757,6 +925,13 @@ fn install(req: &SkillsRequest) {
         }
     }
     eprintln!();
+    if let Some(backup) = backup.as_ref().filter(|_| !saved.is_empty()) {
+        ui::hint(&format!(
+            "Copied to {}: {}",
+            ui::one_line(&display_path(backup)),
+            saved.join(", ")
+        ));
+    }
     if !ok {
         ui::hint(&format!(
             "Fix the error above and run the command again; {} removes only the files it wrote",
@@ -785,9 +960,9 @@ fn conflict(path: &Path, what: &str) -> std::io::Error {
 
 /// Make the folders on the way to `dir/rel` (exclusive), never following a
 /// link: a link on the way is removed when `replace`, else an error.
-fn make_parents(dir: &Path, rel: &str, replace: bool) -> std::io::Result<()> {
+fn make_parents(dir: &Path, rel: &Path, replace: bool) -> std::io::Result<()> {
     let mut path = dir.to_path_buf();
-    let parts: Vec<_> = Path::new(rel).components().collect();
+    let parts: Vec<_> = rel.components().collect();
     for part in &parts[..parts.len().saturating_sub(1)] {
         path.push(part);
         match path.symlink_metadata() {
@@ -806,7 +981,7 @@ fn make_parents(dir: &Path, rel: &str, replace: bool) -> std::io::Result<()> {
 /// only after it was written, so a failure never makes `--remove` delete a
 /// file this command never wrote. `changes` collects what was done, for
 /// the log, even when it fails half way.
-fn write_skill(p: &Planned, changes: &mut Vec<Value>) -> std::io::Result<()> {
+fn write_skill(p: &Planned, copies: &Copies, changes: &mut Vec<Value>) -> std::io::Result<()> {
     let replace = p.action == Action::Replace;
     let (records, _) = load_records();
     let mut record = records
@@ -816,6 +991,7 @@ fn write_skill(p: &Planned, changes: &mut Vec<Value>) -> std::io::Result<()> {
             dir: p.dir.clone(),
             real: None,
             files: Vec::new(),
+            hashes: Default::default(),
         });
     let owned_before = record.files.clone();
 
@@ -839,7 +1015,7 @@ fn write_skill(p: &Planned, changes: &mut Vec<Value>) -> std::io::Result<()> {
     let names: Vec<String> = files.iter().map(|(rel, _)| rel.to_string()).collect();
     for (rel, content) in &files {
         let path = p.dir.join(rel);
-        make_parents(&p.dir, rel, replace)?;
+        make_parents(&p.dir, Path::new(rel), replace)?;
         let meta = path.symlink_metadata().ok();
         if meta.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
             if !replace {
@@ -859,8 +1035,14 @@ fn write_skill(p: &Planned, changes: &mut Vec<Value>) -> std::io::Result<()> {
             }
             continue;
         }
+        if !replace {
+            check_backed_up(p, &record, rel, copies)?;
+        }
         config::atomic_write(&path, content, false)?;
         changes.push(json!({"op": if existed { "set" } else { "add" }, "key": rel}));
+        record
+            .hashes
+            .insert(rel.to_string(), content_hash(content.as_bytes()));
         // Recorded only once written: a failed write never hands --remove a
         // name it didn't create (a file put there later is the user's).
         if !record.files.iter().any(|f| f == rel) {
@@ -871,6 +1053,7 @@ fn write_skill(p: &Planned, changes: &mut Vec<Value>) -> std::io::Result<()> {
     for stale in owned_before.iter().filter(|f| !names.contains(f)) {
         let path = p.dir.join(stale);
         if link_inside(&p.dir, stale).is_none() && path.is_file() {
+            check_backed_up(p, &record, stale, copies)?;
             std::fs::remove_file(&path)?;
             changes.push(json!({"op": "remove", "key": stale}));
             prune_empty_dirs(path.parent(), &p.dir);
@@ -1254,7 +1437,7 @@ pub fn status() {
         }
         if !outdated.is_empty() {
             ui::sub_warning(&format!(
-                "From another CLI version: {}",
+                "From another CLI version, or edited: {}",
                 outdated.join(", ")
             ));
             needs_install = true;
@@ -1849,7 +2032,97 @@ mod tests {
             dir: dir.to_path_buf(),
             real: real_path(dir),
             files: files_of(skill).iter().map(|(r, _)| r.to_string()).collect(),
+            hashes: files_of(skill)
+                .iter()
+                .map(|(r, c)| (r.to_string(), content_hash(c.as_bytes())))
+                .collect(),
         }
+    }
+
+    #[test]
+    fn an_edit_is_told_apart_from_an_older_versions_text() {
+        let base = temp_base("skill-edited");
+        let dir = base.join("keenable");
+        let mut record = install_files(&dir, "keenable");
+        assert!(edited_files("keenable", &record).is_empty());
+        // What an older version wrote, still as it wrote it.
+        std::fs::write(dir.join("SKILL.md"), "older").unwrap();
+        record
+            .hashes
+            .insert("SKILL.md".into(), content_hash(b"older"));
+        assert!(edited_files("keenable", &record).is_empty());
+        std::fs::write(dir.join("SKILL.md"), "older, with my note").unwrap();
+        assert_eq!(edited_files("keenable", &record), ["SKILL.md"]);
+        // No hash (a record from before 0.16.0): it may be an edit.
+        std::fs::write(dir.join("SKILL.md"), "older").unwrap();
+        record.hashes.clear();
+        assert_eq!(edited_files("keenable", &record), ["SKILL.md"]);
+        // A file this version no longer ships is deleted, so it counts too.
+        std::fs::write(dir.join("old.md"), "mine").unwrap();
+        record.files.push("old.md".into());
+        assert_eq!(edited_files("keenable", &record), ["SKILL.md", "old.md"]);
+
+        // An edit saved after the backup was made is not overwritten.
+        let p = Planned {
+            skill: "keenable",
+            dir: dir.clone(),
+            real: None,
+            agents: String::new(),
+            touches_claude_code: false,
+            action: Action::Update,
+            edited: vec!["SKILL.md".into()],
+        };
+        let backup = base.join("backup");
+        std::fs::create_dir(&backup).unwrap();
+        let mut copies = Copies::new();
+        back_up_edited(&p, &backup, &mut copies).unwrap();
+        assert!(check_backed_up(&p, &record, "SKILL.md", &copies).is_ok());
+        assert!(check_backed_up(&p, &record, "old.md", &copies).is_err());
+        std::fs::write(dir.join("SKILL.md"), "saved later").unwrap();
+        assert!(check_backed_up(&p, &record, "SKILL.md", &copies).is_err());
+        // A read that fails part way is an error, never a short copy.
+        struct Broken(bool);
+        impl std::io::Read for Broken {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    return Err(std::io::Error::other("broken"));
+                }
+                buf[0] = b'x';
+                Ok(1)
+            }
+        }
+        assert!(copy_hashed(Broken(false), std::io::sink()).is_err());
+        // Larger than one chunk: the same hash as in one go.
+        let large = vec![b'x'; 200_000];
+        let mut copy = Vec::new();
+        assert_eq!(
+            copy_hashed(&large[..], &mut copy).unwrap(),
+            content_hash(&large)
+        );
+        assert_eq!(copy, large);
+        // A second copy never replaces the first.
+        assert!(back_up_edited(&p, &backup, &mut Copies::new()).is_err());
+        // When a later file fails, the copies already made are still known.
+        let p = Planned {
+            edited: vec!["SKILL.md".into(), "gone.md".into()],
+            ..p
+        };
+        let second = base.join("second");
+        std::fs::create_dir(&second).unwrap();
+        let mut copies = Copies::new();
+        assert!(back_up_edited(&p, &second, &mut copies).is_err());
+        assert_eq!(copies.keys().collect::<Vec<_>>(), ["SKILL.md"]);
+        // A file larger than any skill file is an edit, told without
+        // reading it: its real hash on record makes no difference.
+        let path = dir.join("SKILL.md");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_SKILL_FILE_BYTES + 1).unwrap();
+        let mut record = record.clone();
+        record
+            .hashes
+            .insert("SKILL.md".into(), file_hash(&path).unwrap());
+        assert!(is_edited("keenable", &record, "SKILL.md"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1908,7 +2181,7 @@ mod tests {
         );
         // The folders on the way are plain, so make_parents has nothing to
         // refuse; the file link itself is refused by write_skill (e2e).
-        assert!(make_parents(&dir, "SKILL.md", false).is_ok());
+        assert!(make_parents(&dir, Path::new("SKILL.md"), false).is_ok());
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "theirs");
         // A whole folder that is a link is someone else's.
         let linked = base.join("keenable-search");
@@ -1937,6 +2210,7 @@ mod tests {
             dir: std::env::temp_dir().join(".claude/skills/keenable"),
             real: Some(std::env::temp_dir().join(".claude/skills/keenable")),
             files: vec!["SKILL.md".into()],
+            hashes: Default::default(),
         };
         assert_eq!(record_problem(&ok), None);
         let bad_file = config::SkillRecord {

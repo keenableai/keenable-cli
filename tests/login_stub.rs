@@ -274,6 +274,56 @@ fn approved() -> (u16, Value) {
 
 // ── Device flow ─────────────────────────────────────────────────────
 
+/// An `xdg-open` that waits for the browser it started must hold up neither
+/// the link and code nor the polling.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_blocking_browser_opener_does_not_hold_up_the_login() {
+    use std::os::unix::fs::PermissionsExt;
+    let stub = Stub::start(vec![
+        (CODE, vec![code("https://127.0.0.1/verify")]),
+        (TOKEN, vec![approved()]),
+    ])
+    .await;
+    let home = Home::new("blocking-opener");
+    let bin = home.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let opener = bin.join("xdg-open");
+    std::fs::write(&opener, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let started = std::time::Instant::now();
+    let path = [("PATH", bin.to_str().unwrap())];
+    let out = keenable_with_env(&home, &stub.base, &["login"], "", &path).await;
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    let shown = stderr.find("enter code ABCD-1234").expect("the code");
+    let opened = stderr.find("in your browser").expect("the browser step");
+    assert!(shown < opened, "{stderr}");
+    assert_eq!(home.saved_key(&stub.base).as_deref(), Some("keen_new"));
+}
+
+#[tokio::test]
+async fn a_refused_code_is_fixed_with_a_command_not_a_rest_call() {
+    let refused = json!({
+        "error": "expired_or_used",
+        "error_description": "The code was already used.",
+        "type": "invalid_request_error",
+        "fix": "Request a new code with POST /v1/auth/agent/code and show the user the new user_code."
+    });
+    let stub = Stub::start(vec![(TOKEN, vec![(400, refused)])]).await;
+    let home = Home::new("refused-code");
+    let out = keenable(&home, &stub.base, &["login", "--complete", "-"], "dev_1").await;
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = text(&out.stdout);
+    assert!(!stdout.contains("/v1/auth"), "{stdout}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["fix"], v["hint"], "{v}");
+    let fix = v["fix"].as_str().unwrap();
+    assert!(fix.contains("keenable login --non-interactive"), "{v}");
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn device_flow_saves_the_approved_key() {

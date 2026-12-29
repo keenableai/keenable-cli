@@ -99,12 +99,14 @@ fn npm_update_command(exe: &str, is_file: impl Fn(&str) -> bool) -> &'static str
 }
 
 /// The installer one-liner for this platform: installs (or reinstalls) the
-/// latest release.
+/// latest release. It runs the script only once `curl` has downloaded all of
+/// it, and fails otherwise: `sh` on empty input exits 0 (CLI-13), and a
+/// download that breaks off could run in part.
 fn installer_command() -> &'static str {
     if cfg!(windows) {
         "powershell -c \"irm https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.ps1 | iex\""
     } else {
-        "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh | sh"
+        r#"sh -c 's=$(curl --proto "=https" --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh) && printf %s "$s" | sh'"#
     }
 }
 

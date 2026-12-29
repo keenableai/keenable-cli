@@ -127,7 +127,7 @@ fn patch(script: &str, old: &str, new: &str, shell: &str) -> String {
 }
 
 /// `cmd` without anything hidden, at every level: the internal `daemon`
-/// subcommand and hidden flags such as the deprecated `fetch --live`.
+/// subcommand and hidden flags such as the deprecated `monitors update --no-schedule`.
 ///
 /// Most of clap_complete's generators list hidden subcommands and flags too,
 /// and clap has no way to remove either, so each level is rebuilt from the
@@ -241,7 +241,7 @@ mod tests {
         let cli = crate::Cli::command();
         let mut before = Vec::new();
         hidden_items(&cli, "keenable", &mut before);
-        for expected in ["keenable daemon", "keenable fetch --live"] {
+        for expected in ["keenable daemon", "keenable monitors update --no_schedule"] {
             assert!(
                 before.iter().any(|p| p == expected),
                 "{expected} not hidden: {before:?}"
@@ -252,32 +252,6 @@ mod tests {
         rebuilt.build();
         hidden_items(&rebuilt, "keenable", &mut after);
         assert!(after.is_empty(), "hidden items left: {after:?}");
-    }
-
-    #[test]
-    fn no_script_offers_the_hidden_live_flag_of_fetch() {
-        // `monitors create` / `update` have a visible --live of their own, so
-        // the scripts are generated from `fetch` alone.
-        let cli = crate::Cli::command();
-        let fetch = cli
-            .find_subcommand("fetch")
-            .expect("fetch subcommand")
-            .clone();
-        let mut tree = visible_only(&Command::new(BIN).subcommand(fetch));
-        for shell in Shell::value_variants() {
-            let mut raw = Vec::new();
-            clap_complete::generate(*shell, &mut tree, BIN, &mut raw);
-            let out = String::from_utf8_lossy(&raw);
-            // fish spells long flags `-l live`, the others `--live`.
-            assert!(
-                !out.contains("--live") && !out.contains("-l live"),
-                "{shell}: offers the hidden --live"
-            );
-            assert!(
-                out.contains("max-age-hours"),
-                "{shell}: misses --max-age-hours"
-            );
-        }
     }
 
     #[test]
