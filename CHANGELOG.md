@@ -40,6 +40,13 @@ that heading into the version number.
   completions for bash, zsh and fish.
 - `--help` names Grok Build (formerly Cursor) for `--cursor`, and `keenable login --help` shows
   only the stdin form of `--api-key`.
+- `keenable configure-mcp` finds a client that is installed but hasn't run yet, by its command or
+  app; before, it looked only for the client's config folder. A client you name (`--cursor`) is
+  now configured even when it isn't found, with a warning. Before, it was skipped as "not
+  installed", and the command still exited 0 when another named client was configured. The status
+  view says "Not found" instead of "Not installed".
+- `keenable configure-mcp` says plainly, in the plan and at the end, that Claude Code's built-in
+  WebSearch and WebFetch (OpenCode's websearch) are turned off, and how to have both.
 
 ## 0.15.1 - 2026-12-29
 

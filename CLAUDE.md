@@ -409,7 +409,9 @@ Both modes share a common structure: a "Keenable CLI" section (API key check) fo
 
 **Client detection:**
 - Supported: Claude Code, Cursor, Devin Desktop (`~/.config/devin/mcp_config.json`, URL under `url`), Windsurf (legacy `~/.codeium/windsurf/mcp_config.json`, URL under `serverUrl`), Codex, OpenCode
-- Detection: parent directory of config file exists
+- Detection (`ide::is_detected`): the client's folder exists (`detect_path`, else the config file's parent), or the client is installed (`AppPaths`: a command on `PATH`, in `~/.local/bin` or where its installer puts it; a macOS bundle; a Windows executable), for one that hasn't run yet. Names shared with another product (`agent`, `devin`) don't count, nor do relative `PATH` entries or WSL's `/mnt/<drive>`. The app lookup is off under `KEENABLE_HOME`, so tests never see the machine's own clients.
+- `--all` takes the detected clients (none: exit 1). A client named by its flag is configured even when not detected, with a warning (`warn_unmatched_flags`), never skipped.
+- After configuring, `builtin_tools_off_note` says for each client which built-in tools are off and how to have both.
 
 **Client-specific flags:**
 `--claude-code`, `--cursor`, `--devin`, `--windsurf`, `--codex`, `--opencode`, `--all`
@@ -441,7 +443,7 @@ Before modifying configs, after the plan, asks "Make the changes above?" with th
 
 **Environment switches** (`src/env.rs`): `env::switch_on(name)` is the one parser: `1`/`true`/`yes`/`on` (any case, trimmed) are on; unset, empty, `0`/`false`/`no`/`off` are off; anything else is off with a one-line `warning: ignoring NAME="value": …` on stderr. `KEENABLE_YES` is OR-ed with `--yes` by `env::yes_or(yes)` where the prompt would be shown (`confirm_configure`, after the saved `skip_setup_confirmation`; `confirm_reset`; `setup::confirm`; never `monitors::delete`), so a status-only `configure-mcp` / `reset` never reads it or warns about its value, and it is read only when nothing before it already skips the prompt. It applies with a terminal too, like `--yes`. `KEENABLE_NON_INTERACTIVE` (`env::non_interactive()`) is read only for a plain `login` (no `--api-key`, no `--complete`), which `apply_non_interactive_env` turns into `login --non-interactive` before anything else runs. There is no global `--non-interactive` flag on purpose: most commands would ignore it; the env var is the global switch. Neither variable changes any default when unset. The e2e `Runner` and the Rust stub tests remove both from the inherited environment.
 
-**Adding a new client:** Add an `IDEDef` entry to `all_ides()` in `ide.rs` with `flag`, config path, `servers_key`, and `entry_style`. Also add the corresponding `--flag` to both `ConfigureMcp` and `Reset` commands in `main.rs`. If the client needs recommendations, add them to `show_recommendations()` in `mcp_common.rs`.
+**Adding a new client:** Add an `IDEDef` entry to `all_ides()` in `ide.rs` with `flag`, config path, `app` (its command and app names), `servers_key`, and `entry_style`. Also add the corresponding `--flag` to both `ConfigureMcp` and `Reset` commands in `main.rs`. If the client needs recommendations, add them to `show_recommendations()` in `mcp_common.rs`.
 
 ### Reset Command (`src/commands/reset.rs`)
 

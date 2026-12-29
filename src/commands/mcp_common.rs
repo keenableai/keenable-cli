@@ -346,10 +346,10 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
         let targets: Vec<&IDEDef> = if is_all {
             detected.clone()
         } else {
-            detected
-                .iter()
+            // Named by the user, so configured even when not detected: the
+            // app may be somewhere we don't look, or not have run yet.
+            all.iter()
                 .filter(|ide| selected_flags.contains(&ide.flag.to_string()))
-                .copied()
                 .collect()
         };
 
@@ -362,10 +362,7 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
 
         if targets.is_empty() {
             ui::error("No matching clients found to configure");
-            ui::hint(&format!(
-                "Run `keenable {}` to see available clients",
-                CONFIGURE_CMD
-            ));
+            ui::hint(NAME_A_CLIENT_HINT);
             eprintln!();
             std::process::exit(1);
         }
@@ -386,10 +383,19 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
         }
 
         let mut all_ok = true;
+        let mut tools_off: Vec<&IDEDef> = Vec::new();
         for ide in &targets {
             ui::label(ide.name);
-            all_ok &= configure_ide(ide, api_key.as_deref(), &plan);
+            let ok = configure_ide(ide, api_key.as_deref(), &plan);
+            all_ok &= ok;
+            if ok && ide.has_standard_tools && !keep_builtin {
+                tools_off.push(ide);
+            }
             show_recommendations(ide);
+        }
+        for ide in tools_off {
+            eprintln!();
+            ui::info(&builtin_tools_off_note(ide));
         }
 
         eprintln!();
@@ -406,6 +412,33 @@ pub async fn configure(selected_flags: Vec<String>, yes: bool, verify: bool, kee
     }
 
     eprintln!();
+}
+
+/// What to do when no client is detected.
+const NAME_A_CLIENT_HINT: &str = "If a client is installed but wasn't found, name it: for example \
+     `keenable configure-mcp --cursor`. `keenable configure-mcp --help` lists the clients";
+
+/// The built-in tools configure turns off for `ide`.
+fn standard_tools(ide: &IDEDef) -> &'static [&'static str] {
+    if ide.flag == "opencode" {
+        OPENCODE_STANDARD_TOOLS
+    } else {
+        CLAUDE_CODE_STANDARD_TOOLS
+    }
+}
+
+/// Said after configuring, so nobody finds the tools missing later.
+/// (`--keep-builtin-tools` alone turns nothing back on: reset comes first.)
+fn builtin_tools_off_note(ide: &IDEDef) -> String {
+    let tools = standard_tools(ide);
+    format!(
+        "{}'s built-in {} {} off, so it searches with Keenable. To have both, run `keenable {RESET_CMD} --{}`, then `{}`",
+        ide.name,
+        tools.join(" and "),
+        if tools.len() == 1 { "is" } else { "are" },
+        ide.flag,
+        configure_command(ide.flag, true)
+    )
 }
 
 // ── --verify ────────────────────────────────────────────────────────
@@ -854,7 +887,7 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
             ui::sub_info("Built-in search tools stay on (--keep-builtin-tools)");
         } else if ide.flag == "opencode" {
             ui::sub_info(&format!(
-                "{}: set {} to \"deny\" (disables the built-in search tool)",
+                "{}: turn off the built-in search tool (set {} to \"deny\"); --keep-builtin-tools leaves it on",
                 display_path(&ide.config_path),
                 OPENCODE_STANDARD_TOOLS
                     .iter()
@@ -870,7 +903,7 @@ fn print_plan(targets: &[&IDEDef], plan: &ConfigurePlan) {
             ));
             if let Some(settings) = claude_code_settings_path() {
                 ui::sub_info(&format!(
-                    "{}: deny {tools} (built-in search and fetch), and remove them from its allow list",
+                    "{}: turn off the built-in {tools} (add them to permissions.deny, remove them from its allow list); --keep-builtin-tools leaves them on",
                     display_path(&settings)
                 ));
             }
@@ -1179,6 +1212,7 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
 
     if detected.is_empty() {
         ui::info("No supported clients detected.");
+        ui::hint(NAME_A_CLIENT_HINT);
         return;
     }
 
@@ -1229,7 +1263,7 @@ fn show_configure_status(detected: &[&IDEDef], not_detected: &[&IDEDef], api_key
         eprintln!();
         ui::info(&format!(
             "{} {}",
-            "Not installed:".dimmed(),
+            "Not found:".dimmed(),
             names.join(", ").dimmed()
         ));
     }
@@ -1521,11 +1555,7 @@ fn classified_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<StatusIssue> {
         );
     }
     if standard_tools_issue(ide, status) {
-        let tools = if ide.flag == "opencode" {
-            OPENCODE_STANDARD_TOOLS.join(", ")
-        } else {
-            CLAUDE_CODE_STANDARD_TOOLS.join(", ")
-        };
+        let tools = standard_tools(ide).join(", ");
         push(
             Configure,
             format!("Standard tools ({}) not disabled", tools),
@@ -1726,7 +1756,9 @@ fn warn_unmatched_flags(selected_flags: &[String], all: &[IDEDef], detected: &[&
                 .find(|ide| ide.flag == flag.as_str())
                 .unwrap()
                 .name;
-            ui::warning(&format!("{} is not installed", ide_name));
+            ui::warning(&format!(
+                "{ide_name} was not found on this machine: configuring it anyway, since you named it"
+            ));
         }
     }
 }
