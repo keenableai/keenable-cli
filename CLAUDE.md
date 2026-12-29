@@ -483,6 +483,7 @@ The API surface is the Keenable HTTP API the SDKs wrap: endpoints, request param
 When it is unclear whether a change is user-facing or touches the API surface, treat it as if it does and ask the user (or the PR reviewer) to confirm.
 
 - **Changelog:** add a line under `## Unreleased` in `CHANGELOG.md` (mark a change that can break a script **Breaking**). The Cut release workflow renames that heading to the version, and dist uses the section as the GitHub release notes.
+- **Repo docs:** `docs/reference.md` holds the detail on every command, flag and exit code; update it with the change. `README.md` is the short page for newcomers (what it is, install, first commands, coding agents, cost): keep it short, and change it only when one of those changes.
 - **Docs:** update [keenable-external-docs](https://github.com/keenableai/keenable-external-docs) in the same change set: open a docs PR alongside this one and link it in the description.
 - **SDK:** if the change touches the API surface, also update [keenable-sdk](https://github.com/keenableai/keenable-sdk) (Python, TypeScript and Go), or open an issue there when it can't land in the same change set.
 - **Docs reference the SDKs.** Code examples use the official SDKs, with the HTTP API (curl) shown next to them. If the docs describe something the SDK can't do, that's an SDK gap: fix it or file an issue.

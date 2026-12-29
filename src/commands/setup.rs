@@ -1767,8 +1767,11 @@ mod tests {
                 "{path} lacks the objective description"
             );
         }
-        let readme = include_str!("../../README.md");
-        assert!(flat(readme).contains(&want), "README lacks it");
+        let reference = include_str!("../../docs/reference.md");
+        assert!(
+            flat(reference).contains(&want),
+            "docs/reference.md lacks it"
+        );
 
         // The rendered `search --help`; clap drops the final period of a doc comment.
         let mut cmd = <crate::Cli as clap::CommandFactory>::command();
