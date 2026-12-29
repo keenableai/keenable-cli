@@ -37,7 +37,8 @@ Print help
 Agent\-friendly device flow: shows a code for the user to approve.
 Works on local machines, remote servers, and agent environments.
 
-With \-\-api\-key, saves the key directly (useful for CI and servers).
+With \-\-api\-key \-, saves a key read from stdin (CI, servers):
+  printenv KEENABLE_API_KEY | keenable login \-\-api\-key \-
 
 Agents that can\*(Aqt wait on one command can log in in two steps:
   1. keenable login \-\-non\-interactive prints one line of JSON and exits:

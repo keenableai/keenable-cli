@@ -22,7 +22,7 @@ Skip the confirmation prompt (for CI and non\-interactive use; KEENABLE_YES=1 do
 Reset Claude Code
 .TP
 \fB\-\-cursor\fR
-Reset Cursor
+Reset Grok Build (formerly Cursor)
 .TP
 \fB\-\-devin\fR
 Reset Devin Desktop (~/.config/devin/mcp_config.json)
@@ -44,12 +44,12 @@ Without flags, shows which clients have Keenable configured.
 With client flags, removes Keenable MCP and restores default settings.
 
 Supported clients:
-  \-\-claude\-code, \-\-cursor, \-\-devin (Devin Desktop),
+  \-\-claude\-code, \-\-cursor (Grok Build, formerly Cursor), \-\-devin (Devin Desktop),
   \-\-windsurf (legacy Windsurf path), \-\-codex, \-\-opencode
 
 Examples:
   keenable reset                  Show which clients can be reset
-  keenable reset \-\-cursor         Reset Cursor only
+  keenable reset \-\-cursor         Reset Grok Build (formerly Cursor) only
   keenable reset \-\-all            Reset all configured clients
   keenable reset \-\-all \-\-yes      Reset without confirmation (CI, agents)
   KEENABLE_YES=1 keenable reset \-\-all   Same, set once in the environment

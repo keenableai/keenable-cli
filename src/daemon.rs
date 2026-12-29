@@ -114,10 +114,14 @@ fn daemon_stem(base: &str) -> String {
     if base == crate::constants::DEFAULT_API_BASE_URL {
         return "daemon".to_string();
     }
-    let hash = base.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    });
-    format!("daemon-{:012x}", hash >> 16)
+    format!("daemon-{:012x}", fnv1a(base.as_bytes()) >> 16)
+}
+
+/// The 64-bit FNV-1a hash: stable across builds, not for anything secret.
+pub fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// What a daemon must share with a client to serve it: the API base it

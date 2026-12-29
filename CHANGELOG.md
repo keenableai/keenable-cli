@@ -10,6 +10,28 @@ that heading into the version number.
 
 ## Unreleased
 
+- **Breaking:** `keenable fetch` without a key exits 3 instead of 2 when the call needs one
+  (several URLs, `--schema`, `--links` or `--images`), and the error has
+  `type: authentication_error`, as `keenable monitors` does. Exit 2 now means the arguments
+  themselves are wrong, so a script can tell "log in" from "fix the command".
+- `keenable login` prints the link and the code before it opens the browser, and doesn't wait for
+  the browser opener. Before, an `xdg-open` that blocked left you with `Requested device code` and
+  nothing to act on.
+- `keenable setup skills` copies a skill file you edited to `~/.keenable/skill-backups/` before an
+  update overwrites or deletes it, and says so in the plan. Skills installed by 0.15.1 or earlier
+  have no record of the original text, so their first update backs up every file it changes.
+- `keenable login --complete` with a refused code gives the CLI command to run as its `fix`, not
+  `POST /v1/auth/agent/code`.
+- The installer one-liner exits 1 when `curl` is missing or the download fails. Before, `sh` ran on
+  empty input and exited 0, so a CI step looked fine. The new line is
+  `(curl … || echo 'exit 1') | sh`: copy it from the README into your scripts.
+- Homebrew on Linux installs the static (musl) build, so it runs on systems with a glibc older
+  than 2.34, such as Ubuntu 20.04. On macOS and Linux, Homebrew also installs the man pages where
+  `man keenable` finds them, no longer in `$(brew --prefix)/share/keenable-cli/man`, and the
+  completions for bash, zsh and fish.
+- `--help` names Grok Build (formerly Cursor) for `--cursor`, and `keenable login --help` shows
+  only the stdin form of `--api-key`.
+
 ## 0.15.1 - 2026-12-29
 
 - The CLI is on npm: `npm install -g @keenable/cli`, or `npx @keenable/cli search "query"` without

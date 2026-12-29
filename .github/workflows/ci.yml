@@ -66,6 +66,8 @@ jobs:
           bash tools/test-release-npm-publish.sh
           bash tools/test-release-npm-patch.sh
           node tools/test-patch-npm-package.mjs
+          bash tools/test-install-one-liner.sh
+          bash tools/test-patch-homebrew-formula.sh
 
   # Line coverage of the Rust tests plus the offline e2e tests (marker
   # `offline`: configure-mcp, reset, config, help; no key, no network), which

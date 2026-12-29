@@ -45,6 +45,9 @@ results:
 brew install keenableai/tap/keenable-cli
 ```
 
+If Homebrew on Linux stops with `No developer tools installed`, install a compiler first (on Debian
+or Ubuntu: `sudo apt-get install build-essential`), or use the shell script below.
+
 **npm (macOS, Linux and Windows; needs Node.js):**
 
 ```bash
@@ -57,7 +60,7 @@ keenable` is the TypeScript SDK, not the CLI.)
 **Shell script (macOS and Linux):**
 
 ```bash
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh | sh
+(curl --proto '=https' --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh || echo 'exit 1') | sh
 ```
 
 **PowerShell (Windows):**

@@ -120,6 +120,44 @@ def test_foreign_folder_is_left_alone_unless_force(mcp):
     assert (theirs / "SKILL.md").read_bytes() == (REPO_SKILLS / "keenable" / "SKILL.md").read_bytes()
 
 
+def test_an_update_backs_up_an_edited_skill_file(mcp):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("setup", "skills", "--yes", key=False).code == 0
+    skill = home / ".claude" / "skills" / "keenable" / "SKILL.md"
+    skill.write_text("my own version")
+
+    dry = mcp("setup", "skills", "--dry-run", key=False)
+    assert "SKILL.md may hold your edits" in " ".join(dry.err.split())
+    assert not (home / ".keenable" / "skill-backups").exists()
+
+    res = mcp("setup", "skills", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert "skill-backups" in res.err
+    assert skill.read_bytes() == (REPO_SKILLS / "keenable" / "SKILL.md").read_bytes()
+    kept = [p for p in (home / ".keenable" / "skill-backups").rglob("*") if p.is_file()]
+    assert [p.read_text() for p in kept] == ["my own version"]
+
+
+def test_an_older_versions_text_is_updated_without_a_backup(mcp):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("setup", "skills", "--yes", key=False).code == 0
+    config_file = home / ".keenable" / "config.json"
+    config = json.loads(config_file.read_text())
+    record = next(r for r in config["managed_skills"] if r["dir"].endswith("keenable"))
+    assert set(record["hashes"]) == set(record["files"])
+    # An empty file as an older version's text: its FNV-1a hash is the offset basis.
+    (Path(record["dir"]) / "SKILL.md").write_text("")
+    record["hashes"]["SKILL.md"] = "cbf29ce484222325"
+    config_file.write_text(json.dumps(config))
+
+    res = mcp("setup", "skills", "--yes", key=False)
+    assert res.code == 0, res.err
+    assert "edits" not in res.err
+    assert not (home / ".keenable" / "skill-backups").exists()
+
+
 def test_remove_deletes_only_what_it_wrote(mcp):
     home = Path(mcp.home)
     (home / ".claude").mkdir()
@@ -338,7 +376,7 @@ def test_status_reports_drift_in_a_project(mcp, tmp_path):
     (project / ".agents" / "skills" / "keenable-search" / "SKILL.md").write_text("edited")
     res = mcp("setup", key=False)
     assert res.code == 0, res.err
-    assert "Project" in res.err and "From another CLI version: keenable-search" in res.err
+    assert "Project" in res.err and "From another CLI version, or edited: keenable-search" in res.err
     assert "--project" in res.err
 
 

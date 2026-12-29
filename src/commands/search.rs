@@ -1319,6 +1319,7 @@ impl FetchOptions {
 fn key_required(needs: &[&str]) -> ApiError {
     ApiError {
         error: "API key required".into(),
+        error_type: Some("authentication_error".into()),
         message: Some(format!("Not available without a key: {}.", needs.join(", "))),
         transport_hint: Some(
             "Log in with `keenable login`, or pass --api-key. Without a key, fetch takes one URL with --max-chars, --prompt and --max-age-hours."
@@ -1327,9 +1328,6 @@ fn key_required(needs: &[&str]) -> ApiError {
         ..Default::default()
     }
 }
-
-/// The CLI's usage error code, as clap uses for invalid arguments.
-const EXIT_INVALID_ARGUMENTS: i32 = 2;
 
 fn normalize_page(page: &mut Value) {
     if let Some(obj) = page.as_object_mut() {
@@ -1536,8 +1534,7 @@ pub async fn fetch(urls: &[String], options: FetchOptions, output: Output, api_k
     if !keyed {
         let needs = options.needs_key(urls);
         if !needs.is_empty() {
-            report_api_error(&key_required(&needs), false, output);
-            std::process::exit(EXIT_INVALID_ARGUMENTS);
+            handle_api_error((key_required(&needs), false), output);
         }
         let Some(url) = urls.first() else {
             return;
@@ -2814,6 +2811,7 @@ mod tests {
             "API key required: Not available without a key: more than one URL, --schema."
         );
         assert!(err.hint(false).unwrap().contains("--api-key"));
+        assert_eq!(err.exit_code(), crate::api::exit_code::AUTH);
     }
 
     #[test]

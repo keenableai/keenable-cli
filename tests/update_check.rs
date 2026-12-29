@@ -149,7 +149,7 @@ fn update_command_for_other() -> &'static str {
     if cfg!(windows) {
         "powershell -c \"irm https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.ps1 | iex\""
     } else {
-        "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh | sh"
+        "(curl --proto '=https' --tlsv1.2 -LsSf https://github.com/keenableai/keenable-cli/releases/latest/download/keenable-cli-installer.sh || echo 'exit 1') | sh"
     }
 }
 

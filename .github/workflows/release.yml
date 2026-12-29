@@ -247,6 +247,9 @@ jobs:
           # Hand-added (allow-dirty = ["ci"]), re-add after `dist generate`:
           # fix dist's npm launcher before anything reads the package.
           bash tools/release-npm-patch.sh target/distrib dist-manifest.json
+          # Hand-added too: static Linux archives, man pages, completions and
+          # a test block in the Homebrew formula.
+          node tools/patch-homebrew-formula.mjs target/distrib/keenable-cli.rb target/distrib
 
           # Parse out what we just built and upload it to scratch storage
           echo "paths<<EOF" >> "$GITHUB_OUTPUT"

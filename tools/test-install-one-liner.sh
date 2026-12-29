@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# The documented install one-liner must fail when curl is missing or the
+# download fails: a plain `curl … | sh` runs sh on nothing, which exits 0
+# (CLI-13). Runs the line from README.md with fake curls; no network.
+# Run: tools/test-install-one-liner.sh
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+line=$(grep -E 'keenable-cli-installer\.sh' "$root/README.md")
+[ "$(printf '%s\n' "$line" | wc -l)" -eq 1 ] || fail "README.md should have one installer line"
+for file in skills/keenable/rules/install.md src/update.rs; do
+  grep -qF "$line" "$root/$file" || fail "$file has another installer line than README.md"
+done
+
+shell=$(command -v sh)
+run() { PATH="$work/$1" "$shell" -c "$line" >"$work/out" 2>"$work/err"; }
+
+mkdir "$work/none" "$work/failing" "$work/working"
+for dir in none failing working; do ln -s "$shell" "$work/$dir/sh"; done
+run none && fail "exit 0 without curl"
+grep -q curl "$work/err" || fail "the error doesn't name curl"
+
+printf '#!%s\nexit 22\n' "$shell" >"$work/failing/curl"
+printf '#!%s\necho "echo installed"\n' "$shell" >"$work/working/curl"
+chmod +x "$work"/*/curl
+run failing && fail "exit 0 when the download failed"
+run working || fail "a good download failed"
+grep -qx installed "$work/out" || fail "the installer did not run"
+echo "install one-liner: all tests passed"

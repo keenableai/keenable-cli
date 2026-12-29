@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -772,7 +773,8 @@ pub fn remove_managed_allow_removal(path: &Path) {
 // Skill folders `keenable setup skills` wrote: `managed_skills: [{"dir",
 // "real", "files"}]`. `dir` is the folder as planned, `real` the same folder
 // with every link resolved at install time (removal refuses to act when it
-// resolves elsewhere now), and `files` the relative paths it wrote there.
+// resolves elsewhere now), `files` the relative paths it wrote there, and
+// `hashes` the hash of each as written.
 
 /// One `managed_skills` entry, as stored (unvalidated: `setup` checks it).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -780,6 +782,10 @@ pub struct SkillRecord {
     pub dir: PathBuf,
     pub real: Option<PathBuf>,
     pub files: Vec<String>,
+    /// `content_hash` of each file as written, by its path in `files`, to
+    /// tell a user's edit from an older version's text. A record made before
+    /// 0.16.0 has none.
+    pub hashes: BTreeMap<String, String>,
 }
 
 /// The `managed_skills` records. A config that can't be read or parsed is
@@ -811,11 +817,18 @@ fn skill_records_of(record: Option<&Value>) -> Vec<SkillRecord> {
                     dir: PathBuf::from(dir),
                     real: e["real"].as_str().map(PathBuf::from),
                     files: string_array(e.get("files")).unwrap_or_default(),
+                    hashes: e["hashes"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(f, h)| Some((f.clone(), h.as_str()?.to_string())))
+                        .collect(),
                 },
                 _ => SkillRecord {
                     dir: PathBuf::new(),
                     real: None,
                     files: Vec::new(),
+                    hashes: BTreeMap::new(),
                 },
             }
         })
@@ -847,11 +860,33 @@ pub fn set_skill_record(record: &SkillRecord) {
                     e["real"] = Value::from(real.display().to_string());
                 }
                 e["files"] = Value::from(r.files.clone());
+                let hashes: serde_json::Map<String, Value> = r
+                    .hashes
+                    .iter()
+                    .filter(|(f, _)| r.files.contains(f))
+                    .map(|(f, h)| (f.clone(), Value::from(h.as_str())))
+                    .collect();
+                if !hashes.is_empty() {
+                    e["hashes"] = Value::Object(hashes);
+                }
                 e
             })
             .collect();
         map.insert("managed_skills".into(), Value::from(list));
     });
+}
+
+/// A new folder name for the skill files one `setup skills` run is about to
+/// overwrite: `skill-backups/<Unix time>`, with a suffix when it exists. It
+/// is only created when there is something to copy.
+pub fn skill_backup_dir() -> PathBuf {
+    let root = config_dir().join("skill-backups");
+    let now = crate::update::now_epoch();
+    std::iter::once(now.to_string())
+        .chain((2..).map(|n| format!("{now}-{n}")))
+        .map(|name| root.join(name))
+        .find(|dir| !dir.exists())
+        .unwrap_or(root)
 }
 
 /// An exclusive lock on `setup.lock`, held while `setup skills` re-checks
