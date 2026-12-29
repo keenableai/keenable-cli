@@ -139,6 +139,24 @@ def test_an_update_backs_up_an_edited_skill_file(mcp):
     assert [p.read_text() for p in kept] == ["my own version"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_a_linked_backup_folder_is_refused_and_the_edit_kept(mcp, tmp_path):
+    home = Path(mcp.home)
+    (home / ".claude").mkdir()
+    assert mcp("setup", "skills", "--yes", key=False).code == 0
+    skill = home / ".claude" / "skills" / "keenable" / "SKILL.md"
+    skill.write_text("my own version")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (home / ".keenable" / "skill-backups").symlink_to(shared)
+
+    res = mcp("setup", "skills", "--yes", key=False)
+    assert res.code == 1
+    assert "is a link" in " ".join(res.err.split())
+    assert skill.read_text() == "my own version"
+    assert list(shared.iterdir()) == []
+
+
 def test_an_older_versions_text_is_updated_without_a_backup(mcp):
     home = Path(mcp.home)
     (home / ".claude").mkdir()

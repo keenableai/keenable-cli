@@ -22,9 +22,9 @@ that heading into the version number.
   have no record of the original text, so their first update backs up every file it changes.
 - `keenable login --complete` with a refused code gives the CLI command to run as its `fix`, not
   `POST /v1/auth/agent/code`.
-- The installer one-liner exits 1 when `curl` is missing or the download fails. Before, `sh` ran on
+- The installer one-liner fails (a nonzero exit code) when `curl` is missing or the download fails. Before, `sh` ran on
   empty input and exited 0, so a CI step looked fine. The new line is
-  `(s=$(curl …) && printf %s "$s" | sh)`: copy it from the README into your scripts.
+  `sh -c 's=$(curl …) && printf %s "$s" | sh'`: copy it from the README into your scripts.
 - Homebrew on Linux installs the static (musl) build, so it runs on systems with a glibc older
   than 2.34, such as Ubuntu 20.04. On macOS and Linux, Homebrew also installs the man pages where
   `man keenable` finds them, no longer in `$(brew --prefix)/share/keenable-cli/man`, and the

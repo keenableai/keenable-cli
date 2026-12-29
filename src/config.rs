@@ -876,17 +876,35 @@ pub fn set_skill_record(record: &SkillRecord) {
     });
 }
 
-/// A new folder name for the skill files one `setup skills` run is about to
-/// overwrite: `skill-backups/<Unix time>`, with a suffix when it exists. It
-/// is only created when there is something to copy.
-pub fn skill_backup_dir() -> PathBuf {
-    let root = config_dir().join("skill-backups");
+/// Create the folder for the skill files one `setup skills` run is about to
+/// overwrite: `skill-backups/<Unix time>`, with a suffix when it exists. A
+/// `skill-backups` that is a link is refused, so the copies stay private.
+pub fn create_skill_backup_dir() -> std::io::Result<PathBuf> {
+    let root = ensure_private_config_dir()?.join("skill-backups");
+    match fs::create_dir(&root) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    if !root.symlink_metadata()?.is_dir() {
+        return Err(std::io::Error::other(format!(
+            "{} is a link or not a folder",
+            keenable_file_shown("skill-backups")
+        )));
+    }
     let now = crate::update::now_epoch();
-    std::iter::once(now.to_string())
-        .chain((2..).map(|n| format!("{now}-{n}")))
-        .map(|name| root.join(name))
-        .find(|dir| !dir.exists())
-        .unwrap_or(root)
+    for n in 1..1000 {
+        let dir = root.join(if n == 1 {
+            now.to_string()
+        } else {
+            format!("{now}-{n}")
+        });
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Err(std::io::Error::other("no free name for a backup folder"))
 }
 
 /// An exclusive lock on `setup.lock`, held while `setup skills` re-checks

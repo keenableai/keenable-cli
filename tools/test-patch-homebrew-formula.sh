@@ -8,15 +8,14 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
-tap=keenable-test/formula
+tap=keenable-test-$$/formula
 brew=$(command -v brew || true)
 [ -n "$brew" ] || { [ -x /home/linuxbrew/.linuxbrew/bin/brew ] && brew=/home/linuxbrew/.linuxbrew/bin/brew; } || true
+tapped=
 installed=
 cleanup() {
-  if [ -n "$installed" ]; then
-    "$brew" uninstall --force "$tap/keenable-cli" >/dev/null 2>&1 || true
-    "$brew" untap "$tap" >/dev/null 2>&1 || true
-  fi
+  [ -z "$installed" ] || "$brew" uninstall --force "$tap/keenable-cli" >/dev/null 2>&1 || true
+  [ -z "$tapped" ] || "$brew" untap "$tap" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -50,14 +49,17 @@ node "$here/patch-homebrew-formula.mjs" keenable-cli.rb . 2>/dev/null && fail "p
 cmp -s keenable-cli.rb patched.rb || fail "a refused run changed the formula"
 if command -v ruby >/dev/null; then ruby -c keenable-cli.rb >/dev/null || fail "not valid Ruby"; fi
 
+if [ -z "$brew" ] && [ -n "${CI:-}" ]; then fail "CI needs brew to test the install"; fi
 if [ -z "$brew" ] || [ "$(uname -s)" != Linux ]; then
   echo "patch-homebrew-formula: tests passed (no brew on Linux here: install not tested)"
   exit 0
 fi
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
-installed=1
+"$brew" list --formula keenable-cli >/dev/null 2>&1 && fail "keenable-cli is already installed with brew: uninstall it to run this test"
 "$brew" tap-new --no-git "$tap" >/dev/null
+tapped=1
 cp keenable-cli.rb "$("$brew" --repository "$tap")/Formula/"
+installed=1
 "$brew" install "$tap/keenable-cli"
 prefix=$("$brew" --prefix)
 "$prefix/bin/keenable" --version | grep -q '0\.15\.1' || fail "the installed binary does not run"

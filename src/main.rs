@@ -92,7 +92,7 @@ enum Commands {
     )]
     Login {
         /// `-` reads the API key from stdin and saves it (skips browser login). A key given as the value is refused (exit 2): other processes can read arguments
-        #[arg(long = "api-key")]
+        #[arg(long = "api-key", value_name = "-")]
         api_key: Option<String>,
         /// Request a device code, print it as one line of JSON and exit (agent step 1)
         #[arg(long = "non-interactive", conflicts_with_all = ["api_key", "complete"])]

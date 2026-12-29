@@ -36,4 +36,10 @@ for part in 'echo partial; # Copyright' 'echo partial; read -r X <<EOF'; do
 done
 run working || fail "a good download failed"
 grep -qx installed "$work/out" || fail "the installer did not run"
+# The line is pasted into whatever shell the user has.
+for user_shell in bash zsh fish; do
+  path=$(command -v "$user_shell") || continue
+  PATH="$work/working" "$path" -c "$line" | grep -qx installed || fail "$user_shell can't run the line"
+  PATH="$work/none" "$path" -c "$line" 2>/dev/null && fail "$user_shell: exit 0 without curl"
+done
 echo "install one-liner: all tests passed"

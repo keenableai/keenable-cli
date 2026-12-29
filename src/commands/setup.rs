@@ -584,22 +584,26 @@ fn edited_files(skill: &str, record: &config::SkillRecord) -> Vec<String> {
     }
     names
         .into_iter()
-        .filter(|rel| {
-            let path = record.dir.join(rel);
-            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-                return false;
-            }
-            let as_shipped = current
-                .iter()
-                .any(|(name, content)| name == rel && file_matches(&path, content));
-            let as_written = record
-                .hashes
-                .get(*rel)
-                .is_some_and(|h| file_hash(&path).as_ref() == Some(h));
-            !as_shipped && !as_written
-        })
+        .filter(|rel| is_edited(skill, record, rel))
         .map(String::from)
         .collect()
+}
+
+/// Whether `rel` is a plain file that is neither this build's text nor what
+/// keenable last wrote there.
+fn is_edited(skill: &str, record: &config::SkillRecord, rel: &str) -> bool {
+    let path = record.dir.join(rel);
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let as_shipped = files_of(skill)
+        .iter()
+        .any(|(name, content)| *name == rel && file_matches(&path, content));
+    let as_written = record
+        .hashes
+        .get(rel)
+        .is_some_and(|h| file_hash(&path).as_ref() == Some(h));
+    !as_shipped && !as_written
 }
 
 /// FNV-1a of a skill file's bytes: it only has to notice an edit.
@@ -621,22 +625,53 @@ fn file_hash(path: &Path) -> Option<String> {
     (buf.len() as u64 <= MAX).then(|| content_hash(&buf))
 }
 
-/// Copy the edited files of `p` to `backup`, under the skill folder's own
-/// path, so skills of the same name in two agents don't collide.
-fn back_up_edited(p: &Planned, backup: &Path) -> std::io::Result<()> {
+/// The hash of each file copied to the backup, by its path in the skill.
+type Copies = std::collections::BTreeMap<String, String>;
+
+/// Copy the edited files of `p` to `backup` (a folder this run created),
+/// under the skill folder's own path, so skills of the same name in two
+/// agents don't collide. Never follows a link or replaces a file there.
+fn back_up_edited(p: &Planned, backup: &Path) -> std::io::Result<Copies> {
+    use std::io::Write;
     let folder: PathBuf = p
         .dir
         .components()
         .filter(|c| matches!(c, std::path::Component::Normal(_)))
         .collect();
+    let mut copies = Copies::new();
     for rel in &p.edited {
-        let to = backup.join(&folder).join(rel);
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(p.dir.join(rel), &to)?;
+        let bytes = std::fs::read(p.dir.join(rel))?;
+        let to = folder.join(rel);
+        make_parents(backup, &to, false)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(backup.join(&to))?
+            .write_all(&bytes)?;
+        copies.insert(rel.clone(), content_hash(&bytes));
     }
-    Ok(())
+    Ok(copies)
+}
+
+/// Refuse to overwrite or delete `rel` when it holds text that is not in
+/// the backup: an editor may save while the command runs.
+fn check_backed_up(
+    p: &Planned,
+    record: &config::SkillRecord,
+    rel: &str,
+    copies: &Copies,
+) -> std::io::Result<()> {
+    if !is_edited(p.skill, record, rel) {
+        return Ok(());
+    }
+    let path = p.dir.join(rel);
+    if copies.get(rel) == Some(&content_hash(&std::fs::read(&path)?)) {
+        return Ok(());
+    }
+    Err(conflict(
+        &path,
+        "changed while the command ran; run it again to back it up first",
+    ))
 }
 
 /// Whether `dir` is, after links, Claude Code's user skills folder, or a
@@ -818,17 +853,23 @@ fn install(req: &SkillsRequest) {
 
     eprintln!();
     let mut ok = true;
-    // One folder per run, so an earlier backup is never overwritten.
-    let backup = config::skill_backup_dir();
-    let mut backed_up = false;
+    // One folder per run, made when the first file needs it, so an earlier
+    // backup is never overwritten.
+    let mut backup: Option<PathBuf> = None;
     for i in writes(&plan) {
         let p = &plan[i];
         let mut changes = Vec::new();
         // No copy, no update: the edits would be lost.
-        let result = back_up_edited(p, &backup).and_then(|()| {
-            backed_up |= !p.edited.is_empty();
-            write_skill(p, &mut changes)
-        });
+        let copies = if p.edited.is_empty() {
+            Ok(Copies::new())
+        } else {
+            match &backup {
+                Some(dir) => Ok(dir.clone()),
+                None => config::create_skill_backup_dir(),
+            }
+            .and_then(|dir| back_up_edited(p, backup.insert(dir)))
+        };
+        let result = copies.and_then(|copies| write_skill(p, &copies, &mut changes));
         // Whatever was written is logged, even when a later step failed.
         change_log::record("setup skills", &p.agents, &p.dir, changes);
         match result {
@@ -849,10 +890,10 @@ fn install(req: &SkillsRequest) {
         }
     }
     eprintln!();
-    if backed_up {
+    if let Some(backup) = &backup {
         ui::hint(&format!(
             "The files that may hold your edits were copied to {}",
-            ui::one_line(&display_path(&backup))
+            ui::one_line(&display_path(backup))
         ));
     }
     if !ok {
@@ -883,9 +924,9 @@ fn conflict(path: &Path, what: &str) -> std::io::Error {
 
 /// Make the folders on the way to `dir/rel` (exclusive), never following a
 /// link: a link on the way is removed when `replace`, else an error.
-fn make_parents(dir: &Path, rel: &str, replace: bool) -> std::io::Result<()> {
+fn make_parents(dir: &Path, rel: &Path, replace: bool) -> std::io::Result<()> {
     let mut path = dir.to_path_buf();
-    let parts: Vec<_> = Path::new(rel).components().collect();
+    let parts: Vec<_> = rel.components().collect();
     for part in &parts[..parts.len().saturating_sub(1)] {
         path.push(part);
         match path.symlink_metadata() {
@@ -904,7 +945,7 @@ fn make_parents(dir: &Path, rel: &str, replace: bool) -> std::io::Result<()> {
 /// only after it was written, so a failure never makes `--remove` delete a
 /// file this command never wrote. `changes` collects what was done, for
 /// the log, even when it fails half way.
-fn write_skill(p: &Planned, changes: &mut Vec<Value>) -> std::io::Result<()> {
+fn write_skill(p: &Planned, copies: &Copies, changes: &mut Vec<Value>) -> std::io::Result<()> {
     let replace = p.action == Action::Replace;
     let (records, _) = load_records();
     let mut record = records
@@ -938,7 +979,7 @@ fn write_skill(p: &Planned, changes: &mut Vec<Value>) -> std::io::Result<()> {
     let names: Vec<String> = files.iter().map(|(rel, _)| rel.to_string()).collect();
     for (rel, content) in &files {
         let path = p.dir.join(rel);
-        make_parents(&p.dir, rel, replace)?;
+        make_parents(&p.dir, Path::new(rel), replace)?;
         let meta = path.symlink_metadata().ok();
         if meta.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
             if !replace {
@@ -958,6 +999,9 @@ fn write_skill(p: &Planned, changes: &mut Vec<Value>) -> std::io::Result<()> {
             }
             continue;
         }
+        if !replace {
+            check_backed_up(p, &record, rel, copies)?;
+        }
         config::atomic_write(&path, content, false)?;
         changes.push(json!({"op": if existed { "set" } else { "add" }, "key": rel}));
         record
@@ -973,6 +1017,7 @@ fn write_skill(p: &Planned, changes: &mut Vec<Value>) -> std::io::Result<()> {
     for stale in owned_before.iter().filter(|f| !names.contains(f)) {
         let path = p.dir.join(stale);
         if link_inside(&p.dir, stale).is_none() && path.is_file() {
+            check_backed_up(p, &record, stale, copies)?;
             std::fs::remove_file(&path)?;
             changes.push(json!({"op": "remove", "key": stale}));
             prune_empty_dirs(path.parent(), &p.dir);
@@ -1980,6 +2025,26 @@ mod tests {
         std::fs::write(dir.join("old.md"), "mine").unwrap();
         record.files.push("old.md".into());
         assert_eq!(edited_files("keenable", &record), ["SKILL.md", "old.md"]);
+
+        // An edit saved after the backup was made is not overwritten.
+        let p = Planned {
+            skill: "keenable",
+            dir: dir.clone(),
+            real: None,
+            agents: String::new(),
+            touches_claude_code: false,
+            action: Action::Update,
+            edited: vec!["SKILL.md".into()],
+        };
+        let backup = base.join("backup");
+        std::fs::create_dir(&backup).unwrap();
+        let copies = back_up_edited(&p, &backup).unwrap();
+        assert!(check_backed_up(&p, &record, "SKILL.md", &copies).is_ok());
+        assert!(check_backed_up(&p, &record, "old.md", &copies).is_err());
+        std::fs::write(dir.join("SKILL.md"), "saved later").unwrap();
+        assert!(check_backed_up(&p, &record, "SKILL.md", &copies).is_err());
+        // A second copy never replaces the first.
+        assert!(back_up_edited(&p, &backup).is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -2039,7 +2104,7 @@ mod tests {
         );
         // The folders on the way are plain, so make_parents has nothing to
         // refuse; the file link itself is refused by write_skill (e2e).
-        assert!(make_parents(&dir, "SKILL.md", false).is_ok());
+        assert!(make_parents(&dir, Path::new("SKILL.md"), false).is_ok());
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "theirs");
         // A whole folder that is a link is someone else's.
         let linked = base.join("keenable-search");
