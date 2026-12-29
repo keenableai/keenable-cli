@@ -1,0 +1,12 @@
+{
+  "name": "keenable-npm-package-dependencies",
+  "description": "The dependencies of dist's npm package, locked here so they can be updated: see tools/patch-npm-package.mjs",
+  "private": true,
+  "dependencies": {
+    "axios": "^1.13.5",
+    "axios-proxy-builder": "^0.1.2",
+    "console.table": "^0.10.0",
+    "detect-libc": "^2.1.2",
+    "rimraf": "^6.1.3"
+  }
+}

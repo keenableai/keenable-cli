@@ -10,6 +10,8 @@ that heading into the version number.
 
 ## Unreleased
 
+- The npm package installs current versions of the libraries that download the binary, so
+  `npm install @keenable/cli` no longer reports vulnerabilities.
 - **Breaking:** `keenable fetch --live` is removed. It was a deprecated alias of
   `--max-age-hours 0`, with a warning since 0.8.0: use `--max-age-hours 0`. `--live` now exits 2
   with an error that names the replacement, and sends nothing. `keenable monitors create --live`

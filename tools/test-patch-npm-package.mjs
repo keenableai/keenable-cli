@@ -7,16 +7,21 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { patch, patchPackage } from "./patch-npm-package.mjs";
+import { bundleDependencies, patch, patchPackage } from "./patch-npm-package.mjs";
 
 const windows = process.platform === "win32";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = readFileSync(join(root, "dist-workspace.toml"), "utf8").match(/^cargo-dist-version = "(.*)"$/m)[1];
 assert.equal(dist, "0.31.0", "dist changed: check that tools/patch-npm-package.mjs still matches its npm package, then update this version and the fixture");
 assert.throws(() => patch("other text"), /has changed/);
+
+const lockfile = JSON.parse(readFileSync(join(root, "tools", "npm-package", "package-lock.json"), "utf8"));
+const dependencies = lockfile.packages[""].dependencies;
+assert.throws(() => bundleDependencies({ dependencies: { ...dependencies, other: "^1.0.0" } }, { dependencies }), /have changed/);
 
 const work = mkdtempSync(join(tmpdir(), "npm patch "));
 const npm = (args, env = {}) =>
@@ -29,9 +34,14 @@ try {
   mkdirSync(temp);
   writeFileSync(join(work, "package.json"), "{}");
   const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp };
+  // The project already has an old axios that fits dist's version range.
+  npm(["install", "--ignore-scripts", "axios@1.13.5"], env);
   npm(["install", "--foreground-scripts", "./patched.tar.gz"], env);
 
   const pkg = join(work, "node_modules", "@keenable", "cli");
+  for (const [path, { version }] of Object.entries(lockfile.packages).filter(([path]) => path)) {
+    assert.equal(JSON.parse(readFileSync(join(pkg, path, "package.json"), "utf8")).version, version, path);
+  }
   const binary = join(pkg, "node_modules", ".bin_real", windows ? "keenable.exe" : "keenable");
   const run = (...args) => {
     const r = spawnSync(process.execPath, [join(pkg, "run-keenable.js"), ...args], { encoding: "utf8", env });
