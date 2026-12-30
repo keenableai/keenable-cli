@@ -799,7 +799,7 @@ mod tests {
         assert_eq!(
             v["clients"],
             json!([
-                {"name": "Grok Build", "flag": "cursor", "configured": true, "issues": []},
+                {"name": "Cursor", "flag": "cursor", "configured": true, "issues": []},
                 {"name": "Codex", "flag": "codex", "configured": false, "issues": []},
             ])
         );

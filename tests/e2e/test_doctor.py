@@ -173,8 +173,8 @@ def test_doctor_reports_client_configs_without_writing_them(mcp):
     assert clients["status"] == "warn"
     assert clients["fix"] == "Run `keenable configure-mcp --all`"
     by_name = {c["name"]: c for c in clients["clients"]}
-    assert by_name["Grok Build"] == {
-        "name": "Grok Build",
+    assert by_name["Cursor"] == {
+        "name": "Cursor",
         "flag": "cursor",
         "configured": True,
         "issues": ["Duplicate entries: keenable-old"],

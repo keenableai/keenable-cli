@@ -1650,10 +1650,15 @@ fn classified_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<StatusIssue> {
     issues
 }
 
+fn serialize_recorded_name<S: serde::Serializer>(name: &str, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&super::ide::recorded_name(name))
+}
+
 /// One detected client, as `keenable doctor` reports it.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct ClientReport {
-    /// Display name, e.g. "Claude Code".
+    /// Display name, e.g. "Claude Code". In JSON as `recorded_name` gives it.
+    #[serde(serialize_with = "serialize_recorded_name")]
     pub name: &'static str,
     /// The `configure-mcp` flag without dashes, e.g. "claude-code".
     pub flag: &'static str,

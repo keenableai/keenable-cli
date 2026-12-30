@@ -231,12 +231,12 @@ def mcp_clients_check(mcp) -> dict:
     return [c for c in res.json()["checks"] if c["name"] == "mcp_clients"][0]
 
 
-def client_issues(mcp, name: str) -> list:
-    return {c["name"]: c for c in mcp_clients_check(mcp)["clients"]}[name]["issues"]
+def client_issues(mcp, flag: str) -> list:
+    return {c["flag"]: c for c in mcp_clients_check(mcp)["clients"]}[flag]["issues"]
 
 
 def cursor_issues(mcp) -> list:
-    return client_issues(mcp, "Grok Build")
+    return client_issues(mcp, "cursor")
 
 
 @pytest.mark.offline
@@ -294,7 +294,7 @@ def test_streamable_http_is_healthy_for_claude_code(mcp):
     cfg = read_json(home / ".claude.json")
     cfg["mcpServers"]["keenable"]["type"] = "streamable-http"
     (home / ".claude.json").write_text(json.dumps(cfg))
-    assert client_issues(mcp, "Claude Code") == []
+    assert client_issues(mcp, "claude-code") == []
     assert "Transport type" not in mcp("configure-mcp", key=False).err
 
 
@@ -343,7 +343,7 @@ def test_a_rejected_cursor_sibling_is_reported_before_keenable_is_configured(mcp
         "other": {"url": "https://example.com/mcp", "type": sentinel},
     }}))
     check = mcp_clients_check(mcp)
-    cursor = {c["name"]: c for c in check["clients"]}["Grok Build"]
+    cursor = {c["flag"]: c for c in check["clients"]}["cursor"]
     assert not cursor["configured"]
     assert any("while other has a transport type it rejects" in i for i in cursor["issues"]), cursor
     assert check["fix"].startswith("Run `keenable configure-mcp --cursor`"), check
@@ -449,7 +449,7 @@ def test_the_transport_repair_keeps_builtin_tools_on(mcp):
     (home / ".claude.json").write_text(json.dumps(cfg))
 
     repair = "keenable configure-mcp --claude-code --keep-builtin-tools"
-    issues = client_issues(mcp, "Claude Code")
+    issues = client_issues(mcp, "claude-code")
     assert any("Transport type missing" in i and repair in i for i in issues), issues
     assert mcp_clients_check(mcp)["fix"] == f"Run `{repair}`"
     # doctor prints a lone command unwrapped too, on a line of its own.
@@ -462,7 +462,7 @@ def test_the_transport_repair_keeps_builtin_tools_on(mcp):
     assert mcp(*args, "--yes", key=False).code == 0
     assert read_json(home / ".claude.json")["mcpServers"]["keenable"]["type"] == "http"
     assert not (home / ".claude" / "settings.json").exists()
-    assert client_issues(mcp, "Claude Code") == []
+    assert client_issues(mcp, "claude-code") == []
     assert "kept on (--keep-builtin-tools)" in mcp("configure-mcp", key=False).err
 
 
@@ -952,6 +952,21 @@ def test_failed_settings_write_exits_1(mcp):
     assert res.code == 1, res.err
     assert "Some clients could not be configured" in res.err
     assert "Configuration complete" not in res.err
+
+
+@pytest.mark.offline
+def test_scripts_still_read_cursor_where_people_read_grok_build(mcp):
+    # The name in changes.jsonl and doctor's JSON is what older CLIs wrote there.
+    home = Path(mcp.home)
+    (home / ".cursor").mkdir()
+    res = mcp("configure-mcp", "--cursor", "--yes", key=False)
+    assert res.code == 0 and "Grok Build" in res.err, res.err
+    assert mcp("reset", "--cursor", "--yes", key=False).code == 0
+    assert mcp("setup", "skills", "--agent", "cursor", "--yes", key=False).code == 0
+    entries = change_log(home)
+    assert {e["command"] for e in entries} == {"configure-mcp", "reset", "setup skills"}
+    assert {e["client"] for e in entries} == {"Cursor"}, entries
+    assert [c["name"] for c in mcp_clients_check(mcp)["clients"]] == ["Cursor"]
 
 
 @pytest.mark.offline

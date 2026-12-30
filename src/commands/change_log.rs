@@ -169,7 +169,7 @@ pub fn record(command: &str, client: &str, file: &Path, changes: Vec<Value>) {
     let line = json!({
         "unix_time": unix_time,
         "command": command,
-        "client": client,
+        "client": crate::commands::ide::recorded_name(client),
         "file": file.display().to_string(),
         "changes": changes,
     });
