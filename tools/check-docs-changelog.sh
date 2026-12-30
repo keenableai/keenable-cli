@@ -27,7 +27,40 @@ if ! page=$(curl -fsSL --retry 3 --max-time 30 "$fetch_url"); then
   exit 1
 fi
 
-if grep -qE "^[[:space:]]*\*\*CLI ${version//./\\.}([^0-9.]|\.[^0-9]|\.?$)" <<<"$page"; then
+# Drop what readers do not see as an entry: fenced code and comments.
+# An unclosed fence or comment hides the rest, so the release is refused.
+visible=$(awk '
+  fence != "" {
+    line = $0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
+    rest = line; gsub(substr(fence, 1, 1), "", rest)
+    if (rest == "" && length(line) >= length(fence)) fence = ""
+    next
+  }
+  {
+    line = $0; out = ""
+    while (1) {
+      if (close_mark != "") {
+        end = index(line, close_mark)
+        if (!end) { line = ""; break }
+        line = substr(line, end + length(close_mark)); close_mark = ""
+      }
+      html = index(line, "<!--"); mdx = index(line, "{/*")
+      if (!html && !mdx) break
+      if (html && (!mdx || html < mdx)) { start = html; close_mark = "-->" }
+      else { start = mdx; close_mark = "*/}" }
+      out = out substr(line, 1, start - 1); line = substr(line, start + 3)
+    }
+    out = out line
+    if (match(out, /^[ \t]*(```+|~~~+)/)) {
+      fence = substr(out, 1, RLENGTH); sub(/^[ \t]+/, "", fence)
+      next
+    }
+    print out
+  }
+' <<<"$page")
+
+# The version must end there: "0.16.0-beta.1" is not an entry for 0.16.0.
+if grep -qE "^[[:space:]]*\*\*CLI ${version//./\\.}([[:space:]:,*]|\.([[:space:]*]|$)|$)" <<<"$visible"; then
   echo "$url has a CLI $version entry"
   exit 0
 fi
