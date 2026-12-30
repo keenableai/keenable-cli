@@ -95,6 +95,12 @@ jobs:
           echo "current=$cur" >> "$GITHUB_OUTPUT"
           echo "next=$next" >> "$GITHUB_OUTPUT"
 
+      # Before anything is pushed, so a refused release leaves nothing behind.
+      - name: The public docs changelog has this version
+        env:
+          NEXT: ${{ steps.ver.outputs.next }}
+        run: bash tools/check-docs-changelog.sh "$NEXT"
+
       - name: Bump Cargo.toml and Cargo.lock
         env:
           NEXT: ${{ steps.ver.outputs.next }}

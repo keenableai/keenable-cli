@@ -64,6 +64,7 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -yq fish zsh
       - name: release script tests
         run: |
+          bash tools/test-check-docs-changelog.sh
           bash tools/test-release-tap-pr.sh
           bash tools/test-release-wait.sh
           bash tools/test-release-checksums.sh
