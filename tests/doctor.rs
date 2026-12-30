@@ -404,7 +404,7 @@ async fn mcp_clients_are_read_and_never_written() {
             .unwrap_or_else(|| panic!("no {name} in {clients}"))
             .clone()
     };
-    let c = by_name("Cursor");
+    let c = by_name("Grok Build");
     assert_eq!(c["flag"], "cursor");
     assert_eq!(c["configured"], true);
     assert_eq!(
@@ -439,7 +439,7 @@ async fn mcp_clients_are_read_and_never_written() {
     // An entry name can't drive the terminal.
     assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
     assert!(
-        stderr.contains("Cursor: Duplicate entries: keenable- [31mold"),
+        stderr.contains("Grok Build: Duplicate entries: keenable- [31mold"),
         "{stderr}"
     );
     assert!(stderr.contains("Devin Desktop: not configured"), "{stderr}");

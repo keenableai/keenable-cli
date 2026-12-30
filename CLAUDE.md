@@ -309,7 +309,7 @@ All sub-items are prefixed with `-` and word-wrapped so continuation lines align
       - ⚠  Different API key configured           ← ui::sub_warning() — yellow
       - ✓  Keenable MCP: added                    ← ui::sub_success() — green
       - ⚠  We recommend disabling standard        ← ui::sub_hint()    — ⚠ yellow, text dimmed
-            search & fetch tools in Cursor…              (continuation aligned at column 12)
+            search & fetch tools in Grok Build…              (continuation aligned at column 12)
 ```
 
 **All helpers:**
@@ -389,7 +389,7 @@ Both modes share a common structure: a "Keenable CLI" section (API key check) fo
 
    Your Clients
    ✓  Claude Code                   ← green, fully configured
-   ⚠  Cursor                        ← yellow, configured with issues
+   ⚠  Grok Build                    ← yellow, configured with issues
       ⚠  Different API key          ← ui::sub_warning()
       We recommend disabling ...    ← ui::sub_hint() — dimmed
    ✗  OpenCode                      ← red, not configured
@@ -422,7 +422,7 @@ Both modes share a common structure: a "Keenable CLI" section (API key check) fo
 - **✗ red**: not configured. Shows dimmed hint with configure-mcp command.
 
 **Client-specific recommendations** (shown as `sub_hint` under configured clients):
-- **Cursor**: "We recommend disabling standard search & fetch tools in Cursor Settings → Tools" and "We recommend setting a custom rule to use Keenable search"
+- **Grok Build**: "We recommend disabling standard search & fetch tools in Grok Build Settings → Tools" and "We recommend setting a custom rule to use Keenable search"
 
 **Plan (`ConfigurePlan`, `print_plan`):** before the prompt, and also under `--yes`, configure mode prints "Planned changes": each target client with the files it writes, and (Claude Code, without `--keep-builtin-tools`) each project `.claude/settings.local.json` whose allow list holds a standard tool (`scan_project_allow_lists`: `~/dev`, `~/projects`, `~/src`, `~/repos`, `~/work`, `~/code` 3 levels deep, and `~`; first `PLAN_MAX_FILES`, then "and N more"; files that can't be parsed are named as left untouched, and they make the run exit 1: they may still allow a standard tool, and they count as a permission change for the gate). Paths show as `~/…` with `/` on every platform (`display_path`). The project step acts on exactly the files the plan listed, re-reading each; one that no longer parses fails the run. When the plan found no Claude Code permission change, configure makes none (the gate decision was based on it). Before the plan, `config::ensure_config_can_be_written` (`check_config_writable`: parses, and a file can be created there) checks that config.json can take the rollback records written after each client write. The plan's hint says reset undoes the permission changes, and that replaced or duplicate MCP entries are not backed up.
 

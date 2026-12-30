@@ -101,7 +101,7 @@ def test_project_scope_shares_the_agents_folder(mcp, tmp_path):
     assert res.code == 0, res.err
     assert (project / ".agents" / "skills" / "keenable" / "SKILL.md").is_file()
     assert (project / ".claude" / "skills" / "keenable-research" / "SKILL.md").is_file()
-    assert "Codex, Cursor" in res.err
+    assert "Codex, Grok Build" in res.err
 
 
 def test_foreign_folder_is_left_alone_unless_force(mcp):

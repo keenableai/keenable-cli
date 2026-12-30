@@ -774,7 +774,7 @@ mod tests {
     fn mcp_clients_carry_their_details() {
         let clients = vec![
             ClientReport {
-                name: "Cursor",
+                name: "Grok Build",
                 flag: "cursor",
                 configured: true,
                 issues: vec![],
@@ -790,7 +790,7 @@ mod tests {
         ];
         let c = mcp_clients_check(clients);
         assert_eq!(c.status, Status::Warn);
-        assert_eq!(c.message, "Configured: Cursor; not configured: Codex");
+        assert_eq!(c.message, "Configured: Grok Build; not configured: Codex");
         assert_eq!(
             c.fix.as_deref(),
             Some("Run `keenable configure-mcp --codex`")
@@ -799,7 +799,7 @@ mod tests {
         assert_eq!(
             v["clients"],
             json!([
-                {"name": "Cursor", "flag": "cursor", "configured": true, "issues": []},
+                {"name": "Grok Build", "flag": "cursor", "configured": true, "issues": []},
                 {"name": "Codex", "flag": "codex", "configured": false, "issues": []},
             ])
         );
@@ -819,7 +819,7 @@ mod tests {
                 ..Default::default()
             },
             ClientReport {
-                name: "Cursor",
+                name: "Grok Build",
                 flag: "cursor",
                 configured: false,
                 issues: vec![],
@@ -829,7 +829,7 @@ mod tests {
         assert_eq!(issues.status, Status::Warn);
         assert_eq!(
             issues.message,
-            "With issues: Claude Code; not configured: Cursor"
+            "With issues: Claude Code; not configured: Grok Build"
         );
         assert_eq!(
             issues.fix.as_deref(),
@@ -837,7 +837,7 @@ mod tests {
         );
 
         let fine = mcp_clients_check(vec![ClientReport {
-            name: "Cursor",
+            name: "Grok Build",
             flag: "cursor",
             configured: true,
             issues: vec![],
@@ -927,10 +927,10 @@ mod tests {
 
         // Another server's Cursor entry: a hand edit, not configure-mcp.
         let sibling = mcp_clients_check(vec![ClientReport {
-            name: "Cursor",
+            name: "Grok Build",
             flag: "cursor",
             configured: true,
-            issues: vec!["Cursor loads no server from this file …".into()],
+            issues: vec!["Grok Build loads no server from this file …".into()],
             hand_fix: Some("In /h/.cursor/mcp.json, set \"type\" on other to \"http\"".into()),
             ..Default::default()
         }]);
@@ -944,7 +944,7 @@ mod tests {
 
         // Another search MCP is only reported: a warning with no command.
         let advisory = mcp_clients_check(vec![ClientReport {
-            name: "Cursor",
+            name: "Grok Build",
             flag: "cursor",
             configured: true,
             issues: vec!["Conflicting search MCP: tavily".into()],

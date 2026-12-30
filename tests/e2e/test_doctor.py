@@ -173,8 +173,8 @@ def test_doctor_reports_client_configs_without_writing_them(mcp):
     assert clients["status"] == "warn"
     assert clients["fix"] == "Run `keenable configure-mcp --all`"
     by_name = {c["name"]: c for c in clients["clients"]}
-    assert by_name["Cursor"] == {
-        "name": "Cursor",
+    assert by_name["Grok Build"] == {
+        "name": "Grok Build",
         "flag": "cursor",
         "configured": True,
         "issues": ["Duplicate entries: keenable-old"],
@@ -184,5 +184,5 @@ def test_doctor_reports_client_configs_without_writing_them(mcp):
     assert not (home / ".codex" / "config.toml").exists()
 
     res = mcp("doctor", key=False)
-    assert "Cursor: Duplicate entries: keenable-old" in res.err
+    assert "Grok Build: Duplicate entries: keenable-old" in res.err
     assert "Codex: not configured" in res.err

@@ -54,7 +54,7 @@ def test_a_named_client_is_configured_before_its_folder_exists(mcp):
     (home / ".codex").mkdir()
     res = mcp("configure-mcp", "--cursor", "--codex", "--yes", key=False)
     assert res.code == 0, res.err
-    assert "Cursor was not found" in res.err and "Codex was not found" not in res.err, res.err
+    assert "Grok Build was not found" in res.err and "Codex was not found" not in res.err, res.err
     assert read_json(cursor_cfg(home))["mcpServers"]["keenable"] == {"url": MCP_URL}
     assert (home / ".codex" / "config.toml").exists()
 
@@ -236,7 +236,7 @@ def client_issues(mcp, name: str) -> list:
 
 
 def cursor_issues(mcp) -> list:
-    return client_issues(mcp, "Cursor")
+    return client_issues(mcp, "Grok Build")
 
 
 @pytest.mark.offline
@@ -343,7 +343,7 @@ def test_a_rejected_cursor_sibling_is_reported_before_keenable_is_configured(mcp
         "other": {"url": "https://example.com/mcp", "type": sentinel},
     }}))
     check = mcp_clients_check(mcp)
-    cursor = {c["name"]: c for c in check["clients"]}["Cursor"]
+    cursor = {c["name"]: c for c in check["clients"]}["Grok Build"]
     assert not cursor["configured"]
     assert any("while other has a transport type it rejects" in i for i in cursor["issues"]), cursor
     assert check["fix"].startswith("Run `keenable configure-mcp --cursor`"), check
@@ -872,7 +872,7 @@ def test_plan_names_clients_files_and_project_files_before_changing(mcp):
     res = mcp("configure-mcp", "--all", "--yes", key=False)
     assert res.code == 0, res.err
     plan = res.err.index("Planned changes")
-    for text in ("Claude Code", "Cursor", "~/.claude.json", "~/.claude/settings.json",
+    for text in ("Claude Code", "Grok Build", "~/.claude.json", "~/.claude/settings.json",
                  "~/.cursor/mcp.json", "~/dev/x/.claude/settings.local.json (WebFetch)"):
         assert text in res.err[plan:], text
     # The plan comes before the first change.

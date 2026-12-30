@@ -107,7 +107,7 @@ impl SkillAgent {
         match self {
             SkillAgent::ClaudeCode => "Claude Code",
             SkillAgent::Codex => "Codex",
-            SkillAgent::Cursor => "Cursor",
+            SkillAgent::Cursor => "Grok Build",
             SkillAgent::Gemini => "Gemini CLI",
             SkillAgent::Opencode => "OpenCode",
             SkillAgent::Windsurf => "Windsurf",
@@ -2002,7 +2002,7 @@ mod tests {
         );
         assert_eq!(
             targets[1].agent_names(),
-            "Codex, Cursor, Gemini CLI, OpenCode, GitHub Copilot"
+            "Codex, Grok Build, Gemini CLI, OpenCode, GitHub Copilot"
         );
         let global = targets_for(
             &[SkillAgent::ClaudeCode, SkillAgent::ClaudeCode],

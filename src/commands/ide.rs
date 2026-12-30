@@ -97,7 +97,7 @@ pub fn all_ides() -> Vec<IDEDef> {
             },
         },
         IDEDef {
-            name: "Cursor",
+            name: "Grok Build",
             flag: "cursor",
             config_path: home.join(".cursor/mcp.json"),
             servers_key: "mcpServers",

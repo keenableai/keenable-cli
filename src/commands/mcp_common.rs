@@ -34,9 +34,9 @@ const RESET_CMD: &str = "reset";
 
 /// Client-specific recommendations shown after configure.
 fn show_recommendations(ide: &IDEDef) {
-    if ide.name == "Cursor" {
+    if ide.flag == "cursor" {
         ui::sub_hint(
-            "We recommend disabling standard search & fetch tools in Cursor Settings → Tools",
+            "We recommend disabling standard search & fetch tools in Grok Build Settings → Tools",
         );
         ui::sub_hint("We recommend setting a custom rule to use Keenable search");
     }
@@ -1482,7 +1482,7 @@ pub fn rejected_siblings_fix(rejected: &[RejectedSibling], path: &std::path::Pat
     push(names(&|r| r.shape == EntryShape::Command), "\"stdio\"");
     push(
         names(&|r| r.shape == EntryShape::Unknown),
-        "one Cursor accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)",
+        "one Grok Build accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)",
     );
     format!("In {}, {}", path.display(), parts.join("; "))
 }
@@ -2896,7 +2896,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             fix,
-            "In /h/.cursor/mcp.json, set \"type\" on a to \"http\"; set \"type\" on b to \"http\" or \"sse\"; set \"type\" on c to \"stdio\"; set \"type\" on d to one Cursor accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)"
+            "In /h/.cursor/mcp.json, set \"type\" on a to \"http\"; set \"type\" on b to \"http\" or \"sse\"; set \"type\" on c to \"stdio\"; set \"type\" on d to one Grok Build accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)"
         );
     }
 
