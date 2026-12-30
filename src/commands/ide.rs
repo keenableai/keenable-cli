@@ -74,6 +74,13 @@ pub struct AppPaths {
     windows_apps: &'static [&'static str],
 }
 
+/// A client's name (or a list of names) as scripts read it, in
+/// `changes.jsonl` and `doctor --json`: Grok Build keeps `Cursor`, its name
+/// when those formats were made, so old and new records match.
+pub fn recorded_name(shown: &str) -> String {
+    shown.replace("Grok Build", "Cursor")
+}
+
 pub fn all_ides() -> Vec<IDEDef> {
     let home = crate::config::require_home_dir();
 
@@ -97,7 +104,7 @@ pub fn all_ides() -> Vec<IDEDef> {
             },
         },
         IDEDef {
-            name: "Cursor",
+            name: "Grok Build",
             flag: "cursor",
             config_path: home.join(".cursor/mcp.json"),
             servers_key: "mcpServers",

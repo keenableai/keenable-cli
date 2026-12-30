@@ -309,7 +309,7 @@ All sub-items are prefixed with `-` and word-wrapped so continuation lines align
       - ⚠  Different API key configured           ← ui::sub_warning() — yellow
       - ✓  Keenable MCP: added                    ← ui::sub_success() — green
       - ⚠  We recommend disabling standard        ← ui::sub_hint()    — ⚠ yellow, text dimmed
-            search & fetch tools in Cursor…              (continuation aligned at column 12)
+            search & fetch tools in Grok Build…              (continuation aligned at column 12)
 ```
 
 **All helpers:**
@@ -389,7 +389,7 @@ Both modes share a common structure: a "Keenable CLI" section (API key check) fo
 
    Your Clients
    ✓  Claude Code                   ← green, fully configured
-   ⚠  Cursor                        ← yellow, configured with issues
+   ⚠  Grok Build                    ← yellow, configured with issues
       ⚠  Different API key          ← ui::sub_warning()
       We recommend disabling ...    ← ui::sub_hint() — dimmed
    ✗  OpenCode                      ← red, not configured
@@ -422,7 +422,7 @@ Both modes share a common structure: a "Keenable CLI" section (API key check) fo
 - **✗ red**: not configured. Shows dimmed hint with configure-mcp command.
 
 **Client-specific recommendations** (shown as `sub_hint` under configured clients):
-- **Cursor**: "We recommend disabling standard search & fetch tools in Cursor Settings → Tools" and "We recommend setting a custom rule to use Keenable search"
+- **Grok Build**: "We recommend disabling standard search & fetch tools in Grok Build Settings → Tools" and "We recommend setting a custom rule to use Keenable search"
 
 **Plan (`ConfigurePlan`, `print_plan`):** before the prompt, and also under `--yes`, configure mode prints "Planned changes": each target client with the files it writes, and (Claude Code, without `--keep-builtin-tools`) each project `.claude/settings.local.json` whose allow list holds a standard tool (`scan_project_allow_lists`: `~/dev`, `~/projects`, `~/src`, `~/repos`, `~/work`, `~/code` 3 levels deep, and `~`; first `PLAN_MAX_FILES`, then "and N more"; files that can't be parsed are named as left untouched, and they make the run exit 1: they may still allow a standard tool, and they count as a permission change for the gate). Paths show as `~/…` with `/` on every platform (`display_path`). The project step acts on exactly the files the plan listed, re-reading each; one that no longer parses fails the run. When the plan found no Claude Code permission change, configure makes none (the gate decision was based on it). Before the plan, `config::ensure_config_can_be_written` (`check_config_writable`: parses, and a file can be created there) checks that config.json can take the rollback records written after each client write. The plan's hint says reset undoes the permission changes, and that replaced or duplicate MCP entries are not backed up.
 
@@ -442,6 +442,8 @@ Before modifying configs, after the plan, asks "Make the changes above?" with th
 **Non-interactive use:** `configure-mcp` and `reset` accept `-y`/`--yes` to skip the confirmation prompt (CI, headless agents); a truthy `KEENABLE_YES` does the same (not for `monitors delete`, see Monitors Command). Without either (and, for `configure-mcp` only, without the saved `skip_setup_confirmation`), a non-TTY stdin exits 1 with a hint naming both instead of hanging on the prompt: deliberately not relaxed further, since these commands write users' client configs.
 
 **Environment switches** (`src/env.rs`): `env::switch_on(name)` is the one parser: `1`/`true`/`yes`/`on` (any case, trimmed) are on; unset, empty, `0`/`false`/`no`/`off` are off; anything else is off with a one-line `warning: ignoring NAME="value": …` on stderr. `KEENABLE_YES` is OR-ed with `--yes` by `env::yes_or(yes)` where the prompt would be shown (`confirm_configure`, after the saved `skip_setup_confirmation`; `confirm_reset`; `setup::confirm`; never `monitors::delete`), so a status-only `configure-mcp` / `reset` never reads it or warns about its value, and it is read only when nothing before it already skips the prompt. It applies with a terminal too, like `--yes`. `KEENABLE_NON_INTERACTIVE` (`env::non_interactive()`) is read only for a plain `login` (no `--api-key`, no `--complete`), which `apply_non_interactive_env` turns into `login --non-interactive` before anything else runs. There is no global `--non-interactive` flag on purpose: most commands would ignore it; the env var is the global switch. Neither variable changes any default when unset. The e2e `Runner` and the Rust stub tests remove both from the inherited environment.
+
+**Grok Build** is Cursor's new name. People read `Grok Build` (`IDEDef::name`); scripts still read `Cursor` in `changes.jsonl` and `doctor --json` (`ide::recorded_name`), and the flag stays `--cursor`.
 
 **Adding a new client:** Add an `IDEDef` entry to `all_ides()` in `ide.rs` with `flag`, config path, `app` (its command and app names), `servers_key`, and `entry_style`. Also add the corresponding `--flag` to both `ConfigureMcp` and `Reset` commands in `main.rs`. If the client needs recommendations, add them to `show_recommendations()` in `mcp_common.rs`.
 

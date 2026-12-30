@@ -34,9 +34,9 @@ const RESET_CMD: &str = "reset";
 
 /// Client-specific recommendations shown after configure.
 fn show_recommendations(ide: &IDEDef) {
-    if ide.name == "Cursor" {
+    if ide.flag == "cursor" {
         ui::sub_hint(
-            "We recommend disabling standard search & fetch tools in Cursor Settings → Tools",
+            "We recommend disabling standard search & fetch tools in Grok Build Settings → Tools",
         );
         ui::sub_hint("We recommend setting a custom rule to use Keenable search");
     }
@@ -1482,7 +1482,7 @@ pub fn rejected_siblings_fix(rejected: &[RejectedSibling], path: &std::path::Pat
     push(names(&|r| r.shape == EntryShape::Command), "\"stdio\"");
     push(
         names(&|r| r.shape == EntryShape::Unknown),
-        "one Cursor accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)",
+        "one Grok Build accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)",
     );
     format!("In {}, {}", path.display(), parts.join("; "))
 }
@@ -1650,10 +1650,15 @@ fn classified_issues(ide: &IDEDef, status: &ProductStatus) -> Vec<StatusIssue> {
     issues
 }
 
+fn serialize_recorded_name<S: serde::Serializer>(name: &str, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&super::ide::recorded_name(name))
+}
+
 /// One detected client, as `keenable doctor` reports it.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct ClientReport {
-    /// Display name, e.g. "Claude Code".
+    /// Display name, e.g. "Claude Code". In JSON as `recorded_name` gives it.
+    #[serde(serialize_with = "serialize_recorded_name")]
     pub name: &'static str,
     /// The `configure-mcp` flag without dashes, e.g. "claude-code".
     pub flag: &'static str,
@@ -2896,7 +2901,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             fix,
-            "In /h/.cursor/mcp.json, set \"type\" on a to \"http\"; set \"type\" on b to \"http\" or \"sse\"; set \"type\" on c to \"stdio\"; set \"type\" on d to one Cursor accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)"
+            "In /h/.cursor/mcp.json, set \"type\" on a to \"http\"; set \"type\" on b to \"http\" or \"sse\"; set \"type\" on c to \"stdio\"; set \"type\" on d to one Grok Build accepts (\"http\" or \"sse\" for a url, \"stdio\" for a command)"
         );
     }
 

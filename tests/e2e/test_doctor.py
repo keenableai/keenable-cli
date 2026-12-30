@@ -184,5 +184,5 @@ def test_doctor_reports_client_configs_without_writing_them(mcp):
     assert not (home / ".codex" / "config.toml").exists()
 
     res = mcp("doctor", key=False)
-    assert "Cursor: Duplicate entries: keenable-old" in res.err
+    assert "Grok Build: Duplicate entries: keenable-old" in res.err
     assert "Codex: not configured" in res.err

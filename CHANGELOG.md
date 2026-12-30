@@ -40,6 +40,10 @@ that heading into the version number.
   completions for bash, zsh and fish.
 - `--help` names Grok Build (formerly Cursor) for `--cursor`, and `keenable login --help` shows
   only the stdin form of `--api-key`.
+- Cursor is called Grok Build, its name since November 2026, in the text that `configure-mcp`,
+  `reset`, `setup skills` and `doctor` print. The `--cursor` flag, `--agent cursor`, the files it
+  writes (`~/.cursor`), and the names in `keenable doctor --json` (`clients[].name`) and
+  `~/.keenable/changes.jsonl` (`client`) are unchanged.
 - **Breaking:** `keenable configure-mcp --cursor` (or any client you name) configures the client even
   when it isn't found, with a warning, and exits 0. Before, it was skipped as "not installed": exit 1
   when it was the only one, exit 0 next to another client or `--all`.

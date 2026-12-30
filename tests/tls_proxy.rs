@@ -436,7 +436,7 @@ async fn configure_mcp_verify_alone_checks_each_clients_key() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
     assert!(
-        stderr.contains("Verify (Cursor): search failed"),
+        stderr.contains("Verify (Grok Build): search failed"),
         "stderr: {stderr}"
     );
     assert!(
@@ -447,7 +447,10 @@ async fn configure_mcp_verify_alone_checks_each_clients_key() {
         stderr.contains("Verify: not checked: Windsurf"),
         "stderr: {stderr}"
     );
-    assert!(stderr.contains("Invalid API key"), "stderr: {stderr}");
+    assert!(
+        one_line(&stderr).contains("Invalid API key"),
+        "stderr: {stderr}"
+    );
     assert!(!stderr.contains("keen_client_revoked"), "stderr: {stderr}");
     assert!(
         requests
@@ -476,4 +479,9 @@ async fn configure_mcp_verify_alone_checks_each_clients_key() {
         "one search per client key"
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The output with its line wrapping undone.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
