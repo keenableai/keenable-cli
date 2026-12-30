@@ -45,14 +45,17 @@ cat >"$work/hidden.md" <<'EOF'
 <!--
 **CLI 0.20.3: in an HTML comment**
 --> text
-{/* one line */} text {/*
+{/* one line */}
+{/*
 **CLI 0.20.4: in an MDX comment**
 */}
+Inline code: the CLI keeps `<!--` and `{/*` in snippets.
 **CLI 0.20.5: after the comments**
+**CLI 0.20.7—an em dash after the version**
 ```js
 **CLI 0.20.6: in an unclosed fence**
 EOF
-for v in 0.20.1 0.20.5; do
+for v in 0.20.1 0.20.5 0.20.7; do
   check "$work/hidden.md" "$v" || fail "$v has an entry but was refused"
 done
 for v in 0.20.0 0.20.2 0.20.3 0.20.4 0.20.6; do
