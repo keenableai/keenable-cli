@@ -447,7 +447,10 @@ async fn configure_mcp_verify_alone_checks_each_clients_key() {
         stderr.contains("Verify: not checked: Windsurf"),
         "stderr: {stderr}"
     );
-    assert!(one_line(&stderr).contains("Invalid API key"), "stderr: {stderr}");
+    assert!(
+        one_line(&stderr).contains("Invalid API key"),
+        "stderr: {stderr}"
+    );
     assert!(!stderr.contains("keen_client_revoked"), "stderr: {stderr}");
     assert!(
         requests
