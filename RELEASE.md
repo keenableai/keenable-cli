@@ -6,6 +6,8 @@
 tools/release.sh patch      # or minor (new features, or breaking: we stay below 1.0.0), or major
 ```
 
+**First publish the docs changelog entry.** `changelog.mdx` in keenable-external-docs needs a heading that names the version, such as `**CLI 0.16.0: ...**`, live on https://docs.keenable.ai/changelog. Without it, **Cut release** stops before it pushes anything (`tools/check-docs-changelog.sh`). Prereleases don't need one.
+
 It prints the next version and asks once. Then it runs on its own. **One approval:** when the release is built, your browser opens the run page (and macOS shows a notification): click **Review deployments → Approve**. That publishes the GitHub Release, the Homebrew formula and the npm package; the script then lands the Homebrew tap PR and prints where the release is. Users upgrade with `keenable update`, `brew update && brew upgrade keenable-cli` or `npm install -g @keenable/cli@latest`.
 
 Don't use the **Release build (runs from the tag)** workflow's Run button to release. If a release run fails, open that run and use **Re-run failed jobs**, never **Re-run all jobs**: a full re-run rebuilds the archives with new checksums, which no longer match the published release (the Homebrew job then refuses to replace the formula branch, and `tools/release-tap-pr.sh` refuses to merge).
